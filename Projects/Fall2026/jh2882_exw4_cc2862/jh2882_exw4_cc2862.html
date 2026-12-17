@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Digital Drawing Tablet | ECE 4760</title>
+
+  <style>
+
+    body {
+        max-width: 900px;
+        margin: 32px auto;
+        padding: 0 20px;
+        font-family: Arial, sans-serif;
+        font-size: 16px;
+        line-height: 1.6;
+        color: black;
+        background: white;
+    }
+      header { text-align: center; margin-bottom: 32px; }
+      h1, h2, h3 { line-height: 1.3; }
+      section { margin-bottom: 28px; }
+      a { color: inherit; text-decoration: underline; }
+      figure { margin: 20px 0; text-align: center; }
+      img { max-width: 100%; height: auto; }
+      .caption, figcaption { text-align: center; font-style: italic; }
+      pre { overflow-x: auto; white-space: pre-wrap; }
+  </style>
+
+
+</head>
+<body>
+<header>
+  <p class="eyebrow">Cornell University · ECE 4760 · Final Project</p>
+  <h1>Digital Drawing Tablet</h1>
+  <p>By: Catherine Cheng (cc2862), Emily Wang (exw4), Joy Huang (jh2882)</p>
+  <p>Our RP2350 based drawing tablet turns marks on a resistive touch panel into drawings on a VGA monitor, with tools for tracing, editing, and saving images.</p>
+</header>
+<main>
+
+<!-- Introduction -->
+
+<section id="introduction">
+
+  <h2>Introduction</h2>
+
+<p>We built a drawing tablet using an RP2350 microcontroller, a four-wire resistive touch panel, and a VGA monitor. Users can draw on the panel and select colors, adjust brush width, erase marks, and reset the canvas. A rotary encoder and its push button control the screen menu, while a potentiometer controls brush width. The system also loads reference images from an SD card for tracing or annotation and saves the displayed canvas back to the card as a BMP file.</p>
+
+<p>The project extended techniques from our previous labs, including ADC measurements, VGA graphics, interrupts, and physical controls. It also introduced new challenges in touchscreen contact detection, measurement filtering, and image file processing. Our goal was to create an interactive drawing system that connects physical pen movement to a digital canvas.</p>
+
+</section>
+
+<!-- High Level Design -->
+
+<section id="high-level-design">
+
+  <h2>High Level Design</h2>
+
+<p>When we were coming up with ideas, we wanted to combine our interests in interactive graphics and signal processing while gaining experience with some new hardware. Catherine particularly enjoyed working with the digital interface in Lab 2 and being able to see the software directly translate into different things on the VGA monitor. Meanwhile, Emily enjoyed drawing and working with the different hardware components and working with communication between them for controlling our systems in labs. Joy was interested in understanding how the technology that we used everyday worked as well as combining the skills we’ve learned with user interaction and being creative. We ended up settling on a digital drawing tablet.</p>
+
+<p>Our starting points were Hunter Adam’s resistive touchscreen demo, the course VGA graphics library, and the course SD card example. We extended these foundations with a drawing interface, adjustable brushes, color selection, erasing, and reference image selection, and image export. Loading reference images allowed us to expand the project beyond freehand drawing to tracing and annotation.</p>
+
+</section>
+
+<!-- Background Math -->
+
+<section id="background-math">
+
+  <h2>Background Math</h2>
+
+<p>The main calculations involve resistive position sensing, coordinate mapping, filtering, and image storage.</p>
+
+<p>A four-wire resistive panel contains two conductive layers that touch when pressed. Setting opposite ends of one layer high and low creates a voltage gradient and the other layer then picks up the voltage at the contact point.</p>
+
+<p>We map ADC readings into the 430x430 VGA canvas using linear scaling:</p>
+
+<figure><img class="equation" src="images/image1.png" alt="X coordinate mapping"></figure>
+
+<figure><img class="equation" src="images/image2.png" alt="Y coordinate mapping"></figure>
+
+<p>where (x<sub>0</sub>, y<sub>0</sub>) is the canvas origin. We reversed the y mapping to match the desired orientation.</p>
+
+<p>To reduce measurement noise, we collect five ADC samples, discard the smallest and largest, and average the remaining three. We then pass these accepted positions through exponential smoothing:</p>
+
+<figure><img class="equation" src="images/image3.png" alt="Exponential smoothing"></figure>
+
+<p>Where m<sub>n</sub> is the new mapped measurement and f<sub>n</sub> is the filtered position.  So the new filtered value is a weighted average of 75% of the previous filtered value and 25% of the current measurement. This helps reduce jitter but at the cost of some response delay.</p>
+
+<p>We also discard large position jumps using squared distance:</p>
+
+<figure><img class="equation" src="images/image4.png" alt="Squared distance"></figure>
+
+<p>which avoids calculating the squared root. We use bresenham’s line algorithm to select intermediate pixel positions between the endpoints to form continuous strokes. This algorithm moves from one endpoint toward the other, choosing when to step horizontally, vertically, or diagonally to stay close to a straight line. We place a brush stamp at every selected position, filling the gaps between the touchscreen measurements to create the continuous stroke.</p>
+
+<p>For image storage, each reference pixel uses a four bit VGA color index. So it needs</p>
+
+<figure><img class="equation" src="images/image5.png" alt="Reference image storage calculation"></figure>
+
+<p>As our display only supported 16 colors but the stored image contained more, we created a mapping algorithm to reduce the image to match our available colors. Each pixel in a 24-bit BMP stores its color information in 3 bytes, each with a maximum value of 255 for a combined maximum of 765. We divided this range into 16 sections, assigning one section to each available color. We then experimentally identified which colors appear brighter or darker and assigned them to higher or lower brightness values, respectively (greens and yellows tend to appear brightest to the human eye!).</p>
+
+<p>For each pixel, we calculated the sum of the intensities of its blue, green, and red bytes and used this sum to choose a color. Later on, we adjusted our mapping so that not all colors were used when loading the image, though the 16 value ranges still exist for anyone using our code who wants to experiment with different color mappings.</p>
+
+<p>Our color mappings also allowed us to reduce the amount of space required to store the loaded image. Since there were only 16 possible colors, we could store each pixel’s color information in half a byte instead of 3 full bytes. The concept is straightforward: put each color into the next 4 available bits. However, this required some calculations and bit manipulation, as seen in our code:</p>
+
+<p>First, we identified the index of each pixel, which we assigned in order as we traversed row by row (as opposed to column by column).</p>
+
+<pre><code> int index = y * IMAGE_WIDTH + x;</code></pre>
+
+<p>If the index was an even value it would go in the first four bits of its byte; if it was odd, it was stored in the last 4 bits. To accomplish this, we used clear_mask to clear the 4 bits to be overwritten. This mask was either 0x0F to clear the first 4 bits for an even index, or 0xF0 to clear the last 4 bits for an odd index. We also assigned the appropriate shift amount to the shift_bits variable to ensure the color was aligned with the bits where it would be stored.</p>
+
+<pre><code> int shift_bits = 0;
+ unsigned int clear_mask = 0xF0;
+ int new_idx = index/2;
+ if((index % 2) == 0){ //in 1st 4 bits
+      shift_bits = 4;
+      clear_mask = 0x0F;
+ }
+
+//Then, for example,
+reference_bits[new_idx] &amp;= clear_mask;
+reference_bits[new_idx] |= BLACK &lt;&lt; shift_bits;</code></pre>
+
+<p>Since every byte now stores the color information for 2 pixels, we calculated the actual array index by dividing the pixel index by 2, which is stored in new_idx in the code.</p>
+
+</section>
+
+<!-- Logic Structure -->
+
+<section id="logic-structure">
+
+  <h2>Logic Structure</h2>
+
+<p>Our system consists of touch acquisition, the actual drawing, user interface control, VGA output, and SD card storage.</p>
+
+<p>A repeating time requests touch processing every millisecond. It then checks contact, measures both coordinates, filters the readings, and maps them into the canvas. The first accepted position begins a new drawing segment and then later positions are connected using brush stamps or eraser stamps. The potentiometer is sampled every ~20 ms, and its measurement is converted into a brush width between one to ten pixels.</p>
+
+<p>The rotary encoder generates GPIO interrupts, and rotation changes the selected tool, color, or image according to the current interface state. Button presses toggle tools or set request flags for saving, resetting, and changing reference images. A drawing protothread updates the side menu bar and does the work for the set flags.</p>
+
+<p>Reference images are read from the SD card through an SPI driver and FatFs. Our BMP loader accepts uncompressed, 24-bit, 430 × 430 images, processes one row at a time, and converts the brightness into VGA palette colors. The clean reference is kept in RAM so erasing can restore the background without rereading the card. We use a mask (drawing_bits) to keep track of which pixels contain the drawing. So when changing reference images, the program updates only pixels whose mask bits are zero, leaving the marked framebuffer pixels the same. An image export and save reads the displayed canvas and writes the combined background and drawing as a numbered BMP file.</p>
+
+</section>
+
+<!-- Hardware/Software -->
+
+<section id="hardware-software">
+
+  <h2>Hardware/Software</h2>
+
+<p>We used direct GPIO drive and ADC measurements for the resistive panel rather than communicating through its supplied USB controller, allowing us to build on the course touchscreen example and access the raw measurements. However, it placed responsibility for switching, contact detection, settling delays, and filtering all in our software.</p>
+
+<p>A resistive panel accepts pressure from any source without requiring a dedicated stylus. One limitation is that our four-wire measurement approach doesn’t consistently recognize contact size or distinguish a palm from a stylus. So it was important to maintain steady reliable contact and consistent pressure when drawing on the physical panel.</p>
+
+<p>We used physical controls for tool selection and brush width instead of using a touchscreen interaction. This kept our drawing input separate from the menu interface, although it added additional wiring and debounce requirements.</p>
+
+<p>Restricting reference images to a fixed size and uncompressed BMP format simplified the decoding and removed the need to do a manual resizing for the VGA screen each time. Reading one row at a time decreased the temporary memory requirements and the four-bit reference storage further reduced RAM use. However, our brightness-based color conversion made it so that we lost the original image colors.</p>
+
+<p>When testing different filtering methods we also discovered another tradeoff: stronger rejection and smoothing reduced some unwanted marks but sometimes also created lag, gaps, or missed fast movements.</p>
+
+</section>
+
+<!-- Discuss existing patents, copyrights, and trademarks which are relevant to your project. -->
+
+<section id="credits">
+
+  <h2>Discuss existing patents, copyrights, and trademarks which are relevant to your project.</h2>
+
+<p>Our project builds on existing drawing tablet concepts but we didn’t do a patent search. We also used existing course examples and line algorithms, including Bresenham’s line algorithm. The software incorporates Professor Hunter Adams’s touchscreen demo, the Cornell Protothreads framework, and the SD/FatFs library infrastructure. The SD card reading incorporates parts of Bruce Land’s read SD card example. We made sure to credit these sources. Any reference images are credited to their sources.</p>
+
+</section>
+
+<!-- Program/hardware design -->
+
+<section id="program-hardware-design">
+
+  <h2>Program/hardware design</h2>
+
+<h3>Program Details</h3>
+
+<figure><img class="diagram" src="images/image8.png" alt="Software overview"></figure>
+
+<p class="caption">Figure 1: High level software overview</p>
+
+<p>When we first implemented the reference image logic, the image had a lot of flickering and distortion. We figured this happened because the VGA display switched between the two framebuffers, but we had drawn the image onto only one of them. So we changed to single buffering so the background and drawing remain in the same display buffer.</p>
+
+<p>One bug we encountered early on came when drawing near the canvas edges. Our original brush function only checked whether the stamp’s starting position was inside the canvas, but a wider brush could extend beyond the edge and write outside the drawing_bits array. These invalid writes corrupted the memory and sometimes caused the entire screen to freeze. Initially we thought it had something to do with timing in the ISR or a corrupt drawing somewhere in the actual protothread itself. We corrected this by checking every pixel before drawing it or updating the drawing_bits mask.</p>
+
+<p> Another drawing issue we encountered was artifacts left over from previous draws after resetting. We discovered this bug after drawing on one image, resetting, then switching to a different background image. On the new image we could see the brush strokes that were supposed to have been reset, except they were colored to match the first background. This was due to a bug in the interaction between our image switching and resetting logic. Our image switching retains the drawn brush strokes by keeping an array of which pixels have been drawn on and not allowing them to be redrawn when the image is switched. However, pixels were never reset to a status of not drawn on during a reset or erase, resulting in those pixels being preserved on an image switch and leading to the observed issue. This was fixed by updating the drawing_bits array which keeps track of which pixels are drawn on not only draws but also erases and resets.</p>
+
+<p>The potentiometer brush width was very inconsistent in the beginning with the displayed brush width rapidly swapping to its neighboring width and back. We decided to add a buffer margin to ensure the ADC readings were consistent and accurate. The readings had to move beyond that margin before the selected width could change.</p>
+
+<p>As we had many inputs wired to the microcontroller, we ran into bugs several times that turned out to be due to incorrect wiring or management of communications. For example, at one point the slide potentiometer wasn’t working because it hadn’t been connected to the ADC_VREF physical pin 35, which presented as instability in the displayed ADC measurements. We thus initially suspected the slide potentiometer brush width calculations in software needing further stabilizing, but upon inspecting the raw ADC measurements we found that they were not changing as expected, indicating something wrong before the conversion at the actual reading of the potentiometer input.</p>
+
+</section>
+
+<!-- Hardware needed: -->
+
+<section id="hardware-needed">
+
+  <h2>Hardware needed:</h2>
+
+<ul>
+
+  <li>1 slide potentiometer (<a href="https://www.google.com/url?q=https://cdn-shop.adafruit.com/product-files/4219/4219_C11375.pdf&amp;sa=D&amp;source=editors&amp;ust=1797300651215146&amp;usg=AOvVaw0FEqveLstaM2pvJAByKCjr">datasheet</a>)</li>
+
+  <li>1 <a href="https://www.google.com/url?q=https://vanhunteradams.com/Pico/Galton/Rotary_Encoder.html&amp;sa=D&amp;source=editors&amp;ust=1797300651215367&amp;usg=AOvVaw0pXoo7-FG2DjcWJMPJMlAH">rotary encoder</a> with button functionality (<a href="https://www.google.com/url?q=https://vanhunteradams.com/Pico/Galton/rotary_datasheet.pdf&amp;sa=D&amp;source=editors&amp;ust=1797300651215500&amp;usg=AOvVaw1LNQeWfTaHklSNdFm5KVGn">datasheet</a>)</li>
+
+  <li>1 button</li>
+
+  <li>2 0.1µF = 100nF Capacitors</li>
+
+  <li>2 0.01µF = 10nF Capacitors</li>
+
+  <li>1 5V ready Micro-SD breakout board+ from <a href="http://adafruit.com/product/254?srsltid=AY6E960h8--dUnoQUveG8l8Z5ZiQQ62SnvbVCe17gxHCT2ykqFcPEJ9D">adafruit.com</a></li>
+
+  <li>1 micro SD card</li>
+
+  <li>1 RP2350 microcontroller (<a href="https://www.google.com/url?q=https://pip-assets.raspberrypi.com/categories/1214-rp2350/documents/RP-008373-DS-2-rp2350-datasheet.pdf&amp;sa=D&amp;source=editors&amp;ust=1797300651216092&amp;usg=AOvVaw3zb5tc8ex-8BEM-YIsXmXR">datasheet</a>)</li>
+
+  <li>1 4-wire resistive touchpad</li>
+
+</ul>
+
+<p>Our hardware consists of an RP2350 microcontroller, a four-wire resistive touchpad, a VGA monitor, a rotary encoder, a slide potentiometer, and a microSD card board. The RP2350 serves as the central controller, handling analog measurements, user inputs, generating our graphics, and storing the image. Rather than using the controller provided with the resistive touchpad, we connected its four terminals (X+, X−, Y+, and Y−) directly to the GPIO pins of the microcontroller. By alternating which terminals are driven high and low and measuring the resulting voltages through the ADC, we can determine the position of the pen on the touchpad. We also incorporated two 10 nF capacitors on the X and Y ADC lines to reduce voltage fluctuations and improve the stability of the position measurements.</p>
+
+<p>To allow users to interact with the drawing interface without interfering with the drawing area, we incorporated a rotary encoder with push-button functionality and a slide potentiometer. The rotary encoder allows users to navigate the sidebar menu, which allows them to select colors, toggle the eraser, and choose the image that they wish to display. The slide potentiometer provides an analog input that is mapped to a brush width between one and ten pixels. The microSD card breakout board communicates with the RP2350 through SPI, allowing users to load reference images and save their completed drawings. Finally, the VGA monitor displays the drawing canvas and menu interface, providing visual feedback as users interact with the physical hardware.</p>
+
+<figure><img class="diagram" src="images/image7.png" alt="Hardware wiring diagram"></figure>
+
+<figure><img class="diagram" src="images/image6.png" alt="Touchpad wiring diagram"></figure>
+
+<p class="caption">Figure 2: (a) Hardware diagram excluding the resistive touchpad connections for clarity. (b) Resistive touchpad hardware connections, shown as additional connections to the hardware configuration in (a).</p>
+
+</section>
+
+<!-- Things We Tried -->
+
+<section id="things-we-tried">
+
+  <h2>Things We Tried</h2>
+
+<p>In order to try to reduce the amount of noise in the pen readings, we modified Hunter’s demo where samples were stored in a 16 element sample array for filtering. We increased the array size to 32 elements expecting that averaging a larger number of samples would reduce the influence of noisy readings and give us smoother brush strokes. However, increasing the array size alone was not enough to eliminate the unexpected jumps in the pen coordinates. We think that this is due to the fact that the unexpected jumps were not only caused by random deviations in the ADC readings. The moving-average filtering that we modified works best for reducing random noise, and does not do much to distinguish between valid and invalid measurements. A larger array also introduced a trade-off between the responsiveness of pen writing, since previous pen positions continued to influence the calculations for longer periods of time.</p>
+
+<p>Similarly, we also tried to exclude ADC readings beyond a certain range when taking measurements, rather than only during the mapping stage which uses the average ADC reading. The idea behind this was that, as our sample size was still relatively small, a few large reading discrepancies could throw off our average, even if in the end it was still within acceptable limits. In this implementation, after each raw ADC reading, we checked whether the reading was within accepted bounds and if not discarded it and took another reading. If this second reading was not within acceptable bounds, it was also discarded.</p>
+
+<p>This method also did not produce significant improvements in noise reduction, likely because the issue was not primarily caused by occasional large spikes in ADC readings, but rather by consistently higher levels of noise in a specific region along the centerlines compared to the rest of the touchpad. This was thus hard to identify during debugging, as there was more noise at the time so we couldn’t see the centerline noise pattern, and, as it wasn’t due to random noise of an extremely high or low ADC value – filtering individual readings, as this fix did, was unlikely to address the underlying issue. Furthermore, in hindsight, the remaining random dots outside this error-prone region appeared to be more closely related to the need for implementing pen pickup logic, which would help distinguish between intentional measurements and unwanted readings when the pen was not in contact with the surface.</p>
+
+<p>As another attempt to reduce noise, we added capacitors to the X and Y ADC lines. We added these capacitors to act as low-pass filters in combination with the resistance of the touchscreen to reduce voltage fluctuations before the signals reached the ADC. We tried a couple of different capacitor values, from 30 nF down to 5 nF, before eventually landing on 10 nF capacitors that delivered the best results. The 30 nF capacitors attenuated too much of the signal and interfered with accurate pen position measurements, while the 5 nF capacitors did not show a significant amount of noise reduction. Using the pair of 10 nF capacitors delivered the best results, which is what we used for our final design.</p>
+
+<p>We also tried physical fixes for observed noise. We had initially drawn on the touchpad on top of bubble wrap, having previously broken a touchpad and wanting to reduce the risk of that happening again. However, we then transitioned to drawing on the table for a more even surface and pressure distribution, which gave more accurate ADC readings. One unique thing we noticed was that using a capped pen to write did not work as well as using a fingernail or Apple Pencil. We hypothesize that this may have been due to differences in how pressure was transferred through the contact point. In particular, the capped end of the pen may have distributed pressure over a larger area, rather than concentrating it at a smaller contact point. This could have resulted in less consistent pressure being detected by the touchpad, leading to noisier ADC readings.</p>
+
+<p>The touchpad that we used came with a detachable controller that we opted not to use. Instead, we wired the four pins ( X+, X-, Y+, and Y- ) directly into GPIO pins on the RP2350 to get analog voltage measurements through the ADC. Since we decided not to use the provided controller, there was ambiguity around which wires corresponded to which direction and sign. Once we got the VGA display working with the touchpad, we noticed that the direction in which our test strokes were being drawn did not correspond to the physical movements of our pen. To address this, we experimented with swapping the X and Y wires, reversing their polarities, and modifying the correspondent GPIO assignments in software. We also wanted to see if an incorrect wiring configuration was contributing to the instability of the pen readings. Although these changes allowed us to correct the orientation of the brush strokes, they did not eliminate the jumps in pen position.</p>
+
+<p>In the end, having achieved more consistent lines through improvements to our filtering and line-drawing algorithms, we observed some remaining regions of instability along the centerlines of the touchpad. We hypothesize this is a hardware-related issue caused by difficulty distinguishing between voltages on either side of the board. This hypothesis is supported by an interesting observation we made: while drawing on a centerline, our display sometimes draws in two regions mirrored across the center line, with the drawn pixels split approximately evenly, as if the system can’t decide which side the pixel should be drawn on.</p>
+
+</section>
+
+<!-- AI Use UNFINISHED -->
+
+<section id="ai-use">
+
+  <h2>AI Use</h2>
+
+<p>We used generative AI to write our python script which allowed the user to take any image (with most conventional formats), and converted it into the 430x430 24 bit BMP format for reference images. We used AI to understand SD card initialization, mounting, and file operations, as well as to understand the BMP file structure and to identify sources with further information on it. AI was also used to brainstorm different line drawing and filtering algorithms we could try to implement then compare and contrast. AI was used to debug syntax errors for working with arrays, especially involving strings. Towards the end of the project, AI was very helpful for debugging and suggesting possible causes of weird touchscreen behavior. AI was used to properly format and debug some of our HTML.</p>
+
+</section>
+
+<!-- Results -->
+
+<section id="results">
+
+  <h2>Results</h2>
+
+  <figure><img class="diagram" src="images/image9.png" alt="VGA Display"></figure>
+
+  <p class="caption">Figure 3: VGA display with example stroke</p>
+
+  <figure><img class="diagram" src="images/image10.png" alt="Wiring"></figure>
+
+  <p class="caption">Figure 4: Physical connections with touch pad</p>
+
+  <p> Our drawing pad operates as intended, with functionalities of changing brush size, changing brush color, switching between different background images to draw on, and saving images. We did not observe any flickering in the display or issues in functionality even after stress testing. Our stress tests included drawing over the entire screen, drawing in every color, loading images using every color, rapidly switching between background images, providing multiple inputs at once, and performing multiple saves. We also tested different combinations of settings, ensuring that all drawing modes worked as intended even after the program had been running for a while and multiple modes had been switched between.</p>
+  
+  <p> Our remaining source of error at the end of the project was noise in the drawing near the centerlines. We hypothesize that this is a hardware issue with the touchpad. To test this hypothesis, we ran two trials of over 150 data points each. For each trial, we traced two horizontal lines: one in a centerline region with a lot of observed fluctuation in the display and one in a corner region with very little observed fluctuation. The average standard deviation in our y-values for a horizontal line on the centerline is 55.24, while the average standard deviation in our y-values for a horizontal line in the corner is 16.74. There is thus a 70% difference in the deviations between these two regions in the touchpad. An area for future improvement is thus addressing this fluctuation in values, as it would further enhance our drawing pad’s functionality by improving consistency of lines drawn.</p>
+
+</section>
+
+<!-- Conclusions -->
+
+<section id="conclusions">
+
+  <h2>Conclusions</h2>
+
+<p>Our current implementation expects and accounts for voltage fluctuations in our touchpad ADC readings, but near the centerline is where it is farthest from the electrodes at the sides that connect when the board is pressed, and mechanically since there is the greatest distance smaller changes in force can cause greater fluctuations in voltage. Overall, we believe that the remaining dead spots along the centerlines are primarily a hardware limitation of the touchpad itself, rather than an issue that can be fully resolved through further software filtering. One possible direction for future improvement would be to restrict the usable drawing area to a single quadrant of the touchpad, avoiding the centerlines altogether. While this would reduce the available drawing area, it could provide a more reliable and consistent input region. In future projects like this, it would be beneficial to do even more research ahead of time on similar projects and their bugs, as, only after completing the project, did we find Professor Adams had experienced very similar issues with his own resistive touchpad experiments, his insight into which would have been of great help during debugging.</p>
+
+<p>We based our code off of ECE4760 course code. Our main references were Professor Adams’s drawing tablet code, as well as Professor Land’s SD card reading code. From these we took the general structure of how communications with the tablet and SD card reader worked, then from there adapted to our specific system, such as additional filtering needed for our touchpad and interpreting SD card data for images rather than text. We also referenced code and datasheets from other parts of the course, such as for the rotary encoder and potentiometer.</p>
+
+</section>
+
+<!-- Appendix A -->
+
+<section id="appendix-a">
+
+  <h2>Appendix A</h2>
+
+<p>The group approves this report for inclusion on the course website.</p>
+
+<p>The group does not approve the video for inclusion on the course youtube channel.</p>
+
+</section>
+
+<!-- Appendix B -->
+
+<section id="appendix-b">
+
+  <h2>Appendix B</h2>
+
+<p>Code:</p>
+
+<p>
+    The complete source code for our digital drawing tablet is available below.
+</p>
+
+<p>
+    <a href="code/drawing_tablet.zip" download>
+        Download Complete Source Code (ZIP)
+    </a>
+</p>
+
+</section>
+
+<!-- Appendix C -->
+
+<section id="appendix-c">
+
+  <h2>Appendix C</h2>
+
+<h3>Cathy</h3>
+
+<ul>
+
+  <li>Project goal setting and timeline planning</li>
+
+  <li>Reading from SD card</li>
+
+  <li>Mapping of image color to black and white</li>
+
+  <li>Drawing menu UI</li>
+
+  <li>Color palette and brush stroke visual</li>
+
+  <li>Defining drawing area on screen</li>
+
+  <li>Drawing menu FSM logic</li>
+
+  <li>Initial image loading and drawing logic</li>
+
+  <li>Initial image saving logic</li>
+
+  <li>Filtering (version used in final)</li>
+
+  <li>SD card reading research</li>
+
+  <li>Python script for creating 430x430 24-bit BMP images</li>
+
+  <li>Debouncing of pen, button, and slide potentiometer</li>
+
+  <li>General design, debugging, and implementation brainstorming</li>
+
+</ul>
+
+<h3>Emily</h3>
+
+<ul>
+
+  <li>Project goal setting and timeline planning</li>
+
+  <li>Touchpad research</li>
+
+  <li>24-bit BMP research for SD card reading</li>
+
+  <li>Mapping of image to 16 colors</li>
+
+  <li>Filtering (version not used in final)</li>
+
+  <li>SD card reading research</li>
+
+  <li>Implementation of image switching logic and UI</li>
+
+  <li>Final image saving logic</li>
+
+  <li>Hardware wiring and debugging</li>
+
+  <li>Initial slide potentiometer reading and brush width mapping logic</li>
+
+  <li>General design, debugging, and implementation brainstorming</li>
+
+</ul>
+
+<h3>Joy</h3>
+
+<ul>
+
+  <li>Project goal setting and timeline planning</li>
+
+  <li>Research and experimentation with touchscreen filtering algorithms</li>
+
+  <li>Pen contact and pickup detection </li>
+
+  <li>SD card adapter research</li>
+
+  <li>SD card reading research</li>
+
+  <li>Hardware wiring and debugging</li>
+
+  <li>Touchpad wiring</li>
+
+  <li>Implementation of erasing logic and UI</li>
+
+  <li>Testing and evaluation of drawing accuracy, responsiveness, and noise reduction</li>
+
+  <li>General design, debugging, and implementation brainstorming</li>
+
+</ul>
+
+</section>
+
+<!-- Relevant data sheets: -->
+
+<section id="relevant-data-sheets">
+
+  <h2>Relevant data sheets:</h2>
+
+<ul>
+
+  <li>Slide potentiometer (<a href="https://www.google.com/url?q=https://cdn-shop.adafruit.com/product-files/4219/4219_C11375.pdf&amp;sa=D&amp;source=editors&amp;ust=1797300651221258&amp;usg=AOvVaw1IHRsVY-M3go9MIJJ0kgg3">datasheet</a>)</li>
+
+  <li><a href="https://www.google.com/url?q=https://vanhunteradams.com/Pico/Galton/Rotary_Encoder.html&amp;sa=D&amp;source=editors&amp;ust=1797300651221444&amp;usg=AOvVaw32tu_NfiDql8pLHOuiQNPq">rotary encoder</a> with button functionality (<a href="https://www.google.com/url?q=https://vanhunteradams.com/Pico/Galton/rotary_datasheet.pdf&amp;sa=D&amp;source=editors&amp;ust=1797300651221559&amp;usg=AOvVaw2gbLd-oxN7JVnaH5vf5WVx">datasheet</a>)</li>
+
+  <li>5V ready Micro-SD breakout board+ from <a href="http://adafruit.com/product/254?srsltid=AY6E960h8--dUnoQUveG8l8Z5ZiQQ62SnvbVCe17gxHCT2ykqFcPEJ9D">adafruit.com</a></li>
+
+  <li>1 RP2350 microcontroller (<a href="https://www.google.com/url?q=https://pip-assets.raspberrypi.com/categories/1214-rp2350/documents/RP-008373-DS-2-rp2350-datasheet.pdf&amp;sa=D&amp;source=editors&amp;ust=1797300651221947&amp;usg=AOvVaw0reCO3ui6BQZt7KIXHgIB9">datasheet</a>)</li>
+
+</ul>
+
+</section>
+</main>
+</body>
+</html>

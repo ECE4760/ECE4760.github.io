@@ -1,0 +1,3542 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pico(l)-ball: a motion-controlled pickleball paddle (ECE 5730 final project)</title>
+<meta name="description" content="ECE 5730 final project: a 3D-printed pickleball paddle with a Raspberry Pico and an MPU-6050 that plays a pickleball game.">
+<script>
+  // Scroll stories are on unless the visitor prefers reduced motion.
+  if (!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches)) document.documentElement.className += " sy";
+</script>
+<link rel="stylesheet" href="report.css">
+<link rel="stylesheet" href="submission.css">
+</head>
+<body>
+<div id="progress"></div>
+<header id="top">
+  <a class="logo" href="#hero"><i></i>Pico(l)-ball</a>
+  <nav id="nav">
+    <a href="#req1">Introduction</a>
+    <a href="#reqV">Video</a>
+    <a href="#req2">High level design</a>
+    <a href="#req3">Program/hardware design</a>
+    <a href="#req4">Results</a>
+    <a href="#req5">Conclusions</a>
+    <a href="#reqA">Appendix</a>
+  </nav>
+</header>
+
+<main>
+
+<!-- HERO: full-screen lab photo, scroll drives the lines (like zkarim28.github.io) -->
+<section class="story" id="hero" style="--h:260vh" data-nav="hero">
+  <div class="stage hero-stage">
+    <div class="hero-media" aria-hidden="true">
+      <img class="hv" src="frame_paddle.jpg" alt="">
+      <div class="hero-shade"></div>
+    </div>
+    <div class="hero-copy">
+      <span class="kick">Cornell ECE 5730 · Final project</span>
+      <h1><span class="emoji" aria-hidden="true">🏓</span> <span class="grad">Pico(l)-ball</span></h1>
+      <p class="bite" id="heroLine">Pickleball… but on the Pico. PICOL-ball!</p>
+      <p class="hero-meta">Zarif Karim (zk67) · Amber Li (adl94) · Ivan Huang (qh229) · December 2026</p>
+    </div>
+    <p class="caption"></p>
+    <ol class="pills">
+      <li data-at="0" data-caption="<b>Meet Pico(l)-ball</b>: pickleball game played with 3d custom paddle controllers">Meet</li>
+      <li data-at="0.3" data-caption="A Pico with an MPU-6050 soldered directly on, sitting inside the grip">Inside</li>
+      <li data-at="0.6" data-caption="Singles or Doubles, you choose! ">Play</li>
+    </ol>
+    <div class="bar"><i></i></div>
+    <p class="hint">Scroll</p>
+  </div>
+</section>
+
+<!-- BAND: Project Introduction -->
+<div class="chap" id="req1" data-nav="req1"><div class="wrap"><strong>Project Introduction</strong><span class="chap-arrow" aria-hidden="true">↓</span></div></div>
+
+<!-- INTRODUCTION -->
+<section class="section" id="intro" data-nav="req1">
+  <div class="wrap">
+    <p class="kick rubk">Sound bite</p>
+    <p class="bite2">Pickleball… but on the Pico. PICOL-ball!</p>
+    <p class="kick rubk">Summary of what we did and why</p>
+
+    <h2>Real swings. <span class="grad">No camera.</span></h2>
+    <p>We wanted to play pickleball without having to find an open court, so we created a live motion tracking digital pickleball game. Inspired by our passion for paddle like sports, we set out to learn more about what it takes to become masters at pickleball!</p>
+    <p>We 3D printed custom paddles to sleekly fit our components, a Pico and motion sensor, to allow for an easy to handle paddle. We aimed to make it beginner friendly, but also advanced enough for experienced players to train based on their strokes and speed of hit to improve their physical intuition. We created multiple game modes where we can play against the computer, against each other, or on the same team.</p>
+    <p class="tfd-lead">Three things matter when we swing.</p>
+    <div class="tfd">
+      <div class="tf1"><svg class="tf-ico" viewBox="0 0 80 80" aria-hidden="true"><circle cx="38" cy="44" r="27" fill="#fff" stroke="currentColor" stroke-width="5"/><rect x="32" y="6" width="12" height="8" rx="2" fill="currentColor"/><path d="M58 20 l6 -6" stroke="currentColor" stroke-width="5" stroke-linecap="round"/><path d="M38 44 V26 M38 44 L50 52" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/><circle cx="64" cy="66" r="10" fill="#d9f24a" stroke="#4d7c0f" stroke-width="2"/><circle cx="61" cy="63" r="1.6" fill="#4d7c0f"/><circle cx="67" cy="68" r="1.6" fill="#4d7c0f"/></svg><b>Timing</b><span>When we swing decides how cleanly we hit the ball.</span></div>
+      <div class="tf2"><svg class="tf-ico" viewBox="0 0 80 80" aria-hidden="true"><g transform="rotate(-35 30 48)"><rect x="26" y="50" width="8" height="24" rx="3" fill="#475569"/><ellipse cx="30" cy="32" rx="16" ry="21" fill="#fff" stroke="currentColor" stroke-width="5"/></g><path d="M50 22 H66 M54 32 H74 M50 42 H66" stroke="currentColor" stroke-width="4" stroke-linecap="round" opacity=".6"/><circle cx="70" cy="14" r="8" fill="#d9f24a" stroke="#4d7c0f" stroke-width="2"/></svg><b>Force</b><span>How hard we swing affects how fast and how far the ball goes.</span></div>
+      <div class="tf3"><svg class="tf-ico" viewBox="0 0 80 80" aria-hidden="true"><circle cx="40" cy="40" r="7" fill="currentColor"/><g stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M40 30 V8 M32 16 L40 8 L48 16"/><path d="M40 50 V72 M32 64 L40 72 L48 64"/><path d="M30 40 H8 M16 32 L8 40 L16 48"/><path d="M50 40 H72 M64 32 L72 40 L64 48"/></g></svg><b>Direction</b><span>Which way we swing helps aim the shot.</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- BAND: Video -->
+<div class="chap" id="reqV" data-nav="reqV"><div class="wrap"><strong>Video</strong><span class="chap-arrow" aria-hidden="true">↓</span></div></div>
+
+<!-- VIDEO: gameplay on YouTube -->
+<section class="section" id="video" data-nav="reqV">
+  <div class="wrap">
+    <figure class="yt">
+      <iframe width="560" height="315" src="https://www.youtube.com/embed/kEfBdUXh43g" title="Pico(l)-ball gameplay video" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+      <figcaption><a href="https://youtu.be/kEfBdUXh43g">Watch it on YouTube</a></figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- BAND: High level design -->
+<div class="chap" id="req2" data-nav="req2"><div class="wrap"><strong>High level design</strong><span class="chap-arrow" aria-hidden="true">↓</span></div></div>
+
+<!-- HIGH LEVEL DESIGN (submission) -->
+<section class="section" id="hld" data-nav="req2">
+  <div class="wrap">
+    <p class="kick rubk">Rationale and sources of the project idea</p>
+    <div class="two">
+      <p>In the recent advent of pickleball popularity, we sought out to celebrate its reckoning by recreating it digitally. We were inspired by the mechanics of the popular game Wii Sports, especially the tennis gameplay mode. Our preparation push for this project most definitely came up from ECE 5730’s Lab 3, where we first worked with gyro and accelerometer data, making a seamless transition into our final projects work!</p>
+      <figure style="margin:0"><img src="wii_sports_tennis.jpg" alt="Wii Sports tennis: cartoon players on a grass court, seen from behind the near player" loading="lazy"><figcaption>Wii Sports tennis (Nintendo, 2006), our inspiration. Screenshot © Nintendo, shown for reference.</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<!-- BAND: Logical structure -->
+<div class="chap" id="logic" data-nav="req2"><div class="wrap"><span class="chap-k">High level design</span><strong>Logical structure</strong><span class="chap-arrow" aria-hidden="true">↓</span></div></div>
+
+<!-- MODES: 2D court, scroll steps through the ways to play -->
+<section class="story" id="modes" style="--h:480vh">
+  <div class="stage">
+    <div class="stage-head"><span class="kick">Logical structure · game modes</span><h2>One <span>or two players</span>.</h2></div>
+    <div class="stage-body">
+      <div class="modes">
+        <div class="court" id="court" role="img" aria-label="Top view of the court showing player positions for each mode"></div>
+        <div class="mode-side"><span class="gk" id="modeKick">Mode</span><b id="modeName"></b><p id="modeText"></p></div>
+      </div>
+    </div>
+    <p class="caption"></p>
+    <ol class="pills">
+      <li data-at="0" data-caption="">Solo</li>
+      <li data-at="0.17" data-caption="">Versus</li>
+      <li data-at="0.34" data-caption="">2v2</li>
+      <li data-at="0.5" data-caption="">Two balls</li>
+      <li data-at="0.67" data-caption="">Net play</li>
+      <li data-at="0.84" data-caption="">Venue</li>
+    </ol>
+    <div class="bar"><i></i></div>
+    <p class="hint">Keep scrolling</p>
+  </div>
+</section>
+
+<!-- RALLY: one simulated point, stepped by scroll. Pico vs PC, physics, prediction, auto-move, swing detection. -->
+<section class="story" id="rally" style="--h:1000vh" data-nav="req2">
+  <div class="stage">
+    <div class="stage-head"><span class="kick">Logical structure · one live rally</span><h2>One rally, <span>step by step</span>.</h2></div>
+    <div class="stage-body">
+      <div class="rally">
+        <div class="rcourt" id="rcourt" role="img" aria-label="Side and top views of a court with one simulated rally: the ball, your auto-moving paddle and the CPU player"></div>
+        <div class="rside">
+          <div class="clocks"><span data-c="0">IMU · 200 Hz</span><span data-c="1">Game · 100 Hz</span><span data-c="2">Screen · 20 Hz</span></div>
+          <div class="lanes2">
+            <div class="lane2 pico"><span class="gk">Pico · C</span>
+              <ul><li data-k="imu">Read IMU</li><li data-k="fuse">Fuse orientation</li><li data-k="detect">Detect swing</li><li data-k="predict">Predict contact</li><li data-k="move">Move paddles</li><li data-k="physics">Ball physics</li><li data-k="rules">Rules · grade · score</li><li data-k="cpu">CPU player</li><li data-k="send">Send snapshot</li></ul></div>
+            <div class="lane2 pc"><span class="gk">PC · Python</span>
+              <ul><li data-k="recv">Read snapshot</li><li data-k="interp">Interpolate 50 ms</li><li data-k="draw">Draw court · crowd</li><li data-k="sound">Hit sound</li><li data-k="relay">Relay paddle 2</li></ul></div>
+          </div>
+          <p class="lanekey"><i></i>Highlighted = running during this step</p>
+        </div>
+      </div>
+    </div>
+    <p class="caption"></p>
+    <ol class="pills">
+      <li data-at="0" data-caption="Everything that decides the game runs on the <b>Pico</b>. The PC only shows it.">Clocks</li>
+      <li data-at="0.08" data-caption="The <b>CPU</b> picks a landing spot and a peak height, then solves for the launch.">CPU shot</li>
+      <li data-at="0.17" data-caption="The Pico runs the <b>same physics ahead of time</b> to find where you'll meet the ball.">Predict</li>
+      <li data-at="0.27" data-caption="Your character <b>moves there by themselves</b>, doesn't matter what the speed of the character is lowkey.">Auto-move</li>
+      <li data-at="0.38" data-caption="<b>240 physics steps a second</b>: gravity pulls the ball down, and the net is checked as it crosses.">Flight</li>
+      <li data-at="0.48" data-caption="<b>Bounce</b>: 62% of the downward speed comes back up and 85% of the forward speed is kept.">Bounce</li>
+      <li data-at="0.56" data-caption="You swing. The Pico <b>finds the forward swing</b> in the gyro data: open, peak, close.">Swing</li>
+      <li data-at="0.68" data-caption="<b>Grade</b> the timing, then launch your return the same way the CPU's shot was launched.">Hit</li>
+      <li data-at="0.78" data-caption="20 times a second the Pico sends a <b>snapshot</b>. The PC draws it 50 ms late, smoothly.">To screen</li>
+      <li data-at="0.88" data-caption="The <b>CPU</b> predicts its own contact and runs there at 3.6 m/s. The rally goes on.">CPU reply</li>
+    </ol>
+    <div class="bar"><i></i></div>
+    <p class="hint">Keep scrolling</p>
+  </div>
+</section>
+
+<!-- SWING: 2D sketch plays each stroke -->
+<section class="story" id="swing" style="--h:320vh">
+  <div class="stage">
+    <div class="stage-head"><span class="kick">Logical structure · the four strokes</span><h2 id="swingVerb">Swing <span>a forehand</span>.</h2></div>
+    <div class="stage-body"><div class="c2"><div class="svgbox" id="swingSvg" role="img" aria-label="Sketch of a player swinging the paddle for each stroke and the ball flying over the net"></div></div></div>
+    <p class="caption"></p>
+    <ol class="pills">
+      <li data-at="0" data-caption="<b>Forehand</b>: swing forward across your body on the hitting side.">Forehand</li>
+      <li data-at="0.2" data-caption="<b>Backhand</b>: the same swing from the other side.">Backhand</li>
+      <li data-at="0.4" data-caption="<b>Smash</b>: from overhead, down onto a high ball.">Smash</li>
+      <li data-at="0.6" data-caption="<b>Dink</b>: a soft lift just over the net. Serves wait in the air until you swing.">Dink</li>
+    </ol>
+    <div class="bar"><i></i></div>
+    <p class="hint">Keep scrolling</p>
+  </div>
+</section>
+
+<!-- PIPELINE: 2D block diagram, scroll moves a sample through it -->
+<section class="story" id="pipeline" style="--h:520vh" data-nav="req2">
+  <div class="stage">
+    <div class="stage-head"><span class="kick">Logical structure · block diagram</span><h2>Wrist to court, <span>every 5 ms</span>.</h2></div>
+    <div class="stage-body flow-body">
+      <div class="flow" id="flow" role="img" aria-label="Block diagram: on the Pico, sense, fuse, detect swing, grade hit, play and match recordings. On the PC, render, two-paddle relay and Motion Lab"></div>
+      <div class="flow-card" id="pipeCard"></div>
+    </div>
+    <p class="caption"></p>
+    <ol class="pills">
+      <li data-at="0" data-caption="<b>Sense</b>: 200 readings a second.">Sense</li>
+      <li data-at="0.11" data-caption="<b>Fuse</b>: turn rate becomes paddle orientation.">Fuse</li>
+      <li data-at="0.22" data-caption="<b>Detect</b>: find the forward swing.">Detect</li>
+      <li data-at="0.33" data-caption="<b>Hit</b>: timing, force and direction become a shot.">Hit</li>
+      <li data-at="0.44" data-caption="<b>Play</b>: the Pico runs the whole point.">Play</li>
+      <li data-at="0.55" data-caption="<b>Render</b>: the PC only draws.">Render</li>
+      <li data-at="0.66" data-caption="<b>Two paddles</b>: paddle 2's swings are relayed to paddle 1.">Two paddles</li>
+      <li data-at="0.77" data-caption="<b>Dynamic Time Warping</b> compares the swing with recorded ones, diminishing temporal shifting.">Match</li>
+      <li data-at="0.88" data-caption="<b>Train</b>: Motion Lab records the templates.">Train</li>
+    </ol>
+    <div class="bar"><i></i></div>
+    <p class="hint">Keep scrolling</p>
+  </div>
+</section>
+
+<!-- BAND: Background math -->
+<div class="chap" id="bgmath" data-nav="req2"><div class="wrap"><span class="chap-k">High level design</span><strong>Background math</strong><span class="chap-arrow" aria-hidden="true">↓</span></div></div>
+
+<!-- SWING TO SHOT: a paddle swings beside its gyro trace; the swing direction picks the stroke -->
+<section class="story" id="gate" style="--h:540vh">
+  <div class="stage">
+    <div class="stage-head"><span class="kick">Background math · from swing to shot</span><h2>From swing <span>to shot</span>.</h2></div>
+    <div class="stage-body">
+      <div class="why">
+        <div class="trace" id="whyTrace" role="img" aria-label="Top view of a paddle swinging, next to its turn speed over time: a takeaway, then a larger forward swing"></div>
+        <div class="why-side">
+          <div class="wheel" id="wheel" role="img" aria-label="Swing direction picks the stroke: down is smash, up is dink, otherwise forehand or backhand by side"></div>
+          <p class="verdict" id="whyVerdict"></p>
+          <p class="why-text" id="whyText"></p>
+        </div>
+      </div>
+    </div>
+    <p class="caption"></p>
+    <ol class="pills">
+      <li data-at="0" data-caption="">Ready</li>
+      <li data-at="0.14" data-caption="">Takeaway</li>
+      <li data-at="0.3" data-caption="">Forward</li>
+      <li data-at="0.46" data-caption="">Hit</li>
+      <li data-at="0.6" data-caption="">Pace</li>
+      <li data-at="0.74" data-caption="">Direction</li>
+    </ol>
+    <div class="bar"><i></i></div>
+    <p class="hint">Keep scrolling</p>
+  </div>
+</section>
+
+<!-- TIMING -->
+<section class="story" id="timing" style="--h:340vh">
+  <div class="stage">
+    <div class="stage-head"><span class="kick">Background math · timing windows</span><h2>Early or late, <span>still in play</span>.</h2></div>
+    <div class="stage-body">
+      <div class="c2 tim">
+        <ul class="zlegend">
+        <li><i style="background:#65a30d"></i><b>Perfect</b> ±70 ms: fast, deep, placed</li>
+        <li><i style="background:#0284c7"></i><b>Good</b> ±180 ms: a normal return</li>
+        <li><i style="background:#ea580c"></i><b>Early / Late</b> −500 / +400 ms: slower, shorter</li>
+        <li><i style="background:#7c3aed"></i><b>Saved!</b> −800 / +560 ms: a soft lob</li>
+        <li><i style="background:#94a3b8"></i><b>Missed</b> beyond that</li>
+      </ul>
+        <div class="svgbox" id="timingSvg" role="img" aria-label="Hit-timing window: a ball slides through the zones from early to late"></div>
+        <p class="c2-read" id="timingReadout"></p>
+        <p class="grade" id="timingGrade">MISSED</p>
+      </div>
+    </div>
+    <p class="caption"></p>
+    <ol class="pills">
+      <li data-at="0" data-caption="Your swing's peak vs. the ideal moment: the error <b>e</b>.">Window</li>
+      <li data-at="0.14" data-caption="Very early? <b>SAVED!</b> A high, soft lob instead of a lost point.">Saved</li>
+      <li data-at="0.3" data-caption="<b>EARLY</b>: the ball still lands in, just slower and shorter.">Early</li>
+      <li data-at="0.47" data-caption="<b>GOOD</b>: a normal return. Timing pulls the placement a little.">Good</li>
+      <li data-at="0.54" data-caption="<b>PERFECT</b>: within ±70 ms, fast, deep and on target.">Perfect</li>
+      <li data-at="0.62" data-caption="Late mirrors it: <b>LATE</b>, then <b>SAVED!</b>, then <b>MISSED</b> past +560 ms.">Late</li>
+    </ol>
+    <div class="bar"><i></i></div>
+    <p class="hint">Keep scrolling</p>
+  </div>
+</section>
+
+<!-- BACKGROUND MATH (submission) -->
+<section class="section" id="math">
+  <div class="wrap">
+    <p class="kick rubk">Background math</p>
+<!-- BACKGROUND MATH (submission): each idea as a moving picture, plain words, and the exact equation in a toggle -->
+    <h2>The math, <span>in pictures</span>.</h2>
+    <p>Open “Show the equation” on any card for the exact formula.</p>
+    <div class="mathlist">
+      <div><h4>1. Which way is the paddle facing? <small>Mahony filter [7]</small></h4>
+        <svg class="mviz" viewBox="0 0 320 150" role="img" aria-label="Two paddles: one tracked by the gyro alone slowly tips over, one corrected by gravity stays upright">
+<g transform="translate(90 128)" opacity=".45"><rect x="-4" y="-32" width="8" height="32" rx="3" fill="none" stroke="#94a3b8" stroke-dasharray="3 3"/><ellipse cx="0" cy="-56" rx="18" ry="25" fill="none" stroke="#94a3b8" stroke-dasharray="3 3"/></g><g transform="translate(225 128)" opacity=".45"><rect x="-4" y="-32" width="8" height="32" rx="3" fill="none" stroke="#94a3b8" stroke-dasharray="3 3"/><ellipse cx="0" cy="-56" rx="18" ry="25" fill="none" stroke="#94a3b8" stroke-dasharray="3 3"/></g><g transform="translate(90 128)"><g><animateTransform attributeName="transform" type="rotate" values="0;40;40" keyTimes="0;.85;1" dur="6s" repeatCount="indefinite"/><rect x="-4" y="-32" width="8" height="32" rx="3" fill="#475569"/><ellipse cx="0" cy="-56" rx="18" ry="25" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/></g></g><g transform="translate(225 128)"><g><animateTransform attributeName="transform" type="rotate" values="0;7;-1;5;0" keyTimes="0;.3;.5;.75;1" dur="6s" repeatCount="indefinite"/><rect x="-4" y="-32" width="8" height="32" rx="3" fill="#475569"/><ellipse cx="0" cy="-56" rx="18" ry="25" fill="#dbeafe" stroke="#1d4ed8" stroke-width="2"/></g></g><path d="M290 48 V96" stroke="#059669" stroke-width="3"/><path d="M283 92 L290 106 L297 92 z" fill="#059669"/><text x="298" y="70" class="g">g</text><text x="90" y="146" class="c r">gyro alone: drifts</text><text x="225" y="146" class="c b">gyro + gravity fix</text></svg>
+        <p class="plain">The gyro tracks the turning. Gravity fixes the slow drift whenever the paddle is still.</p>
+        <details><summary>Show the equation</summary>
+        <p class="eq">q ← normalize( q + ½ Δt · q ⊗ (0, ω′) ),  Δt = 5 ms</p>
+        <p class="eq">ω′ = ω + K<sub>P</sub> · (â × v̂),  K<sub>P</sub> = 2</p>
+        </details></div>
+      <div><h4>2. When is it a swing?</h4>
+        <svg class="mviz" viewBox="0 0 320 150" role="img" aria-label="Turn speed over time: a small waggle that never reaches 250 degrees per second is ignored. A big swing starts at 150 and ends at half its peak">
+<rect x="160" y="28" width="65" height="107" fill="#1d4ed8" opacity=".08"/><text x="192" y="24" class="c b">swing</text><line x1="20" x2="305" y1="118.5" y2="118.5" class="dash"/><line x1="20" x2="305" y1="107.5" y2="107.5" class="dash"/><text x="305" y="128.5" class="e">starts 150</text><text x="305" y="103.5" class="e">needs 250</text><path d="M20 135 L40 135 C55 135 60 113 70 113 C80 113 85 135 100 135 L140 135 C170 135 180 36 200 36 C220 36 230 135 250 135 L305 135" fill="none" stroke="#0284c7" stroke-width="2.5"/><text x="70" y="88" class="c">waggle:</text><text x="70" y="98" class="c">ignored</text><circle cx="225" cy="85.5" r="3.5" fill="#1d4ed8"/><text x="231" y="69" class="b">ends at half</text><text x="231" y="80" class="b">the peak</text><circle r="5" fill="#65a30d" stroke="#fff" stroke-width="1.5"><animateMotion dur="5s" repeatCount="indefinite" path="M20 135 L40 135 C55 135 60 113 70 113 C80 113 85 135 100 135 L140 135 C170 135 180 36 200 36 C220 36 230 135 250 135 L305 135"/></circle><text x="20" y="148">turn speed over time →</text></svg>
+        <p class="plain">Faster than 150 °/s starts a swing. Waggles under 250 °/s don't count.</p>
+        <details><summary>Show the equation</summary>
+        <p class="eq">opens: |ω| ≥ 150 °/s   closes: |ω| &lt; 0.5 · peak or after 0.35 s</p>
+        </details></div>
+      <div><h4>3. Was it on time?</h4>
+        <svg class="mviz" viewBox="0 0 320 150" role="img" aria-label="Timing bar: PERFECT within 70 ms of the ideal moment, then GOOD, EARLY or LATE, and SAVED! at the edges. A marker for your swing slides along it">
+<text x="160" y="14" class="c">ball reaches hitting height</text><line x1="186.5" x2="186.5" y1="36" y2="66" stroke="#0f172a" stroke-width="1.5" stroke-dasharray="3 3"/><text x="186.5" y="30" class="c" style="fill:#65a30d">PERFECT ±70 ms</text><rect x="10" y="68" width="66.2" height="26" fill="#7c3aed" opacity=".8"/><text x="43.1" y="108" class="c" style="fill:#7c3aed">SAVED!</text><rect x="76.2" y="68" width="70.6" height="26" fill="#ea580c" opacity=".8"/><text x="111.5" y="108" class="c" style="fill:#ea580c">EARLY</text><rect x="146.8" y="68" width="24.3" height="26" fill="#0284c7" opacity=".8"/><text x="158.9" y="108" class="c" style="fill:#0284c7">GOOD</text><rect x="171" y="68" width="30.9" height="26" fill="#65a30d" opacity=".8"/><rect x="201.9" y="68" width="24.3" height="26" fill="#0284c7" opacity=".8"/><text x="214" y="108" class="c" style="fill:#0284c7">GOOD</text><rect x="226.2" y="68" width="48.5" height="26" fill="#ea580c" opacity=".8"/><text x="250.4" y="108" class="c" style="fill:#ea580c">LATE</text><rect x="274.7" y="68" width="35.3" height="26" fill="#7c3aed" opacity=".8"/><text x="292.4" y="108" class="c" style="fill:#7c3aed">SAVED!</text><g><animateTransform attributeName="transform" type="translate" values="-110 0;95 0;0 0;0 0;-110 0" keyTimes="0;.35;.6;.85;1" dur="7s" repeatCount="indefinite"/><path d="M180.5 56 L192.5 56 L186.5 66 z" fill="#0f172a"/><rect x="185" y="66" width="3" height="30" fill="#fff"/><text x="186.5" y="122" class="c b">your swing</text></g><text x="10" y="144">← earlier (−800 ms)</text><text x="310" y="144" class="e">later (+560 ms) →</text></svg>
+        <p class="plain">Peak within 70 ms of the ball's ideal moment: PERFECT.</p>
+        <details><summary>Show the equation</summary>
+        <p class="eq">e = t<sub>peak</sub> − t<sub>ideal</sub></p>
+        </details></div>
+      <div><h4>4. How hard did you hit?</h4>
+        <svg class="mviz" viewBox="0 0 320 150" role="img" aria-label="Curve of ball speed against swing strength: it bends upward, so soft swings stay soft and strong swings go fast">
+<line x1="40" y1="130" x2="295" y2="130" stroke="#94a3b8"/><line x1="40" y1="130" x2="40" y2="25" stroke="#94a3b8"/><line x1="40" y1="130" x2="290" y2="30" class="dash"/><text x="190" y="60" class="e">straight line</text><polyline points="40 130 65 128.4 90 124.5 115 118.5 140 110.8 165 101.3 190 90.1 215 77.4 240 63.1 265 47.3 290 30" fill="none" stroke="#ea580c" stroke-width="3"/><circle r="6" fill="#65a30d" stroke="#fff" stroke-width="1.5"><animateMotion dur="4s" repeatCount="indefinite" keyTimes="0;.8;1" keyPoints="0;1;1" calcMode="linear" path="M40 130 L65 128.4 L90 124.5 L115 118.5 L140 110.8 L165 101.3 L190 90.1 L215 77.4 L240 63.1 L265 47.3 L290 30"/></circle><text x="165" y="124" class="o">soft swings stay soft</text><text x="235" y="24" class="e o">strong swings fly</text><text x="295" y="146" class="e">swing strength →</text><text x="34" y="78" class="c" transform="rotate(-90 34 78)">ball speed</text></svg>
+        <p class="plain">Swing harder, hit faster. Soft swings stay soft.</p>
+        <details><summary>Show the equation</summary>
+        <p class="eq">P = (0.5 · ĝ + 0.5 · â<sub>d</sub>)<sup>1.8</sup></p>
+        <p class="eq">ĝ = clamp((peak − 250) / (900 − 250)),  â<sub>d</sub> = clamp((|R·a − g| − 0.3 g) / (2.5 g − 0.3 g))</p>
+        </details></div>
+      <div><h4>5. Which stroke was it?</h4>
+        <svg class="mviz" viewBox="0 0 320 150" role="img" aria-label="Direction dial: turning up is a dink, down is a smash, sideways is a forehand or backhand. A needle sweeps through each">
+<path d="M160 76 L184.5 128.6 A58 58 0 0 0 193.3 28.5 z" fill="#65a30d" opacity=".75" stroke="#fff" stroke-width="2"/><path d="M160 76 L193.3 28.5 A58 58 0 0 0 137.3 22.6 z" fill="#7c3aed" opacity=".75" stroke="#fff" stroke-width="2"/><path d="M160 76 L137.3 22.6 A58 58 0 0 0 126.7 123.5 z" fill="#0284c7" opacity=".75" stroke="#fff" stroke-width="2"/><path d="M160 76 L126.7 123.5 A58 58 0 0 0 184.5 128.6 z" fill="#ea580c" opacity=".75" stroke="#fff" stroke-width="2"/><circle cx="160" cy="76" r="16" fill="#fff"/><g><animateTransform attributeName="transform" type="rotate" values="0 160 76;0 160 76;-84 160 76;-84 160 76;-174 160 76;-174 160 76;-265 160 76;-265 160 76;-360 160 76" keyTimes="0;.12;.25;.37;.5;.62;.75;.87;1" dur="8s" repeatCount="indefinite"/><line x1="160" y1="76" x2="210" y2="76" stroke="#0f172a" stroke-width="3" stroke-linecap="round"/></g><circle cx="160" cy="76" r="4" fill="#0f172a"/><text x="160" y="12" class="c" style="fill:#7c3aed">dink: turn up</text><text x="160" y="148" class="c o">smash: turn down</text><text x="226" y="76" class="g" style="fill:#65a30d">forehand</text><text x="226" y="87">sideways</text><text x="94" y="76" class="e" style="fill:#0284c7">backhand</text><text x="94" y="87" class="e">other side</text></svg>
+        <p class="plain">The way you turn the paddle picks the stroke.</p>
+        <details><summary>Show the equation</summary>
+        <p class="eq">θ = atan2(ω<sub>pitch</sub>, ω<sub>yaw</sub>)</p>
+        </details></div>
+      <div><h4>6. How the ball flies and bounces</h4>
+        <svg class="mviz" viewBox="0 0 320 150" role="img" aria-label="Side view: the ball arcs over the net, bounces lower, and rolls on">
+<line x1="5" x2="315" y1="125" y2="125" stroke="#94a3b8" stroke-width="2"/><rect x="118" y="100" width="4" height="25" fill="#475569"/><text x="120" y="94" class="c">net</text><path d="M15 100 Q95 -5 190 125 Q242.5 69.8 295 125 L315 125" fill="none" class="dash"/><circle r="6" fill="#d9f99d" stroke="#65a30d" stroke-width="2"><animateMotion dur="4s" repeatCount="indefinite" path="M15 100 Q95 -5 190 125 Q242.5 69.8 295 125 L315 125"/></circle><path d="M60 26 V44" stroke="#059669" stroke-width="2"/><path d="M55 40 L60 50 L65 40 z" fill="#059669"/><text x="68" y="38" class="g">gravity, softened</text><text x="200" y="143" class="c b">bounce: keeps 62% up, 85% forward</text></svg>
+        <p class="plain">Gravity pulls the ball down, and each bounce loses some speed.</p>
+        <details><summary>Show the equation</summary>
+        <p class="eq">v<sub>z</sub> ← v<sub>z</sub> − g′Δt,  p ← p + v Δt,  Δt = 1/240 s,  g′ = 9.81 · 0.7² ≈ 4.81 m/s²</p>
+        <p class="eq">bounce: v<sub>z</sub> ← −0.62 v<sub>z</sub>,  v<sub>x</sub>, v<sub>y</sub> ← 0.85 v<sub>x</sub>, v<sub>y</sub></p>
+        </details></div>
+      <div><h4>7. Aiming a shot over the net</h4>
+        <svg class="mviz" viewBox="0 0 320 150" role="img" aria-label="Side view: a low arc toward the landing spot hits the net in red, then a higher arc in green clears it">
+<line x1="5" x2="315" y1="125" y2="125" stroke="#94a3b8" stroke-width="2"/><rect x="148" y="100" width="4" height="25" fill="#475569"/><path d="M243 118 L257 132 M257 118 L243 132" stroke="#0f172a" stroke-width="2.5"/><text x="250" y="146" class="c">landing spot</text><path d="M30 105 Q140 95 250 125" fill="none" stroke="#dc2626" stroke-width="2.5" pathLength="1" stroke-dasharray="1" stroke-dashoffset="1"><animate attributeName="stroke-dashoffset" values="1;0;0;1" keyTimes="0;.3;.95;1" dur="6s" repeatCount="indefinite"/></path><path d="M30 105 Q140 35 250 125" fill="none" stroke="#059669" stroke-width="2.5" pathLength="1" stroke-dasharray="1" stroke-dashoffset="1"><animate attributeName="stroke-dashoffset" values="1;1;0;0;1" keyTimes="0;.4;.7;.95;1" dur="6s" repeatCount="indefinite"/></path><text x="158" y="94" class="r">too low: hits the net</text><text x="140" y="56" class="c g">raised 25 cm: clears it</text><circle cx="30" cy="105" r="5" fill="#d9f99d" stroke="#65a30d" stroke-width="2"/></svg>
+        <p class="plain">Aim at a landing spot. If the arc hits the net, aim higher.</p>
+        <details><summary>Show the equation</summary>
+        <p class="eq">v<sub>z</sub> = √(2g′(h − z<sub>0</sub>)),  T = v<sub>z</sub>/g′ + √(2(h − r)/g′),  v<sub>xy</sub> = (target − p<sub>0</sub>) / T</p>
+        </details></div>
+      <div><h4>8. Getting the paddle to the ball</h4>
+        <svg class="mviz" viewBox="0 0 320 150" role="img" aria-label="Top view of the court: the ball flies toward a predicted hit spot and the player's paddle slides there first. The CPU slides more slowly">
+<rect x="20" y="20" width="280" height="110" fill="#ecfdf5" stroke="#94a3b8"/><line x1="160" x2="160" y1="16" y2="134" stroke="#475569" stroke-width="3"/><path d="M39 99 L51 111 M51 99 L39 111" stroke="#0f172a" stroke-width="2"/><text x="56" y="122">predicted spot</text><line x1="275" y1="50" x2="45" y2="105" class="dash"/><g><animateTransform attributeName="transform" type="translate" values="0 0;0 45;0 45;0 0" keyTimes="0;.35;.85;1" dur="4s" repeatCount="indefinite"/><rect x="40" y="49" width="10" height="22" rx="4" fill="#1d4ed8"/></g><g><animateTransform attributeName="transform" type="translate" values="0 0;0 25;0 25;0 0" keyTimes="0;.6;.85;1" dur="4s" repeatCount="indefinite"/><rect x="270" y="39" width="10" height="22" rx="4" fill="#ea580c"/></g><circle r="5" fill="#d9f99d" stroke="#65a30d" stroke-width="2"><animateMotion dur="4s" repeatCount="indefinite" keyTimes="0;.75;1" keyPoints="0;1;1" calcMode="linear" path="M275 50 L45 105"/></circle><text x="20" y="146" class="b">you: 5 m/s</text><text x="160" y="146" class="c">top view</text><text x="300" y="146" class="e o">CPU: 3.6 m/s</text></svg>
+        <p class="plain">Your paddle slides to where the ball will be. You just time the swing.</p>
+        <details><summary>Show the equation</summary>
+        <p class="eq">x ← x + clamp(x<sub>goal</sub> − x, −vΔt, vΔt) per axis,  v = 5 m/s (paddle), 3.6 m/s (CPU)</p>
+        </details></div>
+      <div><h4>9. Does it look like a recorded swing? <small>Dynamic Time Warping [8]</small></h4>
+        <svg class="mviz" viewBox="0 0 320 150" role="img" aria-label="Two swing curves, the lower one later and wider. Grey lines match each point of one to the point it lines up with on the other">
+<text x="20" y="14" style="fill:#7c3aed">recorded swing</text><text x="20" y="146" class="b">your swing: a little late and slower</text><line x1="20" y1="58" x2="20" y2="128" stroke="#94a3b8" stroke-width="1.3" opacity="0"><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.8;1" dur="5s" begin="0.00s" repeatCount="indefinite"/></line><line x1="55" y1="57.8" x2="45" y2="128" stroke="#94a3b8" stroke-width="1.3" opacity="0"><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.8;1" dur="5s" begin="0.15s" repeatCount="indefinite"/></line><line x1="85" y1="50.9" x2="120" y2="125.5" stroke="#94a3b8" stroke-width="1.3" opacity="0"><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.8;1" dur="5s" begin="0.30s" repeatCount="indefinite"/></line><line x1="100" y1="37.6" x2="145" y2="112.4" stroke="#94a3b8" stroke-width="1.3" opacity="0"><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.8;1" dur="5s" begin="0.45s" repeatCount="indefinite"/></line><line x1="112" y1="26.7" x2="163" y2="98" stroke="#94a3b8" stroke-width="1.3" opacity="0"><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.8;1" dur="5s" begin="0.60s" repeatCount="indefinite"/></line><line x1="120" y1="24" x2="175" y2="94" stroke="#94a3b8" stroke-width="1.3" opacity="0"><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.8;1" dur="5s" begin="0.75s" repeatCount="indefinite"/></line><line x1="128" y1="26.7" x2="187" y2="98" stroke="#94a3b8" stroke-width="1.3" opacity="0"><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.8;1" dur="5s" begin="0.90s" repeatCount="indefinite"/></line><line x1="140" y1="37.6" x2="205" y2="112.4" stroke="#94a3b8" stroke-width="1.3" opacity="0"><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.8;1" dur="5s" begin="1.05s" repeatCount="indefinite"/></line><line x1="160" y1="53.6" x2="230" y2="125.5" stroke="#94a3b8" stroke-width="1.3" opacity="0"><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.8;1" dur="5s" begin="1.20s" repeatCount="indefinite"/></line><line x1="210" y1="58" x2="268" y2="128" stroke="#94a3b8" stroke-width="1.3" opacity="0"><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.8;1" dur="5s" begin="1.35s" repeatCount="indefinite"/></line><line x1="300" y1="58" x2="300" y2="128" stroke="#94a3b8" stroke-width="1.3" opacity="0"><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.8;1" dur="5s" begin="1.50s" repeatCount="indefinite"/></line><path d="M20 58 L25 58 L30 58 L35 58 L40 58 L45 58 L50 57.9 L55 57.8 L60 57.7 L65 57.3 L70 56.6 L75 55.4 L80 53.6 L85 50.9 L90 47.2 L95 42.7 L100 37.6 L105 32.5 L110 28.1 L115 25.1 L120 24 L125 25.1 L130 28.1 L135 32.5 L140 37.6 L145 42.7 L150 47.2 L155 50.9 L160 53.6 L165 55.4 L170 56.6 L175 57.3 L180 57.7 L185 57.8 L190 57.9 L195 58 L200 58 L205 58 L210 58 L215 58 L220 58 L225 58 L230 58 L235 58 L240 58 L245 58 L250 58 L255 58 L260 58 L265 58 L270 58 L275 58 L280 58 L285 58 L290 58 L295 58 L300 58" fill="none" stroke="#7c3aed" stroke-width="2.5"/><path d="M20 128 L25 128 L30 128 L35 128 L40 128 L45 128 L50 128 L55 128 L60 128 L65 128 L70 128 L75 128 L80 128 L85 128 L90 127.9 L95 127.9 L100 127.7 L105 127.5 L110 127.1 L115 126.5 L120 125.5 L125 124.1 L130 122.1 L135 119.5 L140 116.2 L145 112.4 L150 108.2 L155 103.9 L160 100 L165 96.8 L170 94.7 L175 94 L180 94.7 L185 96.8 L190 100 L195 103.9 L200 108.2 L205 112.4 L210 116.2 L215 119.5 L220 122.1 L225 124.1 L230 125.5 L235 126.5 L240 127.1 L245 127.5 L250 127.7 L255 127.9 L260 127.9 L265 128 L270 128 L275 128 L280 128 L285 128 L290 128 L295 128 L300 128" fill="none" stroke="#0284c7" stroke-width="2.5"/></svg>
+        <p class="plain">Your swing is lined up with recorded ones, even if it's a bit late or slow.</p>
+        <details><summary>Show the equation</summary>
+        <p class="eq">D(i, j) = d(i, j) + min( D(i−1, j), D(i, j−1), D(i−1, j−1) ),  |i − j| ≤ 6</p>
+        </details></div>
+    </div>
+    <script>if (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches) document.querySelectorAll(".mviz").forEach(function (s) { s.setCurrentTime(5); s.pauseAnimations(); });</script>
+  </div>
+</section>
+
+<!-- BAND: Hardware/software tradeoffs -->
+<div class="chap" id="tradeband" data-nav="req2"><div class="wrap"><span class="chap-k">High level design</span><strong>Hardware/software tradeoffs</strong><span class="chap-arrow" aria-hidden="true">↓</span></div></div>
+
+<!-- TRADEOFFS -->
+<section class="section" id="tradeoffs">
+  <div class="wrap">
+    <h2>What we gave up, <span>and why</span>.</h2>
+    <div class="cards tr3">
+      <div class="card"><svg class="tr-ico" viewBox="0 0 48 48" aria-hidden="true"><rect x="13" y="13" width="22" height="22" rx="3" fill="#fff" stroke="currentColor" stroke-width="3"/><path d="M18 13V7M24 13V7M30 13V7M18 35v6M24 35v6M30 35v6M13 18H7M13 24H7M13 30H7M35 18h6M35 24h6M35 30h6" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><circle cx="24" cy="24" r="5" fill="#d9f24a" stroke="#4d7c0f" stroke-width="1.5"/></svg><span class="tag">Where</span><h4>All logic on the Pico</h4><p>PC hiccups can't change a point.</p></div>
+      <div class="card"><svg class="tr-ico" viewBox="0 0 48 48" aria-hidden="true"><rect x="2" y="9" width="21" height="30" rx="5" fill="currentColor"/><text x="12.5" y="30" text-anchor="middle" fill="#fff" style="font:800 17px var(--sans)">C</text><rect x="26.5" y="9" width="19.5" height="30" rx="5" fill="#fff" stroke="#7c3aed" stroke-width="2.5"/><text x="36.3" y="29" text-anchor="middle" fill="#7c3aed" style="font:700 11px var(--mono)">Py</text></svg><span class="tag">Language</span><h4>C on the Pico, Python on the PC</h4><p>The project is about the microcontroller, so everything that decides a point is in C.</p></div>
+      <div class="card"><svg class="tr-ico" viewBox="0 0 48 48" aria-hidden="true"><rect x="4" y="7" width="40" height="27" rx="3" fill="#fff" stroke="#7c3aed" stroke-width="3"/><path d="M18 42h12M24 34v8" stroke="#7c3aed" stroke-width="3" stroke-linecap="round"/><path d="M13 30 L18 12 H30 L35 30 z" fill="#bbf7d0" stroke="#059669" stroke-width="1.5"/><path d="M15.5 21 H32.5" stroke="#475569" stroke-width="1.5"/></svg><span class="tag">Display</span><h4>Court drawn on the PC</h4><p>The Pico could drive VGA, but our time went into the game itself.</p></div>
+      <div class="card"><svg class="tr-ico" viewBox="0 0 48 48" aria-hidden="true"><g transform="rotate(30 26 30)"><rect x="23" y="30" width="6" height="16" rx="2" fill="#475569"/><ellipse cx="26" cy="19" rx="10" ry="13" fill="#fff" stroke="currentColor" stroke-width="3"/></g><path d="M7 26 A18 18 0 0 1 17 8" fill="none" stroke="#059669" stroke-width="3" stroke-linecap="round"/><path d="M12 6 L19 6 L16 12 z" fill="#059669"/></svg><span class="tag">Sensing</span><h4>Orientation, not position</h4><p>The paddle moves itself, so it is easier for beginners.</p></div>
+      <div class="card"><svg class="tr-ico" viewBox="0 0 48 48" aria-hidden="true"><circle cx="23" cy="27" r="16" fill="#fff" stroke="currentColor" stroke-width="3"/><rect x="19" y="4" width="8" height="5" rx="1.5" fill="currentColor"/><path d="M23 27V16M23 27l7 5" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><circle cx="39" cy="40" r="6" fill="#d9f24a" stroke="#4d7c0f" stroke-width="1.5"/></svg><span class="tag">Hits</span><h4>Timing over recognition</h4><p>A misread stroke never costs a point.</p></div>
+      <div class="card"><svg class="tr-ico" viewBox="0 0 48 48" aria-hidden="true"><path d="M17 3h14v9l-7 7-7-7z" fill="currentColor"/><rect x="8" y="27" width="32" height="5" rx="1.5" fill="#93c5fd"/><rect x="8" y="33" width="32" height="5" rx="1.5" fill="#60a5fa"/><rect x="8" y="39" width="32" height="5" rx="1.5" fill="#3b82f6"/><path d="M24 20v4" stroke="#ea580c" stroke-width="2.5" stroke-linecap="round"/></svg><span class="tag">Build</span><h4>One printed piece</h4><p>No bolts. The lid hinges on pegs.</p></div>
+    </div>
+    <p class="tr-why"><b>Why is the game on the Pico but the court on the PC?</b> We have had VGA output on the Pico since Lab 2, so drawing the court in C was possible. We chose to spend our time on the physics engine and the game rules in C instead, since that is what decides every point. Python was much faster for building the screens, players, crowd and sounds, so the Pico sends the PC only what to draw.</p>
+  </div>
+</section>
+
+<!-- BAND: Patents, copyrights and trademarks -->
+<div class="chap" id="patband" data-nav="req2"><div class="wrap"><span class="chap-k">High level design</span><strong>Patents, copyrights and trademarks</strong><span class="chap-arrow" aria-hidden="true">↓</span></div></div>
+
+<section class="section" id="patents">
+  <div class="wrap">
+    <ul class="tight">
+      <li><b>Patents:</b> We didn’t do a patent search.</li>
+      <li><b>Copyrights:</b> We wrote our own pickleball rules and scoring code. We created our own 3D model.</li>
+      <li><b>Trademarks:</b> We didn’t use Nintendo’s game code or artwork in the game.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- BAND: Program/hardware design -->
+<div class="chap" id="req3" data-nav="req3"><div class="wrap"><strong>Program/hardware design</strong><span class="chap-arrow" aria-hidden="true">↓</span></div></div>
+
+<!-- PROGRAM / HARDWARE -->
+<section class="section" id="build" data-nav="req3">
+  <div class="wrap">
+    <div id="program">    <p class="kick rubk">Program details</p>
+</div>
+
+    <h2>What runs <span>where</span>.</h2>
+    <div class="arch" role="img" aria-label="Diagram: the Pico in each paddle runs sensing, swing detection and the game in C. It sends snapshots over USB to the PC, which runs Python for display, sound, the second-paddle relay and Motion Lab">
+      <div class="abox pico"><span class="gk">Pico · C · in each paddle · the core of the project</span>
+        <div class="amod"><b>main.c</b><span>Reads the sensor 200× a second, USB link</span></div>
+        <div class="amod"><b>motion.c</b><span>Orientation, swing detection, Dynamic Time Warping</span></div>
+        <div class="amod"><b>game.c</b><span>Ball physics, rules, CPU players, score, 100× a second</span></div>
+      </div>
+      <div class="alink"><span>snapshots, 20 / s</span><i class="r"></i><i class="l"></i><span>commands</span><em>USB</em></div>
+      <div class="abox pc"><span class="gk">PC · Python · display only</span>
+        <div class="amod"><b>device.py</b><span>Reads snapshots, smooths motion (50 ms)</span></div>
+        <div class="amod"><b>render.py</b><span>Draws the court, crowd and players</span></div>
+        <div class="amod"><b>audio.py</b><span>Hit and crowd sounds</span></div>
+        <div class="amod"><b>duel.py</b><span>Relays paddle 2's swings to paddle 1</span></div>
+        <div class="amod"><b>training.py</b><span>Motion Lab: records swings</span></div>
+      </div>
+    </div>
+
+    <h3 id="serial">How the Picos talk to the PC</h3>
+    <figure class="serial-fig"><svg class="serial-svg" viewBox="0 0 520 230" role="img" aria-label="Each paddle's Pico is connected to the PC by its own USB serial cable. State snapshots flow to the PC 20 times a second, commands and heartbeats flow back, and paddle 2's swings are relayed through the PC to paddle 1.">
+      <rect x="10" y="25" width="150" height="62" rx="12" class="sl-pico"/><text x="85" y="52" class="sl-t">Paddle 1 · Pico</text><text x="85" y="72" class="sl-s">runs the match</text>
+      <rect x="10" y="133" width="150" height="62" rx="12" class="sl-pico"/><text x="85" y="160" class="sl-t">Paddle 2 · Pico</text><text x="85" y="180" class="sl-s">sends its swings</text>
+      <rect x="360" y="45" width="150" height="130" rx="12" class="sl-pc"/><text x="435" y="100" class="sl-t">PC · Python</text><text x="435" y="120" class="sl-s">draws · sounds</text><text x="435" y="137" class="sl-s">relays swings</text>
+      <path d="M160 56 L360 80" class="sl-cable"/><path d="M160 164 L360 140" class="sl-cable"/>
+      <text x="260" y="52" class="sl-l sl-st">state, 20 / s →</text><text x="260" y="98" class="sl-l sl-cm">← commands · heartbeat</text>
+      <text x="260" y="134" class="sl-l sl-st">state + swings →</text>
+      <circle r="6" class="sl-st-d"><animateMotion dur="1.6s" repeatCount="indefinite" path="M160 56 L360 80"/></circle>
+      <circle r="6" class="sl-st-d"><animateMotion dur="1.6s" begin=".5s" repeatCount="indefinite" path="M160 164 L360 140"/></circle>
+      <circle r="5" class="sl-cm-d"><animateMotion dur="2.4s" begin=".3s" repeatCount="indefinite" path="M360 80 L160 56"/></circle>
+      <circle r="6" class="sl-rl-d"><animateMotion dur="4s" repeatCount="indefinite" keyTimes="0;.85;1" keyPoints="0;1;1" calcMode="linear" path="M160 164 L360 140 L370 140 L370 80 L360 80 L160 56"/></circle>
+      <circle cx="18" cy="218" r="5" class="sl-st-d"/><text x="28" y="222" class="sl-k">state snapshot</text>
+      <circle cx="178" cy="218" r="5" class="sl-cm-d"/><text x="188" y="222" class="sl-k">command / heartbeat</text>
+      <circle cx="370" cy="218" r="5" class="sl-rl-d"/><text x="380" y="222" class="sl-k">relayed swing</text>
+    </svg></figure>
+    <ul class="tight">
+      <li><b>One USB cable per paddle</b> for power and data (USB serial).</li>
+      <li><b>One JSON line per message:</b> 20 state snapshots a second.</li>
+      <li><b>Numbered commands:</b> repeats are ignored, and the PC resends until the Pico confirms.</li>
+      <li><b>Heartbeat:</b> no word from the PC for 1 s pauses play.</li>
+      <li><b>Never blocks:</b> a slow PC can't delay a sensor reading.</li>
+      <li><b>Two paddles:</b> the PC relays paddle 2's swings to paddle 1, which runs the match.</li>
+    </ul>
+    <figure class="msg-fig">
+      <pre class="msg"><span>PC → Pico</span>{"session":"e6614c31-…","seq":57,"action":"recenter"}
+<span>Pico → PC</span>{"v":3,"type":"state","seq":1842,"ack":57,"now":93.415, … ,"event":[…], …}</pre>
+      <figcaption>Example of the messages between a Pico and the PC</figcaption>
+    </figure>
+    <p class="kick rubk">What parts were tricky to write</p>
+
+    <ul class="tight">
+      <li><b>Timing the hit:</b> We only know when a swing was fastest after the paddle starts slowing down. If we used that later time, we’d penalize players who took longer to slow down. We save the time of peak speed and use it to judge the hit.</li>
+      <li><b>Never miss a sample:</b> Dynamic Time Warping against every recording takes longer than 5 ms, so the Pico checks one recording per loop pass.</li>
+      <li><b>Non-blocking USB:</b> a slow PC can't stall sampling.</li>
+      <li><b>Takeaway vs. forward swing:</b> the backswing is almost as strong as the real swing, so the Pico keeps the last 4 swings and uses the latest one at least 75% as strong as the strongest.</li>
+      <li><b>Two clocks:</b> the PC estimates each board's offset so paddle 2's timing is judged fairly.</li>
+      <li><b>Python ↔ C match:</b> the desktop and firmware engines are tested against each other with one shared config.</li>
+    </ul>
+
+    <div id="hardware">    <p class="kick rubk">Hardware details: could someone else build this?</p>
+</div>
+
+    <h3>How we built each paddle</h3>
+    <p>We wired the MPU-6050 to GP0 (SDA), GP1 (SCL), 3V3 OUT and GND. USB powers the paddle and carries the data. We didn’t use Wi-Fi. To start, we keep the paddle still, point the thin edge at the screen and press R to set the forward direction.</p>
+
+    <div class="two">
+      <div class="tablewrap"><table>
+        <tr><th>Part</th><th>Detail</th></tr>
+        <tr><td>MCU</td><td>Raspberry Pi Pico W (RP2040) ×2. We chose it because it was the pinless board in the lab. We did not use its wireless features.</td></tr>
+        <tr><td>IMU</td><td>MPU-6050 breakout</td></tr>
+        <tr><td>Power</td><td>USB bus power</td></tr>
+        <tr><td>Paddle</td><td>One-piece PLA print + hinged lid, electronics hot-glued</td></tr>
+      </table></div>
+      <figure style="margin:0">
+        <svg viewBox="0 0 520 300" role="img" aria-label="Wiring: Pico GP0 to SDA, GP1 to SCL, 3V3 out to VIN, GND to GND">
+          <rect x="20" y="40" width="170" height="250" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+          <text x="105" y="30" text-anchor="middle" fill="#0f172a" font-size="15" font-family="sans-serif">Pico</text>
+          <g font-family="monospace" font-size="12" fill="#334155">
+            <text x="182" y="80" text-anchor="end">GP0 · pin 1</text><text x="182" y="120" text-anchor="end">GP1 · pin 2</text>
+            <text x="182" y="170" text-anchor="end">3V3 OUT · pin 36</text><text x="182" y="210" text-anchor="end">GND · pin 38</text>
+          </g>
+          <rect x="350" y="50" width="150" height="180" rx="10" fill="#eff6ff" stroke="#0284c7" stroke-width="1.5"/>
+          <text x="425" y="40" text-anchor="middle" fill="#0f172a" font-size="15" font-family="sans-serif">MPU-6050</text>
+          <g font-family="monospace" font-size="12" fill="#334155">
+            <text x="360" y="80">SDA</text><text x="360" y="120">SCL</text><text x="360" y="170">VIN</text><text x="360" y="210">GND</text>
+            <text x="432" y="80" fill="#94a3b8">INT n.c.</text><text x="432" y="120" fill="#94a3b8">3Vo n.c.</text>
+          </g>
+          <g stroke-width="2.5" fill="none">
+            <path d="M190 76 H350" stroke="#65a30d"/><path d="M190 116 H350" stroke="#ea580c"/>
+            <path d="M190 166 H350" stroke="#dc2626"/><path d="M190 206 H350" stroke="#64748b"/>
+          </g>
+        </svg>
+      </figure>
+    </div>
+
+    <div id="borrowed">    <p class="kick rubk">Design and code used from someone else</p>
+</div>
+
+    <ul class="tight">
+      <li><b>Lab 3:</b> where we started, and where we learned to read the motion sensor.</li>
+      <li><b>Mahony's filter [7]:</b> to track tilt.</li>
+      <li><b>Dynamic time warping [8]:</b> to compare swings at different speeds.</li>
+      <li><b>Pico SDK 2.2.0 (BSD-3):</b> on the paddle.</li>
+      <li><b>pySerial (BSD) and pygame-ce (LGPL):</b> on the computer.</li>
+      <li><b>CadQuery (Apache-2.0) and trimesh (MIT):</b> for the paddle model.</li>
+    </ul>
+
+    <div id="notwork">    <p class="kick rubk">Things we tried which did not work</p>
+</div>
+
+    <div class="timeline">
+      <div><h4>Position tracking</h4><p>Adding up acceleration twice drifted metres in seconds, so the paddle moves to the ball by itself.</p></div>
+      <div><h4>Threshold stroke labels</h4><p>Replaced by recorded swings.</p></div>
+      <div><h4>Hits gated on recognition</h4><p>Sometimes we’d swing a forehand right on time and the game would call it a smash. It felt wrong to lose the point over that. Now a wrong label can’t cost us a hit. We use the stroke name only for feedback.</p></div>
+      <div><h4>Face-angle aiming</h4><p>Replaced by stroke + timing + strength.</p></div>
+      <div><h4>CAD lids</h4><p>Bolt-on head, slide and snap lids, loose pins → one piece with a solid hinged lid.</p></div>
+    </div>
+
+    <div id="ai">    <p class="kick rubk">Discussion of AI use</p>
+</div>
+
+    <h3>How we used AI</h3>
+    <p>We used Claude Code and OpenAI tools to help move the game to the Pico, write the computer interface, debug code, run tests and make the CAD scripts. ChatGPT also helped us write and edit the website, draw diagrams and plot our data. We checked the plots against our logs and found that the graphs and the final paddles used different sets of recordings.</p>
+    <ul class="tight">
+      <li><b>How we worked with it:</b> for bigger features, the AI wrote a plan first and one of us approved it before any code was written. It never flashed the Pico, changed pins or sensor settings, or added libraries without asking.</li>
+      <li><b>How we checked it:</b> 168 automated tests, simulated games and measurements on the boards. Every AI session is logged in <code>PROMPT_LOG.md</code>.</li>
+      <li><b>What stayed ours:</b> the game idea, running the game in C on the Pico, the stroke rules, the timing windows, the wiring, the paddle design, recording the swings and every test on the boards.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- PADDLE: 2D drawing -->
+<section class="section" id="model" data-nav="req3">
+  <div class="wrap">
+    <p class="kick rubk">Hardware details · the printed paddle</p>
+    <h2>One print. One hinge. <span>No screws.</span></h2>
+    <figure class="paddle-fig">
+      <svg viewBox="0 0 640 300" role="img" aria-label="Top view of the printed paddle: honeycomb head 100 mm wide, 208 mm long, with a hinged lid over the grip that holds the Pico and the MPU-6050">
+        <defs>
+          <pattern id="hexp" width="12" height="20.8" patternUnits="userSpaceOnUse">
+            <rect width="12" height="20.8" fill="#d18a3d"/>
+            <g fill="#f6f8fb">
+              <path d="M6 0.6 L10.3 3.1 L10.3 8.1 L6 10.6 L1.7 8.1 L1.7 3.1Z"/>
+              <path d="M0 11 L4.3 13.5 L4.3 18.5 L0 21 L-4.3 18.5 L-4.3 13.5Z"/>
+              <path d="M12 11 L16.3 13.5 L16.3 18.5 L12 21 L7.7 18.5 L7.7 13.5Z"/>
+            </g>
+          </pattern>
+        </defs>
+        <rect x="70" y="116" width="200" height="68" rx="12" fill="#d18a3d"/>
+        <rect x="262" y="40" width="266" height="220" rx="64" fill="#d18a3d"/>
+        <rect x="274" y="52" width="242" height="196" rx="54" fill="url(#hexp)"/>
+        <rect x="72" y="118" width="134" height="64" rx="9" fill="#64748b"/>
+        <rect x="204" y="111" width="6" height="78" rx="2" fill="#475569"/>
+        <rect x="82" y="127" width="114" height="46" rx="5" fill="none" stroke="#fff" stroke-width="1.6" stroke-dasharray="5 4"/>
+        <text x="139" y="148" class="pd-in">Pico +</text><text x="139" y="164" class="pd-in">MPU-6050</text>
+        <path d="M120 70 L150 116" class="pd-lead"/><text x="70" y="62" class="pd-t">Hinged lid on Ø4 mm pegs</text>
+        <text x="395" y="26" class="pd-t mid">14.4 mm thick</text>
+        <text x="70" y="214" class="pd-t">One piece of PLA,</text><text x="70" y="231" class="pd-t">printed flat · no screws</text>
+        <path d="M70 272 H528" class="pd-dim"/><path d="M70 266 V278 M528 266 V278" class="pd-dim"/>
+        <text x="299" y="292" class="pd-t mid">208 mm</text>
+        <path d="M560 40 V260" class="pd-dim"/><path d="M554 40 H566 M554 260 H566" class="pd-dim"/>
+        <text x="572" y="154" class="pd-t">100 mm</text>
+      </svg>
+    </figure>
+  </div>
+</section>
+
+<!-- BAND: Results of the design -->
+<div class="chap" id="req4" data-nav="req4"><div class="wrap"><strong>Results of the design</strong><span class="chap-arrow" aria-hidden="true">↓</span></div></div>
+
+<!-- RESULTS (submission) -->
+<section class="section" id="results" data-nav="req4">
+  <div class="wrap">
+    <h2>How it <span>performed</span>.</h2>
+    <div id="testdata">    <p class="kick rubk">Test data</p>
+</div>
+    <h3>Test setup and data</h3>
+    <p>We tested both paddles for 60 seconds. The sensors were real, but the test program supplied the swings. The first paddle averaged 199.66 readings per second and missed one reading. The second averaged 200.38 and missed none. Neither had an I²C error.</p>
+    <div class="tablewrap"><table>
+      <tr><th>Test (on the Pico boards)</th><th>Paddle 1</th><th>Paddle 2</th></tr>
+      <tr><td>Sensor readings per second over 60 s, game running (goal 200)</td><td class="num">199.66</td><td class="num">200.38</td></tr>
+      <tr><td>Missed readings in those 60 s (about 12,000 each)</td><td class="num">1</td><td class="num">0</td></tr>
+      <tr><td>Failed I²C sensor reads</td><td class="num">0</td><td class="num">0</td></tr>
+      <tr><td>Late game updates (gaps over 20 ms)</td><td class="num">0</td><td class="num">0</td></tr>
+    </table></div>
+    <div id="speed">    <p class="kick rubk">Speed of execution: hesitation, flicker, interactiveness, concurrency</p>
+</div>
+    <h3>Speed and missed readings</h3>
+    <p>The Pico reads the sensor every 5 ms, updates the game every 10 ms and sends the computer 20 updates per second. In doubles, the longest game update took 5.7 ms with one ball and 6.0 ms with two. Both could delay a sensor reading. The table only counts gaps over 20 ms, so a zero doesn’t mean every update was on time.</p>
+    <div id="accuracy">    <p class="kick rubk">Accuracy</p>
+</div>
+    <h3>How well did we recognize swings?</h3>
+    <p>Our direction check got <b>60 of 64</b> swings right. We used those same swings to choose the cutoffs.</p>
+    <p>For stroke names, we left out one recording at a time and compared it with the rest. Tuning helped us label the swings, but we also counted more extra swings as we brought the paddle back.</p>
+    <div class="tablewrap"><table>
+      <tr><th>Stroke test</th><th class="num">Correct</th><th class="num">Unknown</th><th class="num">Extra swings</th></tr>
+      <tr><td>First version</td><td class="num">28 / 33</td><td class="num">5</td><td class="num">1</td></tr>
+      <tr><td>After tuning</td><td class="num">33 / 33</td><td class="num">0</td><td class="num">3</td></tr>
+    </table></div>
+    <p>The graphs show those 33 recordings. The final paddles used 51.</p>
+  </div>
+</section>
+<!-- STROKES -->
+<section class="story" id="strokes" style="--h:400vh">
+  <div class="stage">
+    <div class="stage-head"><span class="kick">Accuracy · recorded swing shapes</span><h2>Every stroke <span>has a shape</span>.</h2></div>
+    <div class="stage-body">
+      <div class="c2">
+        <p class="c2-read" id="strokeReadout"></p>
+        <div class="svgbox" id="strokeChart" role="img" aria-label="Chart of recorded turn speed around the peak for forehand, backhand, smash and dink"></div>
+      </div>
+    </div>
+    <p class="caption"></p>
+    <ol class="pills">
+      <li data-at="0" data-caption="Recorded <b>forehand</b>: how fast the paddle turns, around the peak.">Forehand</li>
+      <li data-at="0.22" data-caption="<b>Backhand</b>: its own rise and fall.">Backhand</li>
+      <li data-at="0.44" data-caption="<b>Smash</b>: an overhead shape.">Smash</li>
+      <li data-at="0.66" data-caption="<b>Dink</b>: soft and short.">Dink</li>
+    </ol>
+    <div class="bar"><i></i></div>
+    <p class="hint">Keep scrolling</p>
+  </div>
+</section>
+
+<section class="section res-cont">
+  <div class="wrap">
+    <div id="safety">    <p class="kick rubk">How we enforced safety</p>
+</div>
+    <h3>Safety</h3>
+    <p>We secured the boards inside the grips and covered them with lids. We left slack in both USB cables and made sure we had room to swing without hitting each other.</p>
+    <div id="usability">    <p class="kick rubk">Usability by us and other people</p>
+</div>
+    <h3>Who tried it?</h3>
+    <p>We tuned the game using our own swings, so we wanted to see if anyone else could play it. At the demo, we handed the paddles to other people and watched them return the ball several times in a row.</p>
+  </div>
+</section>
+
+<!-- BAND: Conclusions -->
+<div class="chap" id="req5" data-nav="req5"><div class="wrap"><strong>Conclusions</strong><span class="chap-arrow" aria-hidden="true">↓</span></div></div>
+
+<!-- CONCLUSIONS -->
+<section class="section" id="conclusions" data-nav="req5">
+  <div class="wrap">
+    <p class="kick rubk">How the results met our expectations · what we would do differently</p>
+
+    <h2>What we <span>learned</span>.</h2>
+    <ul class="tight">
+      <li><b>Expectations:</b> we expected the Pico to run the sensor and the whole game in C at 200 Hz, and it did, for one or two players. Reading strokes by name was less reliable than we hoped, so hits now come from timing and force. Position tracking failed, as drift predicted.</li>
+      <li><b>Biggest lesson:</b> judge a hit by timing and force, not by naming the stroke first.</li>
+      <li><b>Drift is crazy:</b> adding up acceleration twice put the paddle metres away within seconds.</li>
+      <li><b>Gyroscopes are hard (again):</b> after Lab 3 we still fought calibration, axis signs and slow wander.</li>
+      <li><b>Next time:</b> drop position tracking sooner, record whole swings from day one, and measure latency.</li>
+    </ul>
+    <div class="two">
+      <div id="standards">    <p class="kick rubk">Conformance to applicable standards</p>
+
+        <ul class="tight"><li>USB CDC (TinyUSB in the Pico SDK)</li><li>I²C fast mode, 400 kHz</li><li>USA Pickleball court: 20 × 44 ft, net 36 / 34 in</li></ul></div>
+      <div>    <p class="kick rubk">Reuse of code and designs</p>
+
+        <ul class="tight"><li>Open-source libraries under their licences.</li><li>Lab 3 shaped how we set up and read the sensor.</li><li>Off-the-shelf parts.</li></ul></div>
+    </div>
+    <div id="ip">    <p class="kick rubk">Intellectual property considerations</p>
+</div>
+    <dl class="ipqa">
+      <dt>Did you reuse code or someone else's design? Did you use anyone else's IP?</dt>
+      <dd>We used open-source libraries under their licences: the Pico SDK on the paddle, and pygame-ce, pySerial, CadQuery and trimesh on the computer. The Mahony filter and dynamic time warping come from published papers, but we wrote our own code for both. Lab 3 shaped how we set up and read the sensor.</dd>
+      <dt>Did you use code in the public domain?</dt>
+      <dd>No. All third-party code is open source under the licences above.</dd>
+      <dt>Are you reverse-engineering a design? How did you deal with patent/trademark issues?</dt>
+      <dd>No reverse engineering. We use no commercial game's hardware, code or art. Wii Sports is named only as our inspiration, and part names appear only to identify what we bought (see <a href="#patents">patents, copyrights and trademarks</a>).</dd>
+      <dt>Did you have to sign a non-disclosure agreement to get a sample part?</dt>
+      <dd>No. All parts are off-the-shelf, from the lab.</dd>
+      <dt>Are there patent opportunities for your project?</dt>
+      <dd>We don't think so: motion-controlled racket games are well-known prior art. Running the whole game on a low-cost microcontroller inside the paddle is a nice design, but not a new invention.</dd>
+    </dl>
+  </div>
+</section>
+
+<!-- BAND: Appendices -->
+<div class="chap" id="reqA" data-nav="reqA"><div class="wrap"><strong>Appendices</strong><span class="chap-arrow" aria-hidden="true">↓</span></div></div>
+
+<!-- APPENDICES -->
+<section class="section" id="appendix" data-nav="reqA">
+  <div class="wrap">
+    <h3>Appendix A: permissions</h3>
+
+    <p class="perm">The group approves this report for inclusion on the course website.</p>
+    <p class="perm">The group approves the video for inclusion on the course youtube channel.</p>
+    <h3 id="listings" data-nav="reqA">Appendix B: program listings</h3>
+    <details class="listing"><summary>Pico firmware · main: 200 Hz sensor loop, game clock, USB link <small>580 lines</small></summary><pre><code>// Native deadline-driven acquisition, processing, simulation and USB transport.
+// Parent: Pico processing plan. Status: candidate; next: sustained hardware tests.
+#include &quot;core.hpp&quot;
+#include &quot;game.hpp&quot;
+#include &quot;hardware/i2c.h&quot;
+#include &quot;pico/bootrom.h&quot;
+#include &quot;pico/stdlib.h&quot;
+#include &quot;pico/unique_id.h&quot;
+#include &quot;pico/rand.h&quot;
+#include &quot;profile.hpp&quot;
+#include &quot;tusb.h&quot;
+#include &lt;cstdarg&gt;
+#include &lt;cstdio&gt;
+#include &lt;cstdlib&gt;
+#include &lt;cstring&gt;
+
+// Hardware settings mirror firmware/main.py, exported by build_sdk.py.
+#include &quot;hardware_settings.hpp&quot;
+static Motion motion;
+static bool controller = false;
+static uint64_t peer_seen = 0;
+static Pose peer_pose;
+static Swing peer_swing, latest_swing;
+static uint32_t event_id = 0;
+static bool peer_ready(uint64_t now) {
+    return peer_seen &amp;&amp; now - peer_seen &lt; C::DEVICE_HEARTBEAT_S * 1e6f;
+}
+static Game game;
+// `linked`: this Pico hosts a match with a relayed controller (COM6). The `mode` command picks 2v2
+// (needs the link; otherwise the link plays paddle against paddle) and one or two balls.
+static bool linked = false, team_mode = false;
+static int ball_count = 1;
+// Live matches must not replay the fixed seed used by synthetic parity tests.
+static void reset_game() {
+    game = Game{};
+    do {
+        game.rng = get_rand_32();
+    } while (game.rng == 0);
+    game.versus = linked &amp;&amp; !team_mode;
+    game.set_mode(linked &amp;&amp; team_mode, ball_count);
+}
+static char session[40];
+static int64_t last_command = -1;
+static uint32_t state_sequence = 0, sample_sequence = 0, missed = 0, i2c_errors = 0,
+                game_overruns = 0;
+static uint32_t sample_max = 0, recognition_max = 0, game_max = 0, encode_max = 0, loop_max = 0;
+static uint64_t heartbeat = 0, last_sample = 0;
+static bool sensor_ok = false, raw_mode = false, benchmark = false;
+static Vec last_accel, last_gyro;
+static float temperature = 25;
+static Swing queued;
+static bool ready(uint64_t now) {
+    return sensor_ok &amp;&amp; motion.calibrated &amp;&amp; !motion.calibrating &amp;&amp; motion.centered &amp;&amp; heartbeat &amp;&amp;
+           now - heartbeat &lt; static_cast&lt;uint64_t&gt;(C::DEVICE_HEARTBEAT_S * 1e6f) &amp;&amp; last_sample &amp;&amp;
+           now - last_sample &lt; static_cast&lt;uint64_t&gt;(C::MAX_GAP_S * 1e6f);
+}
+static void invalidate() {
+    motion.centered = false;
+    motion.reset_segment();
+    queued = {};
+    game.cancel();
+}
+static bool read_register(uint8_t reg, uint8_t *buffer, size_t count) {
+    return i2c_write_timeout_us(i2c0, 0x68, &amp;reg, 1, true, 1000) == 1 &amp;&amp;
+           i2c_read_timeout_us(i2c0, 0x68, buffer, count, false, 1000) == static_cast&lt;int&gt;(count);
+}
+static bool write_register(uint8_t reg, uint8_t value) {
+    uint8_t buffer[] = {reg, value};
+    return i2c_write_timeout_us(i2c0, 0x68, buffer, 2, false, 1000) == 2;
+}
+static bool configure_sensor() {
+    uint8_t who;
+    if (!read_register(0x75, &amp;who, 1) || who != 0x68)
+        return false;
+    if (!write_register(0x6b, 1))
+        return false;
+    sleep_ms(100);
+    return write_register(0x1a, HW_DLPF_CFG) &amp;&amp; write_register(0x19, 1000 / HW_SAMPLE_HZ - 1) &amp;&amp;
+           write_register(0x1c, 0x18) &amp;&amp; write_register(0x1b, 0x18) &amp;&amp; write_register(0x38, 1);
+}
+static int16_t signed_word(const uint8_t *bytes) {
+    return static_cast&lt;int16_t&gt;((bytes[0] &lt;&lt; 8) | bytes[1]);
+}
+static void sample_sensor(uint64_t now) {
+    uint8_t flag = 0;
+    if (!read_register(0x3a, &amp;flag, 1)) {
+        ++i2c_errors;
+        sensor_ok = false;
+        invalidate();
+        return;
+    }
+    if (!(flag &amp; 1))
+        return;
+    uint64_t began = time_us_64();
+    uint8_t raw[14];
+    if (!read_register(0x3b, raw, sizeof(raw))) {
+        ++i2c_errors;
+        sensor_ok = false;
+        invalidate();
+        return;
+    }
+    bool zero = true;
+    for (uint8_t byte : raw)
+        zero = zero &amp;&amp; byte == 0;
+    if (zero) {
+        ++i2c_errors;
+        sensor_ok = false;
+        invalidate();
+        return;
+    }
+    if (last_sample &amp;&amp; now - last_sample &gt; 8000)
+        missed += static_cast&lt;uint32_t&gt;((now - last_sample) / 5000 - 1);
+    last_sample = now;
+    ++sample_sequence;
+    last_accel = {signed_word(raw) / HW_ACCEL_LSB_PER_G, signed_word(raw + 2) / HW_ACCEL_LSB_PER_G,
+                  signed_word(raw + 4) / HW_ACCEL_LSB_PER_G};
+    last_gyro = {signed_word(raw + 8) / HW_GYRO_LSB_PER_DPS,
+                 signed_word(raw + 10) / HW_GYRO_LSB_PER_DPS,
+                 signed_word(raw + 12) / HW_GYRO_LSB_PER_DPS};
+    temperature = signed_word(raw + 6) / 340.0f + 36.53f;
+    motion.sample(now / 1e6f, last_accel, last_gyro);
+    sample_max = std::max(sample_max, static_cast&lt;uint32_t&gt;(time_us_64() - began));
+    if (ready(now) &amp;&amp; !raw_mode) {
+        began = time_us_64();
+        // Template segmentation only labels the style; the detector event is the hit.
+        motion.segment(now / 1e6f, last_accel, last_gyro);
+        Swing swing = motion.detect(now / 1e6f, last_accel, last_gyro);
+        if (swing.valid) {
+            queued = swing;
+            latest_swing = swing;
+            ++event_id;
+        }
+        recognition_max = std::max(recognition_max, static_cast&lt;uint32_t&gt;(time_us_64() - began));
+    }
+}
+
+struct Json {
+    char data[4096]{};
+    size_t used = 0;
+    bool valid = true;
+    void add(const char *format, ...) {
+        if (!valid)
+            return;
+        va_list args;
+        va_start(args, format);
+        int size = vsnprintf(data + used, sizeof(data) - used, format, args);
+        va_end(args);
+        if (size &lt; 0 || static_cast&lt;size_t&gt;(size) &gt;= sizeof(data) - used) {
+            valid = false;
+            return;
+        }
+        used += size;
+    }
+    void vec(Vec v) {
+        add(&quot;[%.6f,%.6f,%.6f]&quot;, v.x, v.y, v.z);
+    }
+    void pose(Pose p) {
+        add(&quot;[&quot;);
+        vec(p.face);
+        add(&quot;,&quot;);
+        vec(p.head);
+        add(&quot;]&quot;);
+    }
+    void side(Side s) {
+        if (s == NONE)
+            add(&quot;null&quot;);
+        else
+            add(&quot;\&quot;%s\&quot;&quot;, side_name(s));
+    }
+};
+static Json output;
+static size_t written = 0;
+static const char *boolean(bool value) {
+    return value ? &quot;true&quot; : &quot;false&quot;;
+}
+// Optional `extra` (plan M1-P2-doubles-two-balls): the mode, the second ball, P2&#x27;s paddle and CPU B.
+// The `match` list keeps ball 1, P1 and CPU A, so older desktops still show a solo view.
+// Between updates the game rests on ball 1 / seat 0 / CPU 0; the spares hold the others.
+// `serve`: which balls wait for their serve.
+static void extra(const Game &amp;g) {
+    const Flight &amp;f = g.spare;
+    const Seat &amp;s = g.other_seat;
+    output.add(&quot;,\&quot;extra\&quot;:{\&quot;mode\&quot;:\&quot;%s\&quot;,\&quot;balls\&quot;:%d,\&quot;seat\&quot;:[%d,%d],\&quot;cpu\&quot;:[%d,%d],&quot;
+               &quot;\&quot;done\&quot;:[%s,%s],\&quot;ball2\&quot;:&quot;,
+               g.team ? &quot;team&quot; : g.versus ? &quot;versus&quot; : &quot;solo&quot;, g.balls, g.ball_seat,
+               f.ball_seat, g.ball_cpu, f.ball_cpu, boolean(g.done), boolean(f.done));
+    if (g.balls == 2 &amp;&amp; f.has_ball) {
+        output.add(&quot;{\&quot;pos\&quot;:&quot;);
+        output.vec(f.ball.pos);
+        output.add(&quot;,\&quot;vel\&quot;:&quot;);
+        output.vec(f.ball.vel);
+        output.add(&quot;}&quot;);
+    } else
+        output.add(&quot;null&quot;);
+    output.add(&quot;,\&quot;contact2\&quot;:&quot;);
+    if (g.balls == 2 &amp;&amp; f.contact.valid) {
+        output.add(&quot;[%.6f,&quot;, f.contact.time);
+        output.vec(f.contact.pos);
+        output.add(&quot;]&quot;);
+    } else
+        output.add(&quot;null&quot;);
+    output.add(&quot;,\&quot;receiver2\&quot;:&quot;);
+    output.side(g.balls == 2 ? f.receiver : NONE);
+    output.add(&quot;,\&quot;bounced2\&quot;:%d,\&quot;scale2\&quot;:%.6f,\&quot;paddle2\&quot;:&quot;, f.bounced, f.flight_scale);
+    output.vec(s.paddle);
+    output.add(&quot;,\&quot;pose2\&quot;:&quot;);
+    output.pose(s.pose);
+    output.add(&quot;,\&quot;flash2\&quot;:%.6f,\&quot;cpu2\&quot;:[%.6f,%.6f],\&quot;serve\&quot;:[%s,%s]}&quot;, s.flash, g.other_cpu.ai.x,
+               g.other_cpu.ai.y, boolean(g.waiting), boolean(f.waiting));
+}
+// The snapshot reads a copy: two-ball versus keeps each ball in its receiver&#x27;s frame, and the
+// desktop expects P1&#x27;s (plan M1-P2-versus-two-balls).
+static Game shown;
+static void snapshot(uint64_t now) {
+    uint64_t began = time_us_64();
+    shown = game;
+    if (shown.versus2())
+        shown.to_p1_frame();
+    const Game &amp;g = shown;
+    output.used = 0;
+    output.valid = true;
+    written = 0;
+    const char *status = !sensor_ok           ? &quot;IMU disconnected&quot;
+                         : motion.calibrating ? &quot;Calibrating: keep still&quot;
+                         : !motion.centered   ? (EDGE_ON_READY
+                             ? &quot;Head up, edge toward screen, hitting face to your left, then R&quot;
+                             : &quot;Hold head up, face toward screen, then R&quot;)
+                                              : &quot;Pico owns motion and game&quot;;
+    output.add(&quot;{\&quot;v\&quot;:3,\&quot;type\&quot;:\&quot;state\&quot;,\&quot;engine\&quot;:\&quot;sdk\&quot;,\&quot;session\&quot;:\&quot;%s\&quot;,\&quot;seq\&quot;:%lu,&quot;
+               &quot;\&quot;ack\&quot;:%lld,\&quot;now\&quot;:%.6f,&quot;,
+               session, static_cast&lt;unsigned long&gt;(++state_sequence),
+               static_cast&lt;long long&gt;(last_command), now / 1e6);
+    output.add(&quot;\&quot;config\&quot;:\&quot;%s\&quot;,\&quot;profile\&quot;:\&quot;%s\&quot;,\&quot;ready\&quot;:%s,\&quot;pose\&quot;:&quot;, CONFIG_ID, PROFILE_ID,
+               boolean(ready(now)));
+    output.pose(motion.pose);
+    output.add(&quot;,\&quot;duel\&quot;:1,\&quot;role\&quot;:\&quot;%s\&quot;,\&quot;near\&quot;:%d,\&quot;event\&quot;:[%lu,%d,%.6f,%.6f,%.1f,%.3f]&quot;,
+               controller ? &quot;controller&quot; : linked ? &quot;host&quot; : &quot;solo&quot;, g.near_is_p2 ? 2 : 1,
+               static_cast&lt;unsigned long&gt;(event_id), latest_swing.label, latest_swing.time, latest_swing.power,
+               latest_swing.peak, latest_swing.accel);
+    output.add(&quot;,\&quot;rate\&quot;:%.3f,\&quot;status\&quot;:\&quot;%s\&quot;,\&quot;motion\&quot;:\&quot;%s\&quot;,\&quot;match\&quot;:[&quot;, motion.rate,
+               status, stroke_name(motion.last_label));
+    output.add(&quot;[%.6f,%.6f],%d,%d,&quot;, g.ai.x, g.ai.y, g.best_rally, g.bounced);
+    if (g.contact.valid) {
+        output.add(&quot;[%.6f,&quot;, g.contact.time);
+        output.vec(g.contact.pos);
+        output.add(&quot;]&quot;);
+    } else
+        output.add(&quot;null&quot;);
+    output.add(&quot;,%.6f,&quot;, g.flash);
+    output.pose(g.pose);
+    if (*g.feedback)
+        output.add(&quot;,[\&quot;%s\&quot;,\&quot;%s\&quot;,%.6f]&quot;, g.feedback, g.feedback_kind, g.feedback_until);
+    else
+        output.add(&quot;,null&quot;);
+    output.add(&quot;,%.6f,&quot;, g.flight_scale);
+    if (g.hits)
+        output.vec(g.impact);
+    else
+        output.add(&quot;null&quot;);
+    output.add(&quot;,%.6f,&quot;, g.last_power);
+    if (g.hits)
+        output.add(&quot;[[%.6f,%.6f],%.6f,%.6f]&quot;, g.last_target.x, g.last_target.y,
+                   g.last_apex, g.last_speed);
+    else
+        output.add(&quot;null&quot;);
+    output.add(&quot;,&quot;);
+    output.vec(g.paddle);
+    output.add(&quot;,%s,%d,&quot;, boolean(g.paused), g.rally);
+    output.side(g.receiver);
+    output.add(&quot;,{\&quot;player\&quot;:%d,\&quot;ai\&quot;:%d},\&quot;%s\&quot;,%s,%s,\&quot;%s\&quot;,%.6f,%.6f,%.6f,&quot;, g.score[0],
+               g.score[1], stage_name(g.state), boolean(g.user_paused),
+               boolean(g.waiting), side_name(g.server()), g.intensity(),
+               g.miss_chance(), g.gravity());
+    if (g.has_ball) {
+        output.add(&quot;{\&quot;pos\&quot;:&quot;);
+        output.vec(g.ball.pos);
+        output.add(&quot;,\&quot;vel\&quot;:&quot;);
+        output.vec(g.ball.vel);
+        output.add(&quot;,\&quot;trail\&quot;:[]}&quot;);
+    } else
+        output.add(&quot;null&quot;);
+    output.add(&quot;,%s]&quot;, g.pending.valid ? &quot;true&quot; : &quot;null&quot;);
+    extra(g);
+    output.add(&quot;,\&quot;timing\&quot;:{\&quot;samples\&quot;:%lu,\&quot;missed\&quot;:%lu,\&quot;elapsed_ms\&quot;:%llu,\&quot;sample_us_&quot;
+               &quot;max\&quot;:%lu,\&quot;recognition_us_max\&quot;:%lu,\&quot;game_us_max\&quot;:%lu,\&quot;encode_us_max\&quot;:%lu,&quot;
+               &quot;\&quot;busy_us_max\&quot;:%lu,\&quot;i2c_errors\&quot;:%lu,\&quot;game_overruns\&quot;:%lu},\&quot;benchmark\&quot;:%s}\n&quot;,
+               static_cast&lt;unsigned long&gt;(sample_sequence),
+               static_cast&lt;unsigned long&gt;(missed), static_cast&lt;unsigned long long&gt;(now / 1000),
+               static_cast&lt;unsigned long&gt;(sample_max), static_cast&lt;unsigned long&gt;(recognition_max),
+               static_cast&lt;unsigned long&gt;(game_max), static_cast&lt;unsigned long&gt;(encode_max),
+               static_cast&lt;unsigned long&gt;(loop_max), static_cast&lt;unsigned long&gt;(i2c_errors),
+               static_cast&lt;unsigned long&gt;(game_overruns), boolean(benchmark));
+    if (!output.valid)
+        output.used = 0;
+    encode_max = std::max(encode_max, static_cast&lt;uint32_t&gt;(time_us_64() - began));
+}
+
+// Commands contain only three scalar fields. Reject malformed framing and oversized values.
+static bool string_field(const char *line, const char *key, char *out, size_t capacity) {
+    char pattern[32];
+    snprintf(pattern, sizeof(pattern), &quot;\&quot;%s\&quot;&quot;, key);
+    const char *p = strstr(line, pattern);
+    if (!p)
+        return false;
+    p += strlen(pattern);
+    while (*p == &#x27; &#x27;)
+        ++p;
+    if (*p++ != &#x27;:&#x27;)
+        return false;
+    while (*p == &#x27; &#x27;)
+        ++p;
+    if (*p++ != &#x27;\&quot;&#x27;)
+        return false;
+    size_t length = 0;
+    while (*p &amp;&amp; *p != &#x27;\&quot;&#x27;) {
+        if (length + 1 &gt;= capacity || *p == &#x27;\\&#x27; || static_cast&lt;unsigned char&gt;(*p) &lt; 32)
+            return false;
+        out[length++] = *p++;
+    }
+    if (*p != &#x27;\&quot;&#x27;)
+        return false;
+    out[length] = 0;
+    return true;
+}
+static void command(const char *line, uint64_t now) {
+    char identity[40], action[32];
+    if (!string_field(line, &quot;session&quot;, identity, sizeof(identity)) || strcmp(identity, session) ||
+        !string_field(line, &quot;action&quot;, action, sizeof(action)))
+        return;
+    const char *p = strstr(line, &quot;\&quot;seq\&quot;&quot;);
+    if (!p)
+        return;
+    p += 5;
+    while (*p == &#x27; &#x27;)
+        ++p;
+    if (*p++ != &#x27;:&#x27;)
+        return;
+    while (*p == &#x27; &#x27;)
+        ++p;
+    if (*p &lt; &#x27;0&#x27; || *p &gt; &#x27;9&#x27;)
+        return;
+    char *end;
+    unsigned long sequence = strtoul(p, &amp;end, 10);
+    if ((*end != &#x27;,&#x27; &amp;&amp; *end != &#x27;}&#x27; &amp;&amp; *end != &#x27; &#x27;) || sequence &gt; 2147483647UL)
+        return;
+    if (static_cast&lt;int64_t&gt;(sequence) &lt;= last_command) {
+        heartbeat = now;
+        return;
+    }
+    if (!strcmp(action, &quot;host&quot;) || !strcmp(action, &quot;controller&quot;)) {
+        controller = !strcmp(action, &quot;controller&quot;);
+        linked = !controller;
+        reset_game();
+        peer_seen = 0;
+        peer_swing = {};
+        queued = {};
+        raw_mode = benchmark = false;
+        invalidate();
+    } else if (!strcmp(action, &quot;hold&quot;)) {
+        invalidate();
+        peer_seen = 0;
+        peer_swing = {};
+    } else if (!strcmp(action, &quot;mode&quot;)) { // data: &quot;&lt;0 solo/versus | 1 team&gt; &lt;1|2 balls&gt;&quot;
+        char payload[16];
+        int team = 0, count = 1;
+        if (!string_field(line, &quot;data&quot;, payload, sizeof(payload)) ||
+            sscanf(payload, &quot;%d %d&quot;, &amp;team, &amp;count) != 2 || team &lt; 0 || team &gt; 1 || count &lt; 1 || count &gt; 2)
+            return;
+        team_mode = team;
+        ball_count = count;
+        reset_game();
+        queued = peer_swing = {};
+    } else if (!strcmp(action, &quot;peer&quot;) &amp;&amp; linked) {
+        char payload[160];
+        int connected, label;
+        float stamp, power, peak = 0, accel = 0; // 11th (peak dps) and 12th (accel g) are optional
+        Pose pose;
+        if (!string_field(line, &quot;data&quot;, payload, sizeof(payload)) ||
+            sscanf(payload, &quot;%d %f %f %f %f %f %f %d %f %f %f %f&quot;, &amp;connected,
+                   &amp;pose.face.x, &amp;pose.face.y, &amp;pose.face.z, &amp;pose.head.x, &amp;pose.head.y,
+                   &amp;pose.head.z, &amp;label, &amp;stamp, &amp;power, &amp;peak, &amp;accel) &lt; 10)
+            return;
+        peer_seen = connected ? now : 0;
+        peer_pose = pose;
+        if (!connected) peer_swing = {};
+        else if (label &gt;= 0 &amp;&amp; label &lt; 4 &amp;&amp; (game.near_is_p2 || game.team || game.versus2()) &amp;&amp; ready(now))
+            peer_swing = relayed_swing(label, stamp, now / 1e6f, power, peak, accel);
+    } else if (!strcmp(action, &quot;heartbeat&quot;)) {
+    } else if (!strcmp(action, &quot;calibrate&quot;)) {
+        motion.calibrate();
+        game.cancel();
+        queued = {};
+    } else if (!strcmp(action, &quot;recenter&quot;)) {
+        invalidate();
+        motion.recenter(EDGE_ON_READY);
+    } else if (!strcmp(action, &quot;start&quot;)) {
+        if (ready(now) &amp;&amp; (!linked || peer_ready(now)))
+            game.start(now / 1e6f);
+    } else if (!strcmp(action, &quot;pause&quot;))
+        game.user_paused = !game.user_paused;
+    else if (!strcmp(action, &quot;reset&quot;)) {
+        reset_game();
+        queued = peer_swing = {};
+    } else if (!strcmp(action, &quot;raw&quot;)) {
+        raw_mode = true;
+        game.cancel();
+    } else if (!strcmp(action, &quot;play&quot;)) {
+        bool was_linked = linked || controller;
+        controller = linked = false;
+        if (was_linked) reset_game();
+        raw_mode = false;
+        invalidate();
+        benchmark = false;
+    } else if (!strcmp(action, &quot;benchmark&quot;)) {
+        benchmark = true;
+        reset_game();
+    } else if (!strcmp(action, &quot;bootloader&quot;))
+        reset_usb_boot(0, 0);
+    else
+        return;
+    last_command = sequence;
+    heartbeat = now;
+}
+static void usb_input(uint64_t now) {
+    static char line[256];
+    static size_t size = 0;
+    static bool overflow = false;
+    char buffer[128];
+    uint32_t count = tud_cdc_read(buffer, sizeof(buffer));
+    for (uint32_t i = 0; i &lt; count; ++i) {
+        char c = buffer[i];
+        if (c == &#x27;\n&#x27;) {
+            if (!overflow) {
+                line[size] = 0;
+                command(line, now);
+            }
+            size = 0;
+            overflow = false;
+        } else if (c != &#x27;\r&#x27;) {
+            if (size + 1 &lt; sizeof(line))
+                line[size++] = c;
+            else
+                overflow = true;
+        }
+    }
+}
+static void raw_packet(uint64_t now, bool button) {
+    output.used = 0;
+    output.valid = true;
+    written = 0;
+    output.add(&quot;{\&quot;v\&quot;:2,\&quot;type\&quot;:\&quot;imu\&quot;,\&quot;t_ms\&quot;:%llu,\&quot;accel_g\&quot;:&quot;,
+               static_cast&lt;unsigned long long&gt;(now / 1000));
+    output.vec(last_accel);
+    output.add(&quot;,\&quot;gyro_dps\&quot;:&quot;);
+    output.vec(last_gyro);
+    output.add(&quot;,\&quot;temp_c\&quot;:%.3f,\&quot;button\&quot;:%s}\n&quot;, temperature, boolean(button));
+}
+int main() {
+    stdio_init_all();
+    reset_game();
+    pico_unique_board_id_t id;
+    pico_get_unique_board_id(&amp;id);
+    snprintf(session, sizeof(session), &quot;%02x%02x%02x%02x-%llx&quot;, id.id[0], id.id[1], id.id[2],
+             id.id[3], static_cast&lt;unsigned long long&gt;(get_rand_64()));
+    gpio_init(HW_BUTTON_PIN);
+    gpio_set_dir(HW_BUTTON_PIN, GPIO_IN);
+    gpio_pull_up(HW_BUTTON_PIN);
+    i2c_init(i2c0, 400000);
+    gpio_set_function(HW_SDA_PIN, GPIO_FUNC_I2C);
+    gpio_set_function(HW_SCL_PIN, GPIO_FUNC_I2C);
+    gpio_pull_up(HW_SDA_PIN);
+    gpio_pull_up(HW_SCL_PIN);
+    sensor_ok = configure_sensor();
+    uint64_t poll_at = 0, game_at = time_us_64(), state_at = 0, retry_at = 0, button_changed = 0,
+             button_down = 0, raw_at = 0;
+    bool candidate = false, button = false, long_done = false;
+    static Motion stress;
+    while (true) {
+        uint64_t began = time_us_64(), now = began;
+        if (sensor_ok &amp;&amp; now &gt;= poll_at) {
+            sample_sensor(now);
+            poll_at = now + 200;
+        }
+        if (sensor_ok &amp;&amp; last_sample &amp;&amp; now - last_sample &gt; 50000) {
+            sensor_ok = false;
+            invalidate();
+        }
+        if (!sensor_ok &amp;&amp; now &gt;= retry_at) {
+            sensor_ok = configure_sensor();
+            retry_at = time_us_64() + 1000000;
+        }
+        bool pressed = !gpio_get(HW_BUTTON_PIN);
+        if (pressed != candidate) {
+            candidate = pressed;
+            button_changed = now;
+        }
+        if (candidate != button &amp;&amp; now - button_changed &gt;= HW_DEBOUNCE_MS * 1000) {
+            button = candidate;
+            if (button) {
+                button_down = now;
+                long_done = false;
+            } else if (!long_done) {
+                invalidate();
+                motion.recenter(EDGE_ON_READY);
+            }
+        }
+        if (button &amp;&amp; !long_done &amp;&amp;
+            now - button_down &gt;= static_cast&lt;uint64_t&gt;(C::BUTTON_LONG_S * 1e6f)) {
+            motion.calibrate();
+            game.cancel();
+            queued = {};
+            long_done = true;
+        }
+        usb_input(now);
+        if (motion.inference_active || (benchmark &amp;&amp; stress.inference_active)) {
+            uint64_t recognition_at = time_us_64();
+            if (benchmark)
+                stress.recognize_step();
+            else
+                motion.recognize_step(); // sets motion.last_label for the HUD style label
+            recognition_max =
+                std::max(recognition_max, static_cast&lt;uint32_t&gt;(time_us_64() - recognition_at));
+        }
+        if (heartbeat &amp;&amp; now - heartbeat &gt;= static_cast&lt;uint64_t&gt;(C::DEVICE_HEARTBEAT_S * 1e6f)) {
+            invalidate();
+            benchmark = false;
+        }
+        if (now &gt;= game_at + 1000000 / C::DEVICE_GAME_HZ) {
+            uint64_t start = time_us_64();
+            float dt = (now - game_at) / 1e6f;
+            if (dt &gt; .02f)
+                ++game_overruns;
+            game_at = now;
+            game.set_live(0, game.near_is_p2 ? peer_pose : motion.pose);
+            if (game.team || game.versus2())
+                game.set_live(1, peer_pose);
+            if (benchmark) {
+                if (game.state == READY || game.state == OVER)
+                    game.start(now / 1e6f);
+                if (game.waiting || (game.receiver == PLAYER &amp;&amp; game.contact.valid &amp;&amp;
+                                     now / 1e6f &gt;= game.contact.time))
+                    queued = {true, 0, 500, now / 1e6f, now / 1e6f, .5f};
+                float phase = std::fmod(now / 1e6f, 1.0f),
+                      rate =
+                          phase &gt; .2f &amp;&amp; phase &lt; .4f ? 500 * std::sin(PI * (phase - .2f) / .2f) : 0;
+                uint64_t recognize_at = time_us_64();
+                stress.segment(now / 1e6f, {0, 0, 1}, {rate, 0, 0});
+                recognition_max =
+                    std::max(recognition_max, static_cast&lt;uint32_t&gt;(time_us_64() - recognize_at));
+            }
+            if (!controller)
+                game.update(now / 1e6f, std::min(.05f, dt),
+                            (ready(now) &amp;&amp; !raw_mode &amp;&amp; (!linked || peer_ready(now))) || benchmark,
+                            game.near_is_p2 ? peer_swing : queued,
+                            game.team || game.versus2() ? peer_swing : Swing{});
+            peer_swing = {};
+            queued = {};
+            game_max = std::max(game_max, static_cast&lt;uint32_t&gt;(time_us_64() - start));
+        }
+        if (written &gt;= output.used &amp;&amp; now - state_at &gt;= 1000000 / C::DEVICE_STATE_HZ) {
+            snapshot(now);
+            state_at = now;
+        } else if (raw_mode &amp;&amp; written &gt;= output.used &amp;&amp; now - raw_at &gt;= 10000) {
+            raw_packet(now, button);
+            raw_at = now;
+        }
+        if (tud_cdc_connected() &amp;&amp; written &lt; output.used) {
+            uint32_t capacity = tud_cdc_write_available();
+            if (capacity) {
+                uint32_t sent = tud_cdc_write(output.data + written,
+                                              std::min&lt;size_t&gt;(capacity, output.used - written));
+                written += sent;
+                tud_cdc_write_flush();
+            }
+        }
+        loop_max = std::max(loop_max, static_cast&lt;uint32_t&gt;(time_us_64() - began));
+        tight_loop_contents();
+    }
+}
+</code></pre></details>
+    <details class="listing"><summary>Pico firmware · motion: orientation, swing detection, Dynamic Time Warping <small>323 lines</small></summary><pre><code>// Calibration, fusion, causal segmentation and DTW inference on Pico.
+// Parent: Pico processing plan. Status: native port; next: device parity.
+#include &quot;core.hpp&quot;
+#include &quot;profile.hpp&quot;
+#include &lt;cstring&gt;
+#include &lt;limits&gt;
+
+Quat tilt(Vec a) {
+    float roll = std::atan2(a.y, a.z), pitch = std::atan2(-a.x, std::sqrt(a.y * a.y + a.z * a.z));
+    float cr = std::cos(roll / 2), sr = std::sin(roll / 2), cp = std::cos(pitch / 2),
+          sp = std::sin(pitch / 2);
+    return {cr * cp, sr * cp, cr * sp, -sr * sp};
+}
+void Motion::reset_segment() {
+    track = {};
+    inference_active = false;
+    lead_count = active_count = 0;
+    quiet = -1;
+    armed = false;
+    blocked = -1;
+}
+void Motion::calibrate() {
+    calibrating = true;
+    centered = false;
+    cal_count = 0;
+    cal_start = -1;
+    std::fill(mean, mean + 6, 0);
+    std::fill(m2, m2 + 6, 0);
+    reset_segment();
+}
+bool Motion::recenter(bool edge_on) {
+    reset_segment();
+    centered = false;
+    if (!calibrated || calibrating)
+        return false;
+    Vec head = q.rotate({-1, 0, 0}).unit();
+    if (head.z &lt; C::RECENTER_MIN_UP)
+        return false;
+    Vec face = q.rotate({0, 0, -1}).unit();
+    if (edge_on) {
+        right = face;
+        forward = head.cross(face).unit();
+    } else {
+        forward = face;
+        right = forward.cross(head).unit();
+    }
+    up = right.cross(forward).unit();
+    reference = q;
+    face_axis = edge_on ? Vec{0, 0, 1} : Vec{0, 0, -1};
+    pose = edge_on ? Pose{{-1, 0, 0}, {0, 0, 1}} : Pose{};
+    centered = true;
+    return true;
+}
+void Motion::sample(float now, Vec accel, Vec gyro) {
+    float dt = last &lt; 0 ? -1 : now - last;
+    last = now;
+    Vec rates = gyro - bias;
+    if (calibrating) {
+        float magnitude = accel.norm();
+        if (magnitude &lt; 0.75f || magnitude &gt; 1.25f || rates.norm() &gt; 10)
+            calibrate();
+        else {
+            if (cal_start &lt; 0)
+                cal_start = now;
+            float values[] = {gyro.x, gyro.y, gyro.z, accel.x, accel.y, accel.z};
+            ++cal_count;
+            for (int i = 0; i &lt; 6; ++i) {
+                float delta = values[i] - mean[i];
+                mean[i] += delta / cal_count;
+                m2[i] += delta * (values[i] - mean[i]);
+            }
+            if (now - cal_start &gt;= 2) {
+                float vg = std::max({m2[0], m2[1], m2[2]}) / cal_count;
+                float va = std::max({m2[3], m2[4], m2[5]}) / cal_count;
+                if (cal_count &lt; 80 || vg &gt; 0.36f || va &gt; 0.003f)
+                    calibrate();
+                else {
+                    bias = {mean[0], mean[1], mean[2]};
+                    Vec average{mean[3], mean[4], mean[5]};
+                    gravity = average.norm();
+                    q = tilt(average);
+                    calibrated = true;
+                    calibrating = false;
+                    centered = false;
+                    reset_segment();
+                }
+            }
+        }
+    }
+    if (dt &lt;= 0 || dt &gt; C::MAX_GAP_S) {
+        q = tilt(accel);
+        centered = false;
+        reset_segment();
+    } else {
+        rates = gyro - bias;
+        rate = rates.norm();
+        Vec radians = rates * (PI / 180);
+        float magnitude = accel.norm();
+        if (rate &lt; C::FUSION_GATE_DPS &amp;&amp; std::fabs(magnitude / gravity - 1) &lt; C::FUSION_GATE_G &amp;&amp;
+            magnitude &gt; 1e-6f) {
+            Vec predicted{2 * (q.x * q.z - q.w * q.y), 2 * (q.y * q.z + q.w * q.x),
+                          1 - 2 * (q.x * q.x + q.y * q.y)};
+            radians = radians + (accel * (1 / magnitude)).cross(predicted) * C::FUSION_KP;
+        }
+        float x = radians.x, y = radians.y, z = radians.z;
+        q = Quat{q.w + .5f * dt * (-q.x * x - q.y * y - q.z * z),
+                 q.x + .5f * dt * (q.w * x + q.y * z - q.z * y),
+                 q.y + .5f * dt * (q.w * y + q.z * x - q.x * z),
+                 q.z + .5f * dt * (q.w * z + q.x * y - q.y * x)}
+                .unit();
+    }
+    Vec face = q.rotate(face_axis), head = q.rotate({-1, 0, 0});
+    pose = {{face.dot(right), face.dot(forward), face.dot(up)},
+            {head.dot(right), head.dot(forward), head.dot(up)}};
+}
+
+int swing_label(float yaw, float pitch) {
+    float angle = std::atan2(pitch, yaw * C::SWING_FOREHAND_YAW_SIGN) * 180 / PI;
+    if (angle &gt; C::SWING_SMASH_MIN_DEG &amp;&amp; angle &lt; C::SWING_SMASH_MAX_DEG)
+        return 2;
+    if (angle &gt; C::SWING_LIFT_MIN_DEG &amp;&amp; angle &lt; C::SWING_LIFT_MAX_DEG)
+        return 3;
+    return yaw * C::SWING_FOREHAND_YAW_SIGN &gt;= 0 ? 0 : 1;
+}
+float swing_power(float peak_dps, float accel_g) {
+    float gyro = clamp((peak_dps - C::POWER_MIN_DPS) / (C::POWER_MAX_DPS - C::POWER_MIN_DPS), 0, 1);
+    float accel = clamp((accel_g - C::SWING_ACCEL_MIN_G) / (C::SWING_ACCEL_MAX_G - C::SWING_ACCEL_MIN_G), 0, 1);
+    return std::pow(C::SWING_GYRO_WEIGHT * gyro + (1 - C::SWING_GYRO_WEIGHT) * accel, C::POWER_EXPONENT);
+}
+// Opens on |gyro|, follows the peak, closes on the drop. Direction is measured in the recentered
+// court frame at the peak. Acceleration is used only as a magnitude: position is never integrated.
+Swing Motion::detect(float now, Vec accel, Vec gyro) {
+    Vec rates = gyro - bias, world = q.rotate(rates);
+    float magnitude = rates.norm();
+    float dynamic = (q.rotate(accel) - Vec{0, 0, gravity}).norm() / std::max(gravity, 1e-3f);
+    accel_recent[accel_index] = dynamic;
+    accel_index = (accel_index + 1) % C::SWING_ACCEL_LEAD_SAMPLES;
+    if (!track.active) {
+        if (now &lt; swing_refractory || magnitude &lt; C::SWING_START_DPS)
+            return {};
+        track = {true, now, 0, now, 0, 0, 0};
+        for (float value : accel_recent)
+            track.accel = std::max(track.accel, value);
+    }
+    track.accel = std::max(track.accel, dynamic);
+    if (magnitude &gt; track.peak) {
+        track.peak = magnitude;
+        track.peak_time = now;
+        track.yaw = world.dot(up);
+        track.pitch = world.dot(right);
+    }
+    if (magnitude &gt;= track.peak * C::SWING_END_FRACTION &amp;&amp; now - track.start &lt; C::SWING_MAX_S)
+        return {};
+    track.active = false;
+    swing_refractory = now + C::SWING_REFRACTORY_S;
+    if (track.peak &lt; C::SWING_MIN_PEAK_DPS)
+        return {};
+    Swing swing{true, swing_label(track.yaw, track.pitch), track.peak, track.peak_time, now,
+                swing_power(track.peak, track.accel)};
+    swing.accel = track.accel;
+    return swing;
+}
+
+static float distance(const float points[20][6], float peak, float duration, const Template &amp;t) {
+    float previous[21], current[21];
+    std::fill(previous, previous + 21, INFINITY);
+    previous[0] = 0;
+    for (int i = 1; i &lt;= 20; ++i) {
+        std::fill(current, current + 21, INFINITY);
+        for (int j = std::max(1, i - C::MOTION_WARP_BAND);
+             j &lt;= std::min(20, i + C::MOTION_WARP_BAND); ++j) {
+            float cost = 0;
+            for (int k = 0; k &lt; 6; ++k) {
+                float d = points[i - 1][k] - t.points[j - 1][k];
+                cost += d * d;
+            }
+            current[j] =
+                std::sqrt(cost / 6) + std::min({previous[j], current[j - 1], previous[j - 1]});
+        }
+        std::copy(current, current + 21, previous);
+    }
+    return previous[20] / 20 + C::MOTION_AMPLITUDE_WEIGHT * std::fabs(std::log(peak / t.peak)) +
+           C::MOTION_DURATION_WEIGHT * std::fabs(std::log(duration / t.duration));
+}
+Swing Motion::segment(float now, Vec accel, Vec gyro) {
+    Vec rates = gyro - bias;
+    // Body X runs along the handle. Rotation about it can be a face adjustment.
+    Row row{now * 1000, reference.inverse().rotate(q.rotate(rates)),
+            reference.inverse().rotate(q.rotate(accel)), Vec{0, rates.y, rates.z}.norm()};
+    float t = row.time, magnitude = row.gyro.norm();
+    while (lead_count &amp;&amp; t - lead[0].time &gt; C::MOTION_LEAD_MS) {
+        std::move(lead + 1, lead + lead_count, lead);
+        --lead_count;
+    }
+    if (lead_count == 16) {
+        reset_segment();
+        return {};
+    }
+    lead[lead_count++] = row;
+    if (magnitude &lt; C::GESTURE_IDLE_DPS) {
+        if (quiet &lt; 0)
+            quiet = t;
+        if (t - quiet &gt;= C::GESTURE_QUIET_MS &amp;&amp; t &gt;= blocked)
+            armed = true;
+    } else
+        quiet = -1;
+    if (!active_count) {
+        if (armed &amp;&amp; magnitude &gt;= C::GESTURE_START_DPS) {
+            std::copy(lead, lead + lead_count, active);
+            active_count = lead_count;
+            started = t;
+            armed = false;
+        }
+        return {};
+    }
+    if (active_count == 64) {
+        reset_segment();
+        return {};
+    }
+    active[active_count++] = row;
+    float peak = 0, peak_time = 0;
+    int strong = 0;
+    for (int i = 0; i &lt; active_count; ++i) {
+        float value = active[i].gyro.norm();
+        if (value &gt; peak) {
+            peak = value;
+            peak_time = active[i].time;
+        }
+        strong += value &gt;= C::GESTURE_START_DPS;
+    }
+    if (t - started &lt; C::GESTURE_MIN_S * 1000 ||
+        (t - started &lt; C::MOTION_WINDOW_MS &amp;&amp; magnitude &gt; peak * C::GESTURE_DROP))
+        return {};
+    int count = active_count;
+    active_count = 0;
+    blocked = t + C::GESTURE_COOLDOWN_MS;
+    armed = false;
+    if (strong &lt; 3) {
+        blocked = t;
+        armed = true;
+        lead_count = 1;
+        lead[0] = row;
+        return {};
+    }
+    if (inference_active)
+        return {};
+    float normalized[64][6], duration = active[count - 1].time - active[0].time;
+    float sweep_deg = 0, sustained_accel_ms = 0, accel_run_ms = 0;
+    bool previous_accel_above = false;
+    for (int i = 0; i &lt; count; ++i) {
+        Vec g = active[i].gyro * (1 / std::max(peak, C::GESTURE_START_DPS));
+        Vec accel_change = active[i].accel - active[0].accel;
+        bool accel_above = accel_change.dot(accel_change) &gt;=
+                           C::NATIVE_STROKE_ACCEL_G * C::NATIVE_STROKE_ACCEL_G;
+        if (i &gt; 0) {
+            float dt_ms = active[i].time - active[i - 1].time;
+            sweep_deg += (active[i - 1].sweep_rate + active[i].sweep_rate) * dt_ms / 2000;
+            accel_run_ms = accel_above &amp;&amp; previous_accel_above ? accel_run_ms + dt_ms : 0;
+            sustained_accel_ms = std::max(sustained_accel_ms, accel_run_ms);
+        }
+        previous_accel_above = accel_above;
+        Vec a = accel_change * C::MOTION_ACCEL_WEIGHT;
+        float values[] = {g.x, g.y, g.z, a.x, a.y, a.z};
+        std::copy(values, values + 6, normalized[i]);
+    }
+    has_stroke_motion = sweep_deg &gt;= C::NATIVE_STROKE_SWEEP_DEG ||
+                        sustained_accel_ms &gt;= C::NATIVE_STROKE_ACCEL_MS;
+    int index = 0;
+    for (int i = 0; i &lt; 20; ++i) {
+        float at = active[0].time + duration * i / 19;
+        while (index &lt; count - 2 &amp;&amp; active[index + 1].time &lt; at)
+            ++index;
+        float fraction = (at - active[index].time) /
+                         std::max(1e-6f, active[index + 1].time - active[index].time);
+        for (int k = 0; k &lt; 6; ++k)
+            feature_points[i][k] =
+                normalized[index][k] + fraction * (normalized[index + 1][k] - normalized[index][k]);
+    }
+    std::fill(scores, scores + 8, INFINITY);
+    feature_peak = peak;
+    feature_duration = duration;
+    candidate = {true, 0, peak, peak_time / 1000, now, 0};
+    next_template = 0;
+    inference_active = true;
+    return {};
+}
+
+Swing Motion::recognize_step() {
+    if (!inference_active)
+        return {};
+    const Template &amp;entry = TEMPLATES[next_template++];
+    scores[entry.label] = std::min(scores[entry.label],
+                                   distance(feature_points, feature_peak, feature_duration, entry));
+    if (next_template &lt; TEMPLATE_COUNT)
+        return {};
+    inference_active = false;
+    int best = 0;
+    for (int i = 1; i &lt; 8; ++i)
+        if (scores[i] &lt; scores[best])
+            best = i;
+    int runner = best == 0 ? 1 : 0;
+    for (int i = 0; i &lt; 8; ++i)
+        if (i != best &amp;&amp; scores[i] &lt; scores[runner])
+            runner = i;
+    last_distance = scores[best];
+    last_margin = scores[runner] - scores[best];
+    // Profile labels 0 and 2 are forehand and smash.
+    bool forehand_smash = (best == 0 &amp;&amp; runner == 2) || (best == 2 &amp;&amp; runner == 0);
+    float required_margin = EDGE_ON_READY &amp;&amp; forehand_smash ? C::MOTION_EDGE_FOREHAND_SMASH_MARGIN
+                                                            : C::MOTION_MARGIN;
+    bool accepted = best &lt; 4 &amp;&amp; scores[best] &lt;= LIMITS[best] &amp;&amp; last_margin &gt;= required_margin &amp;&amp;
+                    (best &gt;= 2 || has_stroke_motion);
+    last_label = accepted ? best : -1;
+    if (!accepted) {
+        ++rejected;
+        return {};
+    }
+    ++recognized;
+    // Style label for the HUD and Motion Lab only; the swing detector owns hits and power.
+    candidate.label = best;
+    return candidate;
+}
+</code></pre></details>
+    <details class="listing"><summary>Pico firmware · game: ball physics, rules, CPU players, score <small>960 lines</small></summary><pre><code>// Ball flight, contact timing, opponent and scoring ported from desktop/game.
+// Parent: Pico processing plan. Next: synthetic and physical parity.
+#include &quot;game.hpp&quot;
+
+const char *side_name(Side side) {
+    return side == PLAYER ? &quot;player&quot; : side == AI ? &quot;ai&quot; : &quot;&quot;;
+}
+const char *stage_name(Stage stage) {
+    const char *names[] = {&quot;ready&quot;, &quot;serve&quot;, &quot;serve_wait&quot;, &quot;rally&quot;, &quot;point&quot;, &quot;over&quot;};
+    return names[stage];
+}
+const char *stroke_name(int stroke) {
+    const char *names[] = {&quot;forehand&quot;, &quot;backhand&quot;, &quot;smash&quot;, &quot;dink&quot;};
+    return stroke &gt;= 0 &amp;&amp; stroke &lt; 4 ? names[stroke] : &quot;unknown&quot;;
+}
+static float net_height(float x) {
+    return C::NET_H_CENTER +
+           (C::NET_H_SIDE - C::NET_H_CENTER) * std::min(1.0f, std::fabs(x) / (C::COURT_W / 2));
+}
+bool in_court(float x, float y) {
+    return std::fabs(x) &lt;= C::COURT_W / 2 + C::BALL_R &amp;&amp; std::fabs(y) &lt;= C::HALF_L + C::BALL_R;
+}
+static Side side_of(float y) {
+    return y &lt; 0 ? PLAYER : AI;
+}
+static float toward(float value, float goal, float step) {
+    return std::fabs(goal - value) &lt;= step ? goal : value + std::copysign(step, goal - value);
+}
+Swing relayed_swing(int label, float stamp, float now, float power, float peak, float accel) {
+    return {true, label, peak &gt; 0 ? peak : C::SWING_MIN_PEAK_DPS, stamp, now, clamp(power, 0, 1),
+            std::max(0.0f, accel)};
+}
+Collision ball_step(Ball &amp;ball, float dt) {
+    Collision event;
+    Vec pos = ball.pos, vel = ball.vel;
+    if (!ball.rolling)
+        vel.z -= ball.gravity * dt;
+    Vec next = pos + vel * dt;
+    if ((pos.y &lt; 0) != (next.y &lt; 0) &amp;&amp; std::fabs(pos.x) &lt; C::NET_POST_X) {
+        float fraction = std::fabs(pos.y) / std::max(1e-9f, std::fabs(next.y - pos.y));
+        float z = pos.z + (next.z - pos.z) * fraction, x = pos.x + (next.x - pos.x) * fraction;
+        if (z - C::BALL_R &lt; net_height(x)) {
+            event.net = true;
+            next = {x, (pos.y &lt; 0 ? -1.0f : 1.0f) * (C::BALL_R + .01f), z};
+            vel = {vel.x * .3f, -vel.y * .15f, std::min(vel.z, 0.0f)};
+        }
+    }
+    if (next.z &lt; C::BALL_R &amp;&amp; vel.z &lt; 0) {
+        next.z = C::BALL_R;
+        event.bounce = true;
+        event.position = next;
+        vel.z = -vel.z * C::RESTITUTION;
+        vel.x *= C::BOUNCE_FRICTION;
+        vel.y *= C::BOUNCE_FRICTION;
+        if (vel.z &lt; .4f) {
+            vel.z = 0;
+            ball.rolling = true;
+        }
+    }
+    if (ball.rolling) {
+        vel.x *= .995f;
+        vel.y *= .995f;
+    }
+    ball.pos = next;
+    ball.vel = vel;
+    return event;
+}
+// With `volley`, a ball passing the kitchen-line plane at a playable height that would land in
+// is met in the air there; a lob over or a low ball is played after the bounce.
+Contact plan_contact(Ball ball, Side side, bool volley) {
+    bool bounced = false;
+    Contact air;
+    float latest_ideal = INFINITY;
+    float time = 0;
+    while (time &lt; C::CONTACT_PREDICTION_S) {
+        Vec previous = ball.pos;
+        Collision event = ball_step(ball, C::PHYSICS_DT);
+        time += C::PHYSICS_DT;
+        if (event.net)
+            return {};
+        if (event.bounce) {
+            if (bounced)
+                return {true, time, previous};
+            if (side_of(event.position.y) != side || !in_court(event.position.x, event.position.y))
+                return {};
+            if (air.valid)
+                return air;
+            bounced = true;
+            if (side == PLAYER) {
+                // Leave flight time for the swing peak, recognition and assisted contact.
+                float airborne = 2 * ball.vel.z / ball.gravity;
+                latest_ideal = time + std::max(C::PHYSICS_DT,
+                    airborne - C::HIT_LATE - C::HIT_DECISION_GRACE);
+            }
+        }
+        if (volley &amp;&amp; !bounced &amp;&amp; !air.valid &amp;&amp;
+            (side == PLAYER ? -ball.pos.y : ball.pos.y) &gt;= C::NET_Y) {
+            if (ball.pos.z &gt;= C::VOLLEY_MIN_Z &amp;&amp; ball.pos.z &lt;= C::VOLLEY_MAX_Z)
+                air = {true, time, ball.pos, true};
+            else
+                volley = false;
+        }
+        if (bounced &amp;&amp; (time &gt;= latest_ideal || (ball.vel.z &lt;= 0 &amp;&amp; ball.pos.z &lt;= C::CONTACT_Z) ||
+                        (side == PLAYER ? -ball.pos.y : ball.pos.y) &gt; std::fabs(C::CONTACT_MAX_Y)))
+            return {true, time, ball.pos};
+    }
+    return {};
+}
+float landing_y(const Ball &amp;ball) {
+    float time = (ball.vel.z + std::sqrt(ball.vel.z * ball.vel.z +
+                  2 * ball.gravity * std::max(0.0f, ball.pos.z - C::BALL_R))) / ball.gravity;
+    return ball.pos.y + ball.vel.y * time;
+}
+float landing_x(const Ball &amp;ball) {
+    float time = (ball.vel.z + std::sqrt(ball.vel.z * ball.vel.z +
+                  2 * ball.gravity * std::max(0.0f, ball.pos.z - C::BALL_R))) / ball.gravity;
+    return ball.pos.x + ball.vel.x * time;
+}
+static Contact plan_player_tracking(Ball ball) {
+    if (ball.vel.y &gt;= 0 || ball.gravity &lt;= 0)
+        return {};
+    float time = (ball.vel.z + std::sqrt(ball.vel.z * ball.vel.z +
+                  2 * ball.gravity * std::max(0.0f, ball.pos.z - C::BALL_R))) / ball.gravity;
+    Vec landing = ball.pos + ball.vel * time;
+    if (time &lt;= 0 || time &gt; C::CONTACT_PREDICTION_S || landing.y &gt;= 0)
+        return {};
+    return {true, time, {clamp(landing.x, -C::COURT_W / 2, C::COURT_W / 2),
+                        clamp(landing.y, -std::fabs(C::CONTACT_MAX_Y), -C::KITCHEN), C::CONTACT_Z}};
+}
+Vec solve_launch(Vec pos, Vec target, float apex, float gravity) {
+    apex = std::max(apex, pos.z + .05f);
+    float vz = std::sqrt(2 * gravity * (apex - pos.z));
+    float flight = vz / gravity + std::sqrt(2 * std::max(0.0f, apex - C::BALL_R) / gravity);
+    return {(target.x - pos.x) / flight, (target.y - pos.y) / flight, vz};
+}
+static bool clears(Vec pos, Vec vel, float gravity) {
+    if (vel.y == 0 || ((pos.y &lt; 0) == (vel.y &lt; 0)))
+        return false;
+    float time = -pos.y / vel.y;
+    return pos.z + vel.z * time - .5f * gravity * time * time - C::BALL_R - C::NET_CLEAR_MARGIN &gt;
+           net_height(pos.x + vel.x * time);
+}
+float Game::random() {
+    rng ^= rng &lt;&lt; 13;
+    rng ^= rng &gt;&gt; 17;
+    rng ^= rng &lt;&lt; 5;
+    return rng / 4294967296.0f;
+}
+void Game::say(const char *text, const char *kind, float now, float duration) {
+    feedback = text;
+    feedback_kind = kind;
+    feedback_until = now + duration;
+}
+void Game::use_flight(int index) {
+    if (index == flight)
+        return;
+    flight = index;
+    Flight &amp;f = spare;
+    std::swap(has_ball, f.has_ball);
+    std::swap(is_serve, f.is_serve);
+    std::swap(ai_miss, f.ai_miss);
+    std::swap(blending, f.blending);
+    std::swap(done, f.done);
+    std::swap(waiting, f.waiting);
+    std::swap(ball, f.ball);
+    std::swap(hitter, f.hitter);
+    std::swap(receiver, f.receiver);
+    std::swap(won, f.won);
+    std::swap(bounced, f.bounced);
+    std::swap(shots, f.shots);
+    std::swap(buffered, f.buffered);
+    std::swap(ball_seat, f.ball_seat);
+    std::swap(ball_cpu, f.ball_cpu);
+    std::swap(contact, f.contact);
+    std::swap(tracking, f.tracking);
+    std::swap(pending, f.pending);
+    std::swap(buffer, f.buffer);
+    std::swap(error, f.error);
+    std::swap(launched, f.launched);
+    std::swap(flight_scale, f.flight_scale);
+}
+void Game::use_seat(int index) {
+    if (index == seat)
+        return;
+    seat = index;
+    Seat &amp;s = other_seat;
+    std::swap(paddle, s.paddle);
+    std::swap(at_net[PLAYER], s.net);
+    std::swap(pose, s.pose);
+    std::swap(live_pose, s.live_pose);
+    std::swap(blend_start, s.blend_start);
+    std::swap(stroke_started, s.stroke_started);
+    std::swap(stroke_contact, s.stroke_contact);
+    std::swap(flash, s.flash);
+    std::swap(stroke, s.stroke);
+}
+void Game::use_cpu(int index) {
+    if (index == cpu)
+        return;
+    cpu = index;
+    std::swap(ai, other_cpu.ai);
+    std::swap(at_net[AI], other_cpu.net);
+}
+void Game::set_mode(bool team_mode, int ball_count) {
+    rest();
+    team = team_mode &amp;&amp; !versus;
+    balls = ball_count == 2 ? 2 : 1;
+    spare = Flight{};
+    other_seat = Seat{};
+    other_cpu = Cpu{};
+    paddle.x = home_x(0);
+    other_seat.paddle.x = home_x(1);
+    ai.x = home_x(0);
+    other_cpu.ai.x = home_x(1);
+}
+void Game::set_live(int index, Pose value) {
+    (index == seat ? live_pose : other_seat.live_pose) = value;
+}
+void Game::cancel() {
+    for (int f = flights() - 1; f &gt;= 0; --f) {
+        use_flight(f);
+        if (waiting &amp;&amp; has_ball)
+            ball.pos.z = C::CONTACT_Z + C::SERVE_DROP_HEIGHT;
+        pending = {};
+        buffered = 0;
+        blending = false;
+    }
+    for (int s = seats() - 1; s &gt;= 0; --s) {
+        use_seat(s);
+        stroke_contact = -1;
+        flash = 0;
+        pose = live_pose;
+    }
+    rest();
+}
+static Vec opposite_view(Vec value) {
+    return {-value.x, -value.y, value.z};
+}
+void Game::turn_court() {
+    near_is_p2 = !near_is_p2;
+    std::swap(score[0], score[1]);
+    std::swap(at_net[0], at_net[1]);
+    Vec former_paddle = paddle;
+    paddle = opposite_view(ai);
+    paddle.z = C::CONTACT_Z;
+    ai = opposite_view(former_paddle);
+    flash = 0;
+    stroke_contact = -1;
+}
+static Side other_side(Side side) {
+    return side == PLAYER ? AI : side == AI ? PLAYER : NONE;
+}
+void Game::to_p1_frame() {
+    for (int f = 0; f &lt; flights(); ++f) {
+        use_flight(f);
+        if (ball_seat != 1)
+            continue;
+        ball.pos = opposite_view(ball.pos);
+        ball.vel = opposite_view(ball.vel);
+        contact.pos = opposite_view(contact.pos);
+        receiver = other_side(receiver);
+        hitter = other_side(hitter);
+    }
+    use_flight(0);
+    use_seat(1);
+    Vec p2 = opposite_view(paddle);
+    paddle = p2;
+    use_seat(0);
+    ai = {p2.x, p2.y, 0};
+}
+void Game::new_point(Side side, float now) {
+    if (versus &amp;&amp; side == AI &amp;&amp; !versus2()) {
+        turn_court();
+        side = PLAYER;
+    }
+    state = SERVE;
+    timer = now + C::SERVE_DELAY;
+    rally = 0;
+    rally_seconds = 0;
+    second_at = served_at = -1;
+    for (int f = flights() - 1; f &gt;= 0; --f) {
+        use_flight(f);
+        waiting = false;
+        has_ball = false;
+        hitter = receiver = NONE;
+        bounced = 0;
+        is_serve = true;
+        flight_scale = C::BALL_SPEED_SCALE;
+        pending = {};
+        buffered = 0;
+        blending = false;
+        contact = {};
+        tracking = {};
+        ai_miss = false;
+        shots = 0;
+        launched = 0;
+        done = false;
+        won = NONE;
+        ball_seat = ball_cpu = 0;
+    }
+    for (int s = seats() - 1; s &gt;= 0; --s) {
+        use_seat(s);
+        stroke_contact = -1;
+        at_net[PLAYER] = false;
+    }
+    for (int c = seats() - 1; c &gt;= 0; --c) {
+        use_cpu(c);
+        at_net[AI] = false;
+    }
+    serve_by = side;
+}
+void Game::start(float now) {
+    if (state != READY &amp;&amp; state != OVER)
+        return;
+    if (state == OVER)
+        score[0] = score[1] = 0;
+    new_point(server(), now);
+    if (server() == PLAYER)
+        serve(now);
+}
+void Game::end_point(Side winner, const char *text, float now) {
+    if (state != RALLY || winner == NONE)
+        return;
+    ++score[winner];
+    best_rally = std::max(best_rally, rally);
+    say(text, winner == PLAYER ? &quot;good&quot; : &quot;bad&quot;, now, C::POINT_PAUSE);
+    state = POINT;
+    timer = now + C::POINT_PAUSE;
+    contact = {};
+    tracking = {};
+    pending = {};
+}
+void Game::launch(Side side, Vec pos, Vec vel, float now, float acceleration) {
+    if (versus &amp;&amp; side == PLAYER) {
+        if (versus2()) { // the ball flies on in the other player&#x27;s frame
+            float land = landing_y(Ball{pos, vel, acceleration, false});
+            if (side_of(land) == AI &amp;&amp; std::fabs(land) &lt;= C::NET_ZONE_Y)
+                at_net[PLAYER] = true; // the hitter follows a short ball in
+            ball_seat ^= 1;
+            use_seat(ball_seat);
+        } else
+            turn_court();
+        pos = opposite_view(pos);
+        vel = opposite_view(vel);
+        side = AI;
+    }
+    ball = {pos, vel, acceleration, false};
+    has_ball = true;
+    flight_scale = C::BALL_SPEED_SCALE * std::sqrt(acceleration / C::G);
+    hitter = side;
+    receiver = side == PLAYER ? AI : PLAYER;
+    bounced = 0;
+    waiting = false;
+    pending = {};
+    buffered = 0;
+    blending = false;
+    ++shots;
+    launched = now;
+    if (balls == 2 &amp;&amp; flight == 0 &amp;&amp; shots == 1 &amp;&amp; !versus)
+        second_at = now + C::BALL2_DELAY;
+    if (versus2() &amp;&amp; served_at &lt; 0)
+        served_at = now;
+    float land = landing_y(ball);
+    bool short_ball = side_of(land) == receiver &amp;&amp; std::fabs(land) &lt;= C::NET_ZONE_Y;
+    if (short_ball) // a short ball draws both sides in
+        at_net[side] = true;
+    if (team) { // the player or CPU covering the half where the ball lands receives it
+        int half = landing_x(ball) &lt; 0 ? 0 : 1;
+        if (receiver == PLAYER) {
+            use_seat(half);
+            ball_seat = half;
+        } else {
+            use_cpu(half);
+            ball_cpu = half;
+        }
+    }
+    if (short_ball)
+        at_net[receiver] = true;
+    contact = plan_contact(ball, receiver, at_net[receiver] &amp;&amp; shots &gt;= C::VOLLEY_FROM_SHOT);
+    if (contact.valid &amp;&amp; !short_ball &amp;&amp; !contact.volley)
+        at_net[receiver] = std::fabs(contact.pos.y) &lt;= C::NET_ZONE_Y; // deep contact: back
+    tracking = receiver == PLAYER &amp;&amp; !contact.valid ? plan_player_tracking(ball) : Contact{};
+    if (contact.valid)
+        contact.time += now;
+    if (receiver == AI &amp;&amp; contact.valid) {
+        float speed = std::sqrt(vel.x * vel.x + vel.y * vel.y);
+        bool fast = contact.volley &amp;&amp; speed &gt; C::AI_VOLLEY_FAST;
+        float relative = speed * std::sqrt(C::G / acceleration); // pace, not the rally speed-up
+        float pace_miss = C::AI_PACE_MISS *
+            clamp((relative - C::AI_PACE_FROM) / (C::AI_PACE_TO - C::AI_PACE_FROM), 0, 1);
+        ai_miss = random() &lt; miss_chance() + (fast ? C::AI_VOLLEY_MISS : 0.0f) + pace_miss;
+    }
+}
+// With anyone at the net the CPU dinks into the player&#x27;s kitchen or drives flat at the feet.
+Vec Game::ai_shot(Vec pos, bool serving, float acceleration) {
+    Vec target;
+    float apex;
+    float lowest = pos.z + C::APEX_MIN_ABOVE_CONTACT;
+    if (random() &lt; C::AI_OUT_CHANCE &amp;&amp; !serving) {
+        float sign = random() &lt; .5f ? -1.0f : 1.0f;
+        float x = sign * uniform(2.6f, 3.4f);
+        target = {x, uniform(-7.4f, -4), 0};
+        apex = uniform(1.6f, 2.6f);
+    } else if (!serving &amp;&amp; at_net[PLAYER] &amp;&amp; random() &lt; C::AI_DINK_CHANCE) {
+        float x = uniform(-2.2f, 2.2f);
+        target = {x, uniform(-C::KITCHEN + .3f, -.6f), 0};
+        apex = std::max(lowest, uniform(1.1f, 1.4f));
+    } else if (!serving &amp;&amp; (at_net[AI] || at_net[PLAYER])) {
+        float x = uniform(-C::AI_TARGET_X, C::AI_TARGET_X);
+        target = {x, uniform(-5.0f, -2.5f), 0};
+        apex = std::max(lowest, uniform(1.2f, 1.6f));
+    } else {
+        float x = uniform(-C::AI_TARGET_X, C::AI_TARGET_X);
+        target = {x, uniform(-C::HALF_L + .6f, serving ? -C::KITCHEN - .6f : -3.0f), 0};
+        apex = uniform(1.6f, 2.6f);
+    }
+    Vec velocity = solve_launch(pos, target, apex, acceleration);
+    while (!clears(pos, velocity, acceleration) &amp;&amp; apex &lt; 5) {
+        apex += .25f;
+        velocity = solve_launch(pos, target, apex, acceleration);
+    }
+    return velocity;
+}
+void Game::serve(float now) {
+    rally = 0;
+    is_serve = true;
+    state = RALLY;
+    if (versus2()) { // both players wait to serve their own ball, each in their own frame
+        state = SERVE_WAIT;
+        for (int f = 1; f &gt;= 0; --f) {
+            use_flight(f);
+            use_seat(f);
+            waiting = true;
+            hitter = NONE;
+            receiver = PLAYER;
+            bounced = 0;
+            ball_seat = f;
+            ball = {{0, C::PLAYER_Y, C::CONTACT_Z + C::SERVE_DROP_HEIGHT}, {}, C::G, false};
+            has_ball = true;
+            paddle = ball.pos - Vec{0, C::BALL_R + C::PADDLE_DRAW_HALF_DEPTH, 0};
+            contact = {true, now, {0, C::PLAYER_Y, C::CONTACT_Z}};
+        }
+        return;
+    }
+    if (serve_by == AI) {
+        float x;
+        if (team) {
+            ball_cpu = serve_seat();
+            use_cpu(ball_cpu);
+            x = home_x(ball_cpu);
+        } else
+            x = random() &lt; .5f ? -1.5f : 1.5f;
+        Vec pos{x, C::HALF_L - .2f, .8f};
+        ai = {x, C::HALF_L - .2f, 0};
+        float acceleration = gravity();
+        launch(AI, pos, ai_shot(pos, true, acceleration), now, acceleration);
+    } else {
+        state = SERVE_WAIT;
+        waiting = true;
+        hitter = NONE;
+        receiver = PLAYER;
+        bounced = 0;
+        ball_seat = serve_seat();
+        use_seat(ball_seat);
+        float x = home_x(ball_seat);
+        ball = {{x, C::PLAYER_Y, C::CONTACT_Z + C::SERVE_DROP_HEIGHT}, {}, C::G, false};
+        has_ball = true;
+        paddle = ball.pos - Vec{0, C::BALL_R + C::PADDLE_DRAW_HALF_DEPTH, 0};
+        contact = {true, now, {x, C::PLAYER_Y, C::CONTACT_Z}};
+    }
+}
+static float early_limit() {
+    return C::RESCUE_ENABLED ? C::HIT_EARLY : C::OK_EARLY;
+}
+static float late_limit() {
+    return C::RESCUE_ENABLED ? C::HIT_LATE : C::OK_LATE;
+}
+// Every swing is a hit candidate: no stroke label is required, and early swings are kept.
+void Game::accept(Swing swing, float now) {
+    if (!swing.valid || now - swing.time &gt; C::SWING_EVENT_MAX_AGE ||
+        swing.time &gt; now + C::PHYSICS_DT)
+        return;
+    if (waiting) {
+        if (pending.valid)
+            return;
+        error = 0;
+        contact.time = now + C::SERVE_DROP_S;
+        pending = swing;
+        stroke = swing.label == 1 ? 1 : 0; // any swing serves, as a forehand or backhand
+        stroke_started = now;
+        blend_start = pose;
+        stroke_contact = std::max(now + C::MOTION_CONTACT_BLEND_S, contact.time);
+        return;
+    }
+    if (state != RALLY || receiver != PLAYER || !contact.valid || pending.valid ||
+        swing.time &lt; launched) // a swing before the opponent&#x27;s hit is a follow-through
+        return;
+    if (buffered == C::SWING_BUFFER) {
+        std::move(buffer + 1, buffer + buffered, buffer);
+        --buffered;
+    }
+    buffer[buffered++] = swing;
+    if (!blending &amp;&amp; swing.time - ideal() &gt;= -early_limit()) {
+        blending = true;
+        stroke_started = now;
+        blend_start = pose;
+        stroke_contact = std::max(now + C::MOTION_CONTACT_BLEND_S, contact.time);
+    }
+}
+// A takeaway precedes the forward swing, so prefer the latest swing that is nearly the strongest.
+// Commit at contact when that swing is Good or better; otherwise wait briefly for a better one.
+void Game::choose(float now) {
+    if (pending.valid || waiting || state != RALLY || receiver != PLAYER || !contact.valid ||
+        !buffered || now &lt; contact.time)
+        return;
+    float target = ideal(), strongest = 0;
+    for (int i = 0; i &lt; buffered; ++i) {
+        float offset = buffer[i].time - target;
+        if (offset &gt;= -early_limit() &amp;&amp; offset &lt;= late_limit())
+            strongest = std::max(strongest, buffer[i].peak);
+    }
+    if (strongest &lt;= 0)
+        return;
+    int pick = 0;
+    for (int i = 0; i &lt; buffered; ++i) {
+        float offset = buffer[i].time - target;
+        if (offset &gt;= -early_limit() &amp;&amp; offset &lt;= late_limit() &amp;&amp;
+            buffer[i].peak &gt;= strongest * C::SWING_PREFER_RATIO)
+            pick = i;
+    }
+    float offset = buffer[pick].time - target;
+    if (offset &lt; -C::GOOD_WINDOW &amp;&amp; now &lt; target + C::SWING_DECISION_WAIT)
+        return;
+    pending = buffer[pick];
+    error = offset;
+    stroke = pending.label;
+    if (!blending) {
+        blending = true;
+        stroke_started = now;
+        blend_start = pose;
+        stroke_contact = std::max(now + C::MOTION_CONTACT_BLEND_S, contact.time);
+    }
+}
+void Game::resolve(float now) {
+    choose(now);
+    if (!pending.valid || !contact.valid || receiver != PLAYER)
+        return;
+    if (!waiting &amp;&amp; now &gt; contact.time + C::HIT_LATE + C::HIT_DECISION_GRACE) {
+        pending = {};
+        return;
+    }
+    // A late volley swing may still play the ball after its (legal) bounce.
+    if (now &lt; std::max(contact.time, stroke_contact) || (!waiting &amp;&amp; bounced &lt; contact_bounces()))
+        return;
+    Vec desired = ball.pos - Vec{0, C::BALL_R + C::PADDLE_DRAW_HALF_DEPTH, 0},
+        delta = desired - paddle;
+    bool reachable =
+        std::fabs(delta.y) &lt;= C::CONTACT_REACH &amp;&amp;
+        std::fabs(delta.x) &lt;= C::PADDLE_DRAW_HALF_WIDTH + C::BALL_R + C::CONTACT_ASSIST_MARGIN &amp;&amp;
+        std::fabs(delta.z) &lt;= C::PADDLE_DRAW_LENGTH / 2 + C::BALL_R + C::CONTACT_ASSIST_MARGIN;
+    if (!reachable &amp;&amp; !waiting)
+        return;
+    float offset = waiting ? 0 : delta.x; // ball&#x27;s lateral distance from the paddle center
+    paddle = desired;
+    impact = ball.pos;
+    pose = {};
+    stroke_contact = now;
+    // Zones: 0 Perfect, 1 Good (and serves), 2 OK, 3 Rescue. Timing grades the shot, never voids it.
+    float size = std::fabs(error);
+    int zone = waiting || (size &gt; C::PERFECT_WINDOW &amp;&amp; size &lt;= C::GOOD_WINDOW) ? 1
+               : size &lt;= C::PERFECT_WINDOW                                   ? 0
+               : error &gt;= -C::OK_EARLY &amp;&amp; error &lt;= C::OK_LATE                ? 2
+                                                                             : 3;
+    float power = pending.power, pull = zone == 0 ? 0 : error;
+    if (stroke == 1) // Backhand reverses the timing-based placement.
+        pull = -pull;
+    if (zone == 0) {
+        ++perfects;
+        power = std::min(1.0f, power + C::PERFECT_POWER_BONUS);
+    } else if (zone == 2)
+        power *= C::OK_POWER_SCALE;
+    int profile = stroke == 2 &amp;&amp; ball.pos.z &lt; C::SMASH_MIN_HEIGHT ? 0 : stroke;
+    if (contact.volley &amp;&amp; stroke != 3) // dinks stay soft; a strong swing on a high ball puts it away
+        profile = ball.pos.z &gt;= C::SMASH_MIN_HEIGHT &amp;&amp; (stroke == 2 || power &gt;= C::VOLLEY_PUTAWAY_POWER)
+                      ? 2
+                      : VOLLEY_PROFILE;
+    const float *mapping = C::STROKE_PROFILES[profile];
+    Vec target{C::STROKE_TARGET_PULL * ball.pos.x + pull * C::STROKE_TIMING_PULL,
+               mapping[0] + (mapping[1] - mapping[0]) * power, 0};
+    if (waiting)
+        target.y = std::max(target.y, C::KITCHEN + C::STROKE_NET_MARGIN);
+    float apex = std::max(mapping[2], ball.pos.z + C::APEX_MIN_ABOVE_CONTACT),
+          acceleration = gravity();
+    float lowest = ball.pos.z + C::APEX_MIN_ABOVE_CONTACT;
+    float pace = clamp((pending.accel - C::PACE_MIN_G) / (C::PACE_MAX_G - C::PACE_MIN_G), 0, 1);
+    if (stroke != 3) { // pace: a snappier swing lands deeper and flies flatter (desktop shots.add_pace)
+        target.y += pace * C::PACE_DEPTH;
+        apex = lowest + (apex - lowest) * (1 - pace * C::PACE_FLATTEN);
+    }
+    if (zone == 3) { // Rescue: a high, soft, central lob
+        target = {0, C::RESCUE_TARGET_Y, 0};
+        apex = std::max(C::RESCUE_APEX, ball.pos.z + C::APEX_MIN_ABOVE_CONTACT);
+    }
+    // Mis-hit (desktop shots.spray/mishit): timing past the Good window and an off-center contact
+    // push the shot wide or long and flatten early hits. Perfect/Good stay in court.
+    bool safe = zone &lt;= 1;
+    float edge = error &gt; 0 ? late_limit() : early_limit();
+    float timing = safe ? 0 : clamp((std::fabs(error) - C::GOOD_WINDOW) / (edge - C::GOOD_WINDOW), 0, 1);
+    float reach = C::PADDLE_DRAW_HALF_WIDTH + C::BALL_R + C::CONTACT_ASSIST_MARGIN;
+    float position = clamp((std::fabs(offset) - C::SWEET_SPOT) / (reach - C::SWEET_SPOT), 0, 1);
+    float spray = std::max(timing, position);
+    float side = timing &gt;= position &amp;&amp; pull != 0 ? (pull &gt; 0 ? 1.0f : -1.0f)
+                                                 : (offset &gt;= 0 ? 1.0f : -1.0f);
+    float longer = std::max(error &gt; 0 ? timing : 0.0f, position), low = error &lt; 0 ? timing : 0.0f;
+    target.x += side * spray * C::SPRAY_SIDE;
+    target.y += longer * C::SPRAY_LONG;
+    apex = lowest + (apex - lowest) * (1 - low);
+    if (safe) {
+        target.x = clamp(target.x, -C::SAFE_SIDE, C::SAFE_SIDE);
+        target.y = std::min(target.y, C::HALF_L - C::SAFE_DEPTH_MARGIN);
+    } else {
+        float wide = C::COURT_W / 2 + C::SPRAY_SIDE_LIMIT;
+        target.x = clamp(target.x, -wide, wide);
+        target.y = std::min(target.y, C::HALF_L + C::SPRAY_LONG_LIMIT);
+    }
+    // A smash from deep swung too hard flies long (desktop shots.overhit); timing alone never nets it.
+    if (profile == 2 &amp;&amp; zone != 3) {
+        float deep = clamp((std::fabs(ball.pos.y) - C::SMASH_SAFE_Y) / (C::SMASH_DEEP_Y - C::SMASH_SAFE_Y), 0, 1);
+        target.y += deep * clamp((pace - C::SMASH_OVERHIT_PACE) / (1 - C::SMASH_OVERHIT_PACE), 0, 1) *
+                    C::SMASH_OVERHIT_LONG;
+    }
+    bool assist = safe || spray &lt; C::SPRAY_NET_FROM;
+    Vec velocity = solve_launch(ball.pos, target, apex, acceleration);
+    while (assist &amp;&amp; !clears(ball.pos, velocity, acceleration) &amp;&amp; apex &lt; C::APEX_MAX) {
+        apex += C::STROKE_NET_MARGIN;
+        velocity = solve_launch(ball.pos, target, apex, acceleration);
+    }
+    last_target = target;
+    last_apex = apex;
+    last_speed = velocity.norm();
+    last_power = power;
+    say(waiting     ? &quot;SERVE&quot;
+        : zone == 0 ? &quot;PERFECT&quot;
+        : zone == 1 ? &quot;GOOD&quot;
+        : zone == 3 ? &quot;SAVED!&quot;
+        : error &lt; 0 ? &quot;EARLY&quot;
+                    : &quot;LATE&quot;,
+        zone &lt;= 1 ? &quot;good&quot; : &quot;warn&quot;, now);
+    flash = C::CONTACT_HOLD_S + C::CONTACT_RECOVERY_S;
+    ++hits;
+    ++rally;
+    is_serve = waiting;
+    launch(PLAYER, ball.pos, velocity, now, acceleration);
+    state = RALLY;
+}
+void Game::rule(Collision event, float now) {
+    if (event.net &amp;&amp; hitter != NONE) {
+        finish(hitter == PLAYER ? AI : PLAYER, &quot;NET&quot;, now);
+        return;
+    }
+    if (!event.bounce)
+        return;
+    if (!bounced) {
+        if (side_of(event.position.y) != receiver)
+            finish(receiver, &quot;Fault&quot;, now);
+        else if (!in_court(event.position.x, event.position.y) ||
+                 (is_serve &amp;&amp; std::fabs(event.position.y) &lt; C::KITCHEN))
+            finish(receiver, &quot;OUT&quot;, now);
+        else
+            bounced = 1;
+    } else
+        finish(receiver == PLAYER ? AI : PLAYER, receiver == PLAYER ? &quot;MISSED&quot; : &quot;WINNER!&quot;, now);
+}
+// A dead ball. With one ball it ends the point; with two, the point waits for both balls, and only
+// a team that won both scores (a split is a tie, replayed).
+void Game::finish(Side winner, const char *text, float now) {
+    if (balls &lt; 2) {
+        end_point(winner, text, now);
+        return;
+    }
+    if (state != RALLY || done || winner == NONE)
+        return;
+    if (versus2() &amp;&amp; ball_seat == 1) // P2&#x27;s frame: report the winner as P1 (PLAYER) or P2 (AI)
+        winner = winner == PLAYER ? AI : PLAYER;
+    done = true;
+    won = winner;
+    has_ball = false;
+    contact = {};
+    tracking = {};
+    pending = {};
+    buffered = 0;
+    say(text, winner == PLAYER ? &quot;good&quot; : &quot;bad&quot;, now);
+    settle(now);
+}
+void Game::settle(float now) {
+    if (!done || !spare.done || state != RALLY)
+        return;
+    if (won == spare.won) {
+        end_point(won, versus ? (won == PLAYER ? &quot;P1 TAKES BOTH&quot; : &quot;P2 TAKES BOTH&quot;)
+                               : (won == PLAYER ? &quot;BOTH BALLS!&quot; : &quot;CPU TAKES BOTH&quot;), now);
+        return;
+    }
+    best_rally = std::max(best_rally, rally);
+    say(&quot;TIE&quot;, &quot;warn&quot;, now, C::POINT_PAUSE);
+    state = POINT;
+    timer = now + C::POINT_PAUSE;
+}
+// The CPU puts the second ball in play, deep and safe like a serve (it is shot 1 of its ball).
+void Game::second_ball(float now) {
+    second_at = -1;
+    use_flight(1);
+    int c = team ? 1 : 0;
+    use_cpu(c);
+    has_ball = false;
+    hitter = receiver = NONE;
+    bounced = 0;
+    shots = 0;
+    is_serve = false;
+    ai_miss = false;
+    pending = {};
+    buffered = 0;
+    blending = false;
+    contact = {};
+    tracking = {};
+    done = false;
+    won = NONE;
+    ball_seat = 0;
+    ball_cpu = c;
+    Vec pos{ai.x, ai.y, .8f};
+    float acceleration = gravity();
+    launch(AI, pos, ai_shot(pos, true, acceleration), now, acceleration);
+    rest();
+}
+void Game::ai_contact(float now) {
+    if (receiver != AI || !contact.valid || bounced &lt; contact_bounces() || now &lt; contact.time)
+        return;
+    float target = contact.pos.x;
+    contact.valid = false;
+    if (ai_miss || std::fabs(ai.x - target) &gt; C::AI_REACH)
+        return;
+    is_serve = false;
+    float acceleration = gravity();
+    Vec velocity = ai_shot(ball.pos, false, acceleration);
+    ++rally;
+    launch(AI, ball.pos, velocity, now, acceleration);
+}
+static Quat pose_quaternion(Pose pose) {
+    Vec side = pose.face.cross(pose.head);
+    float matrix[3][3] = {{side.x, pose.face.x, pose.head.x},
+                          {side.y, pose.face.y, pose.head.y},
+                          {side.z, pose.face.z, pose.head.z}};
+    float trace = matrix[0][0] + matrix[1][1] + matrix[2][2];
+    if (trace &gt; 0) {
+        float scale = std::sqrt(trace + 1) * 2;
+        return {scale / 4, (matrix[2][1] - matrix[1][2]) / scale,
+                (matrix[0][2] - matrix[2][0]) / scale, (matrix[1][0] - matrix[0][1]) / scale};
+    }
+    int i = 0;
+    for (int index = 1; index &lt; 3; ++index)
+        if (matrix[index][index] &gt; matrix[i][i])
+            i = index;
+    int j = (i + 1) % 3, k = (i + 2) % 3;
+    float scale = std::sqrt(std::max(0.0f, 1 + matrix[i][i] - matrix[j][j] - matrix[k][k])) * 2;
+    float q[4] = {(matrix[k][j] - matrix[j][k]) / scale, 0, 0, 0};
+    q[i + 1] = scale / 4;
+    q[j + 1] = (matrix[j][i] + matrix[i][j]) / scale;
+    q[k + 1] = (matrix[k][i] + matrix[i][k]) / scale;
+    return {q[0], q[1], q[2], q[3]};
+}
+static Pose blend(Pose from, Pose to, float weight) {
+    Quat a = pose_quaternion(from), b = pose_quaternion(to);
+    float cosine = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
+    if (cosine &lt; 0) {
+        b = {-b.w, -b.x, -b.y, -b.z};
+        cosine = -cosine;
+    }
+    float left = 1 - weight, right = weight;
+    if (cosine &lt;= .9995f) {
+        float angle = std::acos(clamp(cosine, -1, 1));
+        left = std::sin((1 - weight) * angle) / std::sin(angle);
+        right = std::sin(weight * angle) / std::sin(angle);
+    }
+    Quat q = Quat{a.w * left + b.w * right, a.x * left + b.x * right, a.y * left + b.y * right,
+                  a.z * left + b.z * right}
+                 .unit();
+    return {q.rotate({0, 1, 0}), q.rotate({0, 0, 1})};
+}
+void Game::animate(float now) {
+    if (stroke_contact &lt; 0)
+        pose = live_pose;
+    else if (now &lt; stroke_contact) {
+        float weight =
+            clamp((now - stroke_started) / std::max(C::PHYSICS_DT, stroke_contact - stroke_started),
+                  0, 1);
+        pose = blend(blend_start, Pose{}, weight * weight * (3 - 2 * weight));
+    } else {
+        float weight = clamp((now - stroke_contact - C::CONTACT_HOLD_S) / C::MOTION_RETURN_S, 0, 1);
+        pose = blend(Pose{}, live_pose, weight * weight * (3 - 2 * weight));
+    }
+}
+// The active seat&#x27;s paddle follows its earliest incoming ball (or its landing), else drifts home.
+void Game::move_paddle(float now, float dt) {
+    int me = seat, pick = -1, kind = 0;
+    float best = INFINITY;
+    for (int f = 0; f &lt; flights(); ++f) {
+        use_flight(f);
+        if (ball_seat != me || receiver != PLAYER)
+            continue;
+        int k = contact.valid ? 2 : state == RALLY &amp;&amp; tracking.valid ? 1 : 0;
+        float time = contact.valid ? contact.time : INFINITY;
+        if (k &gt; kind || (k &amp;&amp; k == kind &amp;&amp; time &lt; best)) {
+            kind = k;
+            best = time;
+            pick = f;
+        }
+    }
+    Vec goal{paddle.x * .98f + home_x(me) * .02f, at_net[PLAYER] ? -C::NET_Y : C::PLAYER_Y,
+             C::CONTACT_Z};
+    float speed = C::PADDLE_FOLLOW_SPEED;
+    if (pick &gt;= 0) {
+        use_flight(pick);
+        if (kind == 2) {
+            bool follow = !waiting &amp;&amp; bounced &gt;= contact_bounces() &amp;&amp; now &gt;= contact.time;
+            goal = (follow ? ball.pos : contact.pos) - Vec{0, C::BALL_R + C::PADDLE_DRAW_HALF_DEPTH, 0};
+            // Keep pace with the ball through the late window, so a late swing is graded and
+            // sprayed instead of failing the reach check.
+            if (follow)
+                speed = std::max(speed, ball.vel.norm());
+        } else
+            goal = tracking.pos - Vec{0, C::BALL_R + C::PADDLE_DRAW_HALF_DEPTH, 0};
+    }
+    float step = flash &gt; C::CONTACT_RECOVERY_S ? 0 : speed * dt;
+    paddle = {toward(paddle.x, goal.x, step), toward(paddle.y, goal.y, step),
+              toward(paddle.z, goal.z, step)};
+}
+void Game::move_cpu(float dt) {
+    int me = cpu, pick = -1;
+    float best = INFINITY;
+    for (int f = 0; f &lt; flights(); ++f) {
+        use_flight(f);
+        if (ball_cpu == me &amp;&amp; receiver == AI &amp;&amp; contact.valid &amp;&amp; contact.time &lt; best) {
+            best = contact.time;
+            pick = f;
+        }
+    }
+    Vec ai_goal{ai.x * .98f + home_x(me) * .02f, at_net[AI] ? C::NET_Y : C::AI_Y, 0};
+    if (pick &gt;= 0) {
+        use_flight(pick);
+        ai_goal = contact.pos;
+        if (ai_miss)
+            ai_goal.x += std::copysign(C::AI_REACH * 1.6f, ai_goal.x == 0 ? 1.0f : ai_goal.x);
+    }
+    ai.x = toward(ai.x, ai_goal.x, C::AI_SPEED * dt);
+    ai.y = toward(ai.y, ai_goal.y, C::AI_SPEED * dt);
+}
+// Step the active ball; `clock` (the first live ball) advances the rally clock.
+void Game::physics(float now, float dt, bool clock) {
+    int steps = std::max(1, static_cast&lt;int&gt;(std::nearbyint(dt / C::PHYSICS_DT)));
+    for (int i = 0; i &lt; steps; ++i) {
+        if (state == RALLY &amp;&amp; clock)
+            rally_seconds += dt / steps;
+        Collision event = ball_step(ball, dt / steps);
+        if (state == RALLY &amp;&amp; !done) {
+            rule(event, now);
+            ai_contact(now);
+        }
+    }
+    if (state == RALLY &amp;&amp; !done &amp;&amp; ball.rolling)
+        rule({false, true, ball.pos}, now);
+    if (state == RALLY &amp;&amp; !done &amp;&amp;
+        (std::fabs(ball.pos.y) &gt; C::HALF_L + 6 || std::fabs(ball.pos.x) &gt; C::COURT_W + 6))
+        finish(bounced &gt;= 1 ? (hitter == NONE ? AI : hitter) : receiver,
+               bounced &gt;= 1 ? &quot;MISSED&quot; : &quot;OUT&quot;, now);
+}
+void Game::update(float now, float dt, bool ready, Swing swing, Swing swing2) {
+    paused = (user_paused || !ready) &amp;&amp;
+             (state == SERVE || state == SERVE_WAIT || state == RALLY || state == POINT);
+    if (paused) {
+        for (int f = flights() - 1; f &gt;= 0; --f) {
+            use_flight(f);
+            if (contact.valid)
+                contact.time += dt;
+        }
+        timer += dt;
+        if (second_at &gt;= 0)
+            second_at += dt;
+        if (served_at &gt;= 0)
+            served_at += dt;
+        cancel();
+        return;
+    }
+    if (state == SERVE &amp;&amp; now &gt;= timer)
+        serve(now);
+    else if (state == POINT &amp;&amp; now &gt;= timer) {
+        if (std::max(score[0], score[1]) &gt;= C::POINTS_TO_WIN &amp;&amp;
+            std::abs(score[0] - score[1]) &gt;= 2) {
+            state = OVER;
+            say(score[0] &gt; score[1] ? &quot;YOU WIN!&quot; : &quot;CPU WINS&quot;, score[0] &gt; score[1] ? &quot;good&quot; : &quot;bad&quot;,
+                now, 60);
+        } else
+            new_point(server(), now);
+    }
+    if (second_at &gt;= 0 &amp;&amp; now &gt;= second_at &amp;&amp; state == RALLY)
+        second_ball(now);
+    // A player&#x27;s waiting serve takes their swings before an incoming ball (two-ball versus).
+    bool serving[2] = {false, false};
+    for (int f = 0; versus2() &amp;&amp; f &lt; flights(); ++f) {
+        use_flight(f);
+        if (waiting)
+            serving[ball_seat] = true;
+    }
+    for (int f = 0; f &lt; flights(); ++f) {
+        activate(f);
+        if ((f == 0 || has_ball) &amp;&amp; (waiting || !serving[ball_seat]))
+            accept(ball_seat ? swing2 : swing, now);
+    }
+    for (int f = 0; versus2() &amp;&amp; served_at &gt;= 0 &amp;&amp; f &lt; flights(); ++f) {
+        activate(f); // a player who has not served is served for
+        if (waiting &amp;&amp; !pending.valid &amp;&amp; now &gt;= served_at + C::SERVE_AUTO_S)
+            accept(relayed_swing(0, now, now, C::SERVE_AUTO_POWER, 0), now);
+    }
+    for (int s = 0; s &lt; seats(); ++s) {
+        use_seat(s);
+        animate(now);
+    }
+    for (int s = 0; s &lt; seats(); ++s) {
+        use_seat(s);
+        move_paddle(now, dt);
+    }
+    for (int c = 0; c &lt; seats(); ++c) {
+        use_cpu(c);
+        move_cpu(dt);
+    }
+    for (int f = 0; f &lt; flights(); ++f) {
+        activate(f);
+        if (waiting &amp;&amp; pending.valid) {
+            float progress = clamp((now - stroke_started) / C::SERVE_DROP_S, 0, 1);
+            ball.pos.z = C::CONTACT_Z + C::SERVE_DROP_HEIGHT * (1 - progress * progress);
+        }
+    }
+    for (int f = 0; f &lt; flights(); ++f) {
+        activate(f);
+        resolve(now);
+    }
+    int clock = -1;
+    for (int f = 0; f &lt; flights(); ++f) {
+        activate(f);
+        if (has_ball &amp;&amp; !waiting) {
+            if (clock &lt; 0)
+                clock = f;
+            physics(now, dt, clock == f);
+        }
+    }
+    for (int s = 0; s &lt; seats(); ++s) {
+        use_seat(s);
+        flash = std::max(0.0f, flash - dt);
+    }
+    rest();
+}
+</code></pre></details>
+    <details class="listing"><summary>Pico firmware · game declarations <small>188 lines</small></summary><pre><code>// Native game state. Parent: Pico processing plan. Next: desktop parity checks.
+#pragma once
+#include &quot;core.hpp&quot;
+enum Side { NONE = -1, PLAYER = 0, AI = 1 };
+enum Stage { READY, SERVE, SERVE_WAIT, RALLY, POINT, OVER };
+// STROKE_PROFILES rows: the four motion actions, then the volley (tools/build_sdk.py).
+constexpr int VOLLEY_PROFILE = 4;
+struct Ball {
+    Vec pos, vel;
+    float gravity = C::G;
+    bool rolling = false;
+};
+struct Collision {
+    bool net = false, bounce = false;
+    Vec position;
+};
+struct Contact {
+    bool valid = false;
+    float time = 0;
+    Vec pos;
+    bool volley = false; // met in the air at the kitchen line instead of after the bounce
+};
+// Per-ball state for the two-ball option (plan M1-P2-doubles-two-balls). The Game&#x27;s own fields
+// hold the active ball; use_flight() exchanges it with the spare, so the one-ball code is unchanged.
+struct Flight {
+    bool has_ball = false, is_serve = true, ai_miss = false, blending = false, done = false,
+         waiting = false;
+    Ball ball;
+    Side hitter = NONE, receiver = NONE, won = NONE;
+    int bounced = 0, shots = 0, buffered = 0, ball_seat = 0, ball_cpu = 0;
+    Contact contact, tracking;
+    Swing pending, buffer[C::SWING_BUFFER];
+    float error = 0, launched = 0, flight_scale = C::BALL_SPEED_SCALE;
+};
+// Per near-side human in 2v2 (seat 0 = P1 on the left); use_seat() exchanges.
+struct Seat {
+    Vec paddle{0, C::PLAYER_Y, C::CONTACT_Z};
+    bool net = false;
+    Pose pose, live_pose, blend_start;
+    float stroke_started = 0, stroke_contact = -1, flash = 0;
+    int stroke = 0;
+};
+// Per far-side CPU in 2v2 (CPU 0 covers screen-left); use_cpu() exchanges.
+struct Cpu {
+    Vec ai{0, C::AI_Y, 0};
+    bool net = false;
+};
+struct Game {
+    // Modes: solo, versus (two humans, split screen) or team (two humans vs two CPUs); 1 or 2 balls.
+    bool team = false;
+    int balls = 1;
+    int flight = 0, seat = 0, cpu = 0;    // which ball, near player and CPU the fields below hold
+    Flight spare;
+    Seat other_seat;
+    Cpu other_cpu;
+    bool done = false;                    // this ball is dead (two-ball points)
+    Side won = NONE;                      // and who won it
+    int ball_seat = 0, ball_cpu = 0;      // near player and CPU this ball concerns
+    float second_at = -1;                 // when the CPU puts the second ball in play
+    float served_at = -1;                 // two-ball versus: the first serve of the point
+    void use_flight(int index);
+    void use_seat(int index);
+    void use_cpu(int index);
+    void activate(int index) {
+        use_flight(index);
+        use_seat(ball_seat);
+        use_cpu(ball_cpu);
+    }
+    void rest() {
+        use_flight(0);
+        use_seat(0);
+        use_cpu(0);
+    }
+    int flights() const {
+        return balls == 2 ? 2 : 1;
+    }
+    int seats() const {
+        return team || versus2() ? 2 : 1;
+    }
+    // Two balls in player vs player (plan M1-P2-versus-two-balls): seat 1 is P2, and each ball is
+    // simulated in the frame of the player it flies to (ball_seat), so P2 hits like P1. The court
+    // never turns; to_p1_frame() converts a copy for the snapshot.
+    bool versus2() const {
+        return versus &amp;&amp; balls == 2;
+    }
+    void to_p1_frame();
+    float home_x(int index) const {
+        return team ? (index ? C::TEAM_HOME_X : -C::TEAM_HOME_X) : 0.0f;
+    }
+    // Teams alternate every two points; teammates take turns when their team regains the serve.
+    int serve_seat() const {
+        return team ? ((score[0] + score[1]) / 4) % 2 : 0;
+    }
+    void set_mode(bool team_mode, int ball_count);
+    void set_live(int index, Pose value);
+    void finish(Side winner, const char *text, float now);
+    void settle(float now);
+    void second_ball(float now);
+    void move_paddle(float now, float dt);
+    void move_cpu(float dt);
+    void animate(float now);
+    void physics(float now, float dt, bool clock);
+    // In two-player mode, simulate each incoming flight in its receiver&#x27;s court frame.
+    bool versus = false, near_is_p2 = false;
+    void turn_court();
+    Stage state = READY;
+    int score[2]{}, rally = 0, best_rally = 0, hits = 0, perfects = 0, bounced = 0, stroke = 0;
+    Side hitter = NONE, receiver = NONE, serve_by = PLAYER;
+    bool has_ball = false, waiting = false, is_serve = true, ai_miss = false, paused = false,
+         user_paused = false;
+    Ball ball;
+    Vec paddle{0, C::PLAYER_Y, C::CONTACT_Z}, ai{0, C::AI_Y, 0}, impact;
+    Pose pose, live_pose, blend_start;
+    Contact contact, tracking;
+    // Net play: a side at the kitchen line volleys from shot VOLLEY_FROM_SHOT on (two-bounce rule).
+    bool at_net[2]{};
+    int shots = 0;       // shots this point; the serve is shot 1
+    float launched = 0;  // last hit time; earlier swings are follow-throughs
+    Swing pending;
+    // Swings seen while this flight is incoming; the latest strong one in the window is chosen.
+    Swing buffer[C::SWING_BUFFER];
+    int buffered = 0;
+    bool blending = false;
+    float error = 0, timer = 0, rally_seconds = 0, flight_scale = C::BALL_SPEED_SCALE;
+    float stroke_started = 0, stroke_contact = -1, flash = 0, last_power = 0, last_apex = 0,
+          last_speed = 0;
+    Vec last_target;
+    const char *feedback = &quot;&quot;, *feedback_kind = &quot;good&quot;;
+    float feedback_until = 0;
+    uint32_t rng = 1;
+    Side server() const {
+        bool p2_serves = ((score[0] + score[1]) / 2) % 2 != 0;
+        return p2_serves == near_is_p2 ? PLAYER : AI;
+    }
+    float intensity() const {
+        return clamp((rally_seconds - C::RALLY_WARMUP_S) /
+                         (C::RALLY_MAX_DIFFICULTY_S - C::RALLY_WARMUP_S),
+                     0, 1);
+    }
+    float gravity() const {
+        float ratio =
+            (C::BALL_SPEED_SCALE + intensity() * (C::RALLY_SPEED_MAX - C::BALL_SPEED_SCALE)) /
+            C::BALL_SPEED_SCALE;
+        return C::G * ratio * ratio;
+    }
+    float miss_chance() const {
+        float progress = (rally_seconds - C::RALLY_WARMUP_S) / (C::AI_MISS_CAP_S - C::RALLY_WARMUP_S);
+        return C::AI_MISS_BASE + clamp(progress, 0, 1) * (C::AI_MISS_MAX - C::AI_MISS_BASE);
+    }
+    float random();
+    float uniform(float low, float high) {
+        return low + (high - low) * random();
+    }
+    void say(const char *text, const char *kind, float now, float duration = 1.4f);
+    void cancel();
+    void start(float now);
+    void new_point(Side side, float now);
+    void serve(float now);
+    void end_point(Side winner, const char *text, float now);
+    void launch(Side side, Vec pos, Vec vel, float now, float gravity);
+    void accept(Swing swing, float now);
+    void choose(float now);
+    float ideal() const {
+        return contact.time + C::SWING_TIMING_OFFSET_S;
+    }
+    int contact_bounces() const {
+        return contact.volley ? 0 : 1;
+    }
+    void resolve(float now);
+    // `swing` is P1&#x27;s (or, in versus, the near human&#x27;s); `swing2` is P2&#x27;s in team mode.
+    void update(float now, float dt, bool ready, Swing swing = {}, Swing swing2 = {});
+    void rule(Collision collision, float now);
+    void ai_contact(float now);
+    Vec ai_shot(Vec pos, bool serve, float gravity);
+};
+// Player 2&#x27;s swing relayed by the PC. A missing peak (older desktop) counts as the minimum swing,
+// so the game&#x27;s strength comparison never discards a relayed hit.
+Swing relayed_swing(int label, float stamp, float now, float power, float peak, float accel = 0);
+Collision ball_step(Ball &amp;ball, float dt);
+Contact plan_contact(Ball ball, Side side, bool volley = false);
+float landing_y(const Ball &amp;ball);
+float landing_x(const Ball &amp;ball);
+Vec solve_launch(Vec pos, Vec target, float apex, float gravity);
+bool in_court(float x, float y);
+const char *side_name(Side side);
+const char *stage_name(Stage stage);
+const char *stroke_name(int stroke);
+</code></pre></details>
+    <details class="listing"><summary>Pico firmware · shared math types and constants <small>110 lines</small></summary><pre><code>// Native motion types and arithmetic. Parent: Pico processing plan. Next: parity tests.
+#pragma once
+#include &quot;settings.hpp&quot;
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdint&gt;
+namespace C = settings;
+constexpr float PI = 3.14159265358979323846f;
+inline float clamp(float x, float low, float high) {
+    return std::max(low, std::min(high, x));
+}
+struct Vec {
+    float x = 0, y = 0, z = 0;
+    Vec operator+(Vec b) const {
+        return {x + b.x, y + b.y, z + b.z};
+    }
+    Vec operator-(Vec b) const {
+        return {x - b.x, y - b.y, z - b.z};
+    }
+    Vec operator*(float b) const {
+        return {x * b, y * b, z * b};
+    }
+    float dot(Vec b) const {
+        return x * b.x + y * b.y + z * b.z;
+    }
+    Vec cross(Vec b) const {
+        return {y * b.z - z * b.y, z * b.x - x * b.z, x * b.y - y * b.x};
+    }
+    float norm() const {
+        return std::sqrt(dot(*this));
+    }
+    Vec unit() const {
+        float n = norm();
+        return n &gt; 1e-12f ? *this * (1 / n) : *this;
+    }
+};
+struct Quat {
+    float w = 1, x = 0, y = 0, z = 0;
+    Quat unit() const {
+        float n = std::sqrt(w * w + x * x + y * y + z * z);
+        return {w / n, x / n, y / n, z / n};
+    }
+    Vec rotate(Vec v) const {
+        return {
+            (1 - 2 * (y * y + z * z)) * v.x + 2 * (x * y - w * z) * v.y + 2 * (x * z + w * y) * v.z,
+            2 * (x * y + w * z) * v.x + (1 - 2 * (x * x + z * z)) * v.y + 2 * (y * z - w * x) * v.z,
+            2 * (x * z - w * y) * v.x + 2 * (y * z + w * x) * v.y +
+                (1 - 2 * (x * x + y * y)) * v.z};
+    }
+    Quat inverse() const {
+        return {w, -x, -y, -z};
+    }
+};
+struct Pose {
+    Vec face{0, 1, 0}, head{0, 0, 1};
+};
+// One detected swing. label: 0 forehand, 1 backhand, 2 smash (downward), 3 dink (lift),
+// taken from the direction at the peak. time is the peak; accel is peak dynamic acceleration (g).
+struct Swing {
+    bool valid = false;
+    int label = 0;
+    float peak = 0, time = 0, decision = 0, power = 0, accel = 0;
+};
+int swing_label(float yaw, float pitch);
+float swing_power(float peak_dps, float accel_g);
+struct SwingTrack {
+    bool active = false;
+    float start = 0, peak = 0, peak_time = 0, accel = 0, yaw = 0, pitch = 0;
+};
+struct Row {
+    float time = 0;
+    Vec gyro, accel;
+    float sweep_rate = 0;
+};
+struct Motion {
+    float feature_points[20][6]{}, scores[8]{};
+    float feature_peak = 0, feature_duration = 0;
+    int next_template = 0;
+    bool inference_active = false;
+    bool has_stroke_motion = false;
+    Swing candidate;
+    Swing recognize_step();
+    Quat q, reference;
+    Vec face_axis{0, 0, -1};
+    Vec bias, right{1, 0, 0}, forward{0, 1, 0}, up{0, 0, 1};
+    Pose pose;
+    bool calibrated = false, calibrating = true, centered = false;
+    float gravity = 1, rate = 0, last = -1, cal_start = -1;
+    int cal_count = 0;
+    float mean[6]{}, m2[6]{};
+    Row lead[16]{}, active[64]{};
+    int lead_count = 0, active_count = 0;
+    float quiet = -1, started = 0, blocked = -1;
+    bool armed = false;
+    int last_label = -1;
+    float last_distance = 0, last_margin = 0;
+    uint32_t recognized = 0, rejected = 0;
+    // Timing-and-force swing detector; hits never wait for the template classifier.
+    SwingTrack track;
+    float swing_refractory = -1, accel_recent[C::SWING_ACCEL_LEAD_SAMPLES]{};
+    int accel_index = 0;
+    Swing detect(float now, Vec accel, Vec gyro);
+    void reset_segment();
+    void calibrate();
+    bool recenter(bool edge_on);
+    void sample(float now, Vec accel, Vec gyro);
+    Swing segment(float now, Vec accel, Vec gyro);
+};
+Quat tilt(Vec accel);
+</code></pre></details>
+    <details class="listing"><summary>Pico firmware · build file <small>15 lines</small></summary><pre><code># Native Pico game. Parent: Pico processing plan. Next: device timing acceptance.
+cmake_minimum_required(VERSION 3.13)
+include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+project(picol_game C CXX ASM)
+set(CMAKE_CXX_STANDARD 17)
+pico_sdk_init()
+add_executable(picol_game main.cpp motion.cpp game.cpp)
+target_include_directories(picol_game PRIVATE ${CMAKE_BINARY_DIR}/generated)
+target_link_libraries(picol_game pico_stdlib hardware_i2c pico_unique_id pico_rand)
+pico_enable_stdio_usb(picol_game 1)
+pico_enable_stdio_uart(picol_game 0)
+target_compile_definitions(picol_game PRIVATE PICO_STDIO_USB_STDOUT_TIMEOUT_US=0 PICO_STACK_SIZE=0x1000)
+target_compile_options(picol_game PRIVATE -Wall -Wextra)
+pico_add_extra_outputs(picol_game)
+</code></pre></details>
+    <details class="listing"><summary>PC (Python) · shared tunable settings <small>265 lines</small></summary><pre><code>&quot;&quot;&quot;All desktop tunables in one place. Units: metres, seconds, degrees unless noted.
+
+Court frame: X right, Y toward the opponent, Z up; net at Y = 0, player side Y &lt; 0.
+Values marked (tune) are starting points that need real-paddle play tests.
+&quot;&quot;&quot;
+
+# ---- court (USA Pickleball rulebook dimensions) ----
+COURT_W = 6.10            # 20 ft
+COURT_L = 13.41           # 44 ft
+HALF_L = COURT_L / 2
+KITCHEN = 2.13            # 7 ft non-volley zone from the net
+NET_H_SIDE = 0.914        # 36 in at the posts
+NET_H_CENTER = 0.864      # 34 in at the centre
+NET_POST_X = COURT_W / 2 + 0.30
+
+# ---- ball physics ----
+BALL_SPEED_SCALE = 0.70   # 30% slower flight; same spatial arcs and landing targets
+G = 9.81 * BALL_SPEED_SCALE ** 2  # arcade gravity; solver and physics share this
+BALL_R = 0.037            # 74 mm outdoor ball
+RESTITUTION = 0.62        # vertical bounce ratio (rule: 30-34 in rebound from 78 in drop)
+BOUNCE_FRICTION = 0.85    # horizontal speed kept per bounce
+PHYSICS_DT = 1 / 240
+
+# ---- player / contact ----
+PLAYER_Y = -6.2           # where the auto-aligned paddle waits
+CONTACT_Z = 0.9           # ideal contact height on the way down after the bounce
+CONTACT_MAX_Y = -7.6      # beyond this the ball is out of reach
+# Graded timing zones, signed error = swing peak - ideal moment (plan M1-P2-timing-force-hits).
+PERFECT_WINDOW = 0.07     # +/- s: fast, deep, centered shot
+GOOD_WINDOW = 0.18        # +/- s: normal return, timing pulls placement
+OK_EARLY = 0.50           # s early / late still giving a slower, shorter return
+OK_LATE = 0.40
+HIT_EARLY = 0.80          # outer Rescue window: a soft lob instead of a miss (tune)
+HIT_LATE = 0.56           # kept at the old late limit: contact planning reserves this flight time
+RESCUE_ENABLED = 1        # 1 = Easy (Rescue lobs), 0 = Normal (OK window is the limit)
+SWING_TIMING_OFFSET_S = 0.05  # ideal moment shifted by the estimated display lag (measure, then tune)
+TIMING_PULL_DEG_PER_S = 45.0   # off-timing turns the shot by this much per second of error
+SWING_LATENCY = 0.03      # event arrives ~one detector drop after the peak (tune)
+PADDLE_FOLLOW_SPEED = 5.0 # m/s, how fast the paddle slides to the contact line
+
+# ---- shot mapping (tune) ----
+POWER_MIN_DPS = 250.0     # swing peak (perpendicular to the handle) mapped to power 0..1
+POWER_MAX_DPS = 900.0
+DEPTH_MIN = 2.65           # landing distance past the net at power 0
+DEPTH_MAX = 6.0           # at power 1 (baseline is 6.705)
+APEX_BASE = 1.8           # apex height at neutral loft
+APEX_PER_LOFT_DEG = 0.06  # +10 deg face tilt up -&gt; +0.6 m apex
+APEX_MIN_ABOVE_CONTACT = 0.12
+NET_CLEAR_MARGIN = 0.03   # m: the stepped flight runs ~1 cm below the analytic arc; flat shots need this
+APEX_MAX = 6.0
+AIM_YAW_LIMIT = 45.0
+AIM_SIDELINE_DEG = 22.0    # face turned this far lands on the sideline (tune)
+AIM_CENTER_PULL = 0.4      # share of the contact X kept at the target (0 = aim from centre)
+AIM_LOFT_LIMIT = 40.0
+
+# ---- paddle model ----
+# Sensor axes on the paddle (body frame). See the axis check in docs/ref/hardware.md.
+BODY_NORMAL = (0.0, 0.0, -1.0) # hitting face toward screen; +Z points toward player
+BODY_HEAD = (-1.0, 0.0, 0.0)   # handle -&gt; head direction
+RECENTER_MIN_UP = 0.5         # head must be within 60 degrees of gravity-up
+BUTTON_LONG_S = 1.5            # long press = gyro calibration
+DEMO_MOUSE_YAW = 35.0
+DEMO_MOUSE_LOFT = 30.0
+DEMO_AIM_DPS = 80.0
+DEMO_ROLL_DPS = 120.0
+DEMO_SWING_S = 0.30
+DEMO_SWING_DEG = (20.0, 60.0)  # soft and hard forward swing angles
+
+# ---- fusion ----
+FUSION_KP = 2.0                # gravity feedback gain
+FUSION_GATE_DPS = 120.0        # pause gravity feedback above this rate (swings)
+FUSION_GATE_G = 0.15           # and when |accel| differs from rest by more than 15 %
+MAX_GAP_S = 0.25
+
+# ---- opponent AI (tune) ----
+AI_Y = 6.0
+AI_SPEED = 3.6
+AI_REACH = 0.9
+AI_MISS_BASE = 0.05
+AI_MISS_CAP_S = 45.0         # active rally seconds until planned misses reach the cap
+AI_MISS_MAX = 0.50            # planned return miss chance at maximum rally intensity
+AI_OUT_CHANCE = 0.05
+
+# ---- match ----
+POINTS_TO_WIN = 11
+SERVE_DELAY = 1.2
+SERVE_DROP_S = 0.20
+SERVE_DROP_HEIGHT = 0.20
+POINT_PAUSE = 1.6
+
+# ---- window / timing ----
+WIDTH, HEIGHT = 1280, 720
+AUTO_MAXIMIZE = True        # picking a mode on the menu maximizes the window (title bar stays; F11 = full screen)
+FPS = 120
+CAMERA_POS = (0.0, -14.5, 6.3)
+CAMERA_TARGET = (0.0, -1.5, 0.0)
+CAMERA_FOV = 54.0
+PADDLE_DRAW_HALF_WIDTH = 0.15
+PADDLE_DRAW_LENGTH = 0.36
+PADDLE_DRAW_HANDLE = 0.18
+PADDLE_DRAW_HALF_DEPTH = 0.014
+PADDLE_DRAW_CONTACT_OFFSET = PADDLE_DRAW_LENGTH / 2
+PADDLE_DRAW_NORMAL_LENGTH = 0.35
+PADDLE_VIEW_MARGIN = 20
+PADDLE_VIEW_TOP = 75
+PADDLE_VIEW_BOTTOM = 78
+PICO_USB_VID = 0x2E8A
+PICO_MICROPYTHON_PID = 0x0005
+PICO_DEBUG_PROBE_PID = 0x000C
+
+# ---- assisted contact and gentle response ----
+POWER_EXPONENT = 1.8
+SOFT_APEX_EXTRA = 0.65
+AIM_SMOOTH_S = 0.012
+AIM_DEADZONE_DEG = 1.0
+CONTACT_REACH = 0.35
+CONTACT_HOLD_S = 0.10
+CONTACT_RECOVERY_S = 0.25
+SWING_EVENT_MAX_AGE = 0.65
+
+# Native swing detector: hits come from timing + force, never from the template classifier.
+# Starting values chosen from replay of the edge-on Motion Lab recordings (not independent data).
+SWING_START_DPS = 150.0     # |gyro| that opens a swing
+SWING_END_FRACTION = 0.5    # swing closes when |gyro| falls below this share of its peak
+SWING_MAX_S = 0.35
+SWING_REFRACTORY_S = 0.12   # one physical swing cannot count twice
+SWING_MIN_PEAK_DPS = 250.0  # weaker motions (waggles, adjustments) are ignored
+SWING_ACCEL_LEAD_SAMPLES = 10  # dynamic-acceleration history included at swing start (50 ms)
+SWING_ACCEL_MIN_G = 0.3     # dynamic acceleration |R*a - g| mapped to 0..1 (magnitude only, no integration)
+SWING_ACCEL_MAX_G = 2.5
+SWING_GYRO_WEIGHT = 0.5     # power blend: gyro share; acceleration gets the rest
+# Stroke from the direction at the swing peak: angle = atan2(pitch about court right, yaw about court up).
+SWING_SMASH_MIN_DEG = -125.0  # clearly downward swing -&gt; smash (forehand below SMASH_MIN_HEIGHT);
+SWING_SMASH_MAX_DEG = -65.0   # narrowed from -135..-55 so a downward forehand at the back stays a forehand
+SWING_LIFT_MIN_DEG = 55.0     # upward lift -&gt; dink
+SWING_LIFT_MAX_DEG = 113.0
+SWING_FOREHAND_YAW_SIGN = 1.0  # right-handed edge-on recordings: forehand forward swing has yaw &gt; 0
+# Game-side choice among buffered swings.
+SWING_BUFFER = 4
+SWING_PREFER_RATIO = 0.75   # latest swing at least this strong wins (a takeaway precedes the forward swing)
+SWING_DECISION_WAIT = 0.06  # s past the ideal moment to wait for the forward swing when only a poor one is known
+PERFECT_POWER_BONUS = 0.15
+OK_POWER_SCALE = 0.6
+RESCUE_TARGET_Y = 4.0
+RESCUE_APEX = 3.4
+TIMING_RING_S = 0.6         # HUD ring closes onto the ball over this lead time
+
+# Mis-hits: spray 0..1 = max(timing error past the Good window, contact offset past the sweet spot).
+# Perfect/Good timing stays in court; OK/Rescue can go wide, long or into the net (tune).
+SPRAY_SIDE = 3.5            # m of sideways miss at full spray (EARLY/LATE past ~0.3 s go out)
+SPRAY_LONG = 3.0            # m of extra length for late or off-center contact at full spray
+SPRAY_NET_FROM = 0.5        # the net-clearance assist stops at this spray
+SPRAY_SIDE_LIMIT = 1.5      # mis-hits land at most this far outside a sideline
+SPRAY_LONG_LIMIT = 2.5      # and this far past the baseline
+SAFE_DEPTH_MARGIN = 0.3     # Perfect/Good targets stay this far inside the baseline
+SAFE_SIDE = COURT_W / 2 - 0.3  # and within this |x|, so they can angle to near the sideline
+SWEET_SPOT = 0.15           # lateral contact offset (m) with no position penalty
+# Net play: short balls bring a side to the kitchen line; from the third shot it volleys.
+NET_Y = KITCHEN + 0.35      # where a side at the net stands (volley contact plane)
+NET_ZONE_Y = KITCHEN + 1.0  # a landing or contact this close to the net counts as short
+VOLLEY_MIN_Z = 0.35         # volley contact heights; outside them the ball is played after the bounce
+VOLLEY_MAX_Z = 2.0
+VOLLEY_FROM_SHOT = 3        # two-bounce rule: the serve and the return must bounce
+VOLLEY_PUTAWAY_POWER = 0.7  # strong swing on a high volley uses the smash profile
+AI_DINK_CHANCE = 0.5        # CPU dinks into the kitchen when the player is at the net
+AI_VOLLEY_FAST = 6.0        # m/s horizontal: faster balls add AI_VOLLEY_MISS to a CPU volley
+AI_VOLLEY_MISS = 0.08
+AI_TARGET_X = 2.8           # CPU drives and deep shots aim within this |x|
+
+# Pace and deep smashes (plan M1-P2-smash-depth-pace).
+# Pace 0..1 from the swing&#x27;s peak dynamic acceleration |R*a - g| (magnitude only, never integrated).
+PACE_MIN_G = 0.6            # (tune with real swings)
+PACE_MAX_G = 2.5
+PACE_DEPTH = 1.2            # m of extra depth at full pace (Perfect/Good still clamped inside)
+PACE_FLATTEN = 0.6          # share of the apex above the lowest arc removed at full pace: a faster flight
+AI_PACE_FROM = 8.0          # m/s horizontal, relative to the current rally speed-up
+AI_PACE_TO = 11.0
+AI_PACE_MISS = 0.15         # extra CPU miss chance at AI_PACE_TO and faster
+SMASH_SAFE_Y = 4.5          # |contact y| up to here a smash can never be overhit
+SMASH_DEEP_Y = 5.8          # from here a smash swung too hard flies long (partly in between)
+SMASH_OVERHIT_PACE = 0.85   # pace above this (about 2.2 g, the top of recorded swings) is too hard
+SMASH_OVERHIT_LONG = 2.5    # m past the target at full depth and full pace: well out
+
+# 2v2 against two CPUs and the two-ball option (plan M1-P2-doubles-two-balls).
+TEAM_HOME_X = 1.5           # each teammate / CPU waits this far left or right of the center line
+BALL2_DELAY = 1.2           # s after the serve until the CPU puts the second ball in play
+# Two balls in player vs player (plan M1-P2-versus-two-balls): each player serves their own ball.
+SERVE_AUTO_S = 3.0          # a player who has not served this long after the other is served for
+SERVE_AUTO_POWER = 0.5
+
+# Gesture rules in the calibrated paddle frame; tune with labeled physical trials.
+GESTURE_START_DPS = 65.0
+GESTURE_IDLE_DPS = 45.0
+GESTURE_MIN_S = 0.03
+GESTURE_COOLDOWN_MS = 400
+GESTURE_QUIET_MS = 80
+GESTURE_DROP = 0.72
+STROKE_PREPARE_S = 0.18
+STROKE_RECOVER_S = 0.32
+STROKE_ANGLE_DEG = 42.0
+STROKE_PROFILES = {
+    &#x27;forehand&#x27;: (3.0, 5.6, 2.4), &#x27;backhand&#x27;: (3.0, 5.4, 2.5),
+    &#x27;smash&#x27;: (3.5, 5.8, 1.8), &#x27;dink&#x27;: (1.5, 2.8, 2.8),
+    &#x27;slice&#x27;: (2.2, 4.0, 2.7), &#x27;neutral&#x27;: (3.0, 4.8, 2.6),
+    &#x27;volley&#x27;: (2.5, 5.0, 1.3),   # flat reply at the opponent&#x27;s feet (plan M1-P2-out-shots-net-play)
+}
+SMASH_MIN_HEIGHT = 1.4
+STROKE_TARGET_PULL = 0.2
+STROKE_TIMING_PULL = 7.0   # m sideways per s of timing error (angle)
+STROKE_NET_MARGIN = 0.15
+
+# Recorded motion profiles: bounded early windows keep decision latency visible.
+MOTION_POINTS = 20
+MOTION_WINDOW_MS = 130
+MOTION_LEAD_MS = 40
+MOTION_GAP_MS = 50
+MOTION_WARP_BAND = 6
+MOTION_ACCEL_WEIGHT = 0.35
+MOTION_AMPLITUDE_WEIGHT = 0.0  # classify by motion shape and duration; peak speed still sets shot power
+MOTION_DURATION_WEIGHT = 0.05
+MOTION_DISTANCE_MIN = 0.24
+MOTION_DISTANCE_MAX = 0.80
+MOTION_DISTANCE_PADDING = 1.98  # allow 10% more shape variation than the original 1.8 padding
+MOTION_MARGIN = 0.015
+MOTION_EDGE_FOREHAND_SMASH_MARGIN = 0.006
+# Native forehand/backhand evidence, evaluated within the existing window.
+NATIVE_STROKE_SWEEP_DEG = 12.0
+NATIVE_STROKE_ACCEL_G = 0.12
+NATIVE_STROKE_ACCEL_MS = 45.0
+MOTION_TRAIN_COUNT = 8
+MOTION_NEGATIVE_COUNT = 4
+MOTION_VALID_COUNT = 2
+MOTION_VALID_ACCURACY = 0.8
+MOTION_COUNTDOWN_S = 2.0
+MOTION_CAPTURE_S = 2.5
+MOTION_QUIET_LEAD_S = 0.3
+MOTION_MIN_SAMPLES = 180
+MOTION_GYRO_CLIP = 1950.0
+MOTION_ACCEL_CLIP = 15.5
+MOTION_CONTACT_BLEND_S = 0.08
+MOTION_RETURN_S = 0.28
+
+# Owner-selected live action database; additional labels remain available for collection.
+MOTION_ACTIONS = (&quot;forehand&quot;, &quot;backhand&quot;, &quot;smash&quot;, &quot;dink&quot;)
+
+# Bounded allowance for classification/transport plus contact animation.
+HIT_DECISION_GRACE = 0.25
+CONTACT_ASSIST_MARGIN = 0.12
+
+CONTACT_PREDICTION_S = 6.0  # slower flights need a longer prediction horizon
+
+# Active-rally progression; stationary serves and pauses do not advance it.
+RALLY_WARMUP_S = 5.0
+RALLY_MAX_DIFFICULTY_S = 45.0
+RALLY_SPEED_MAX = 1.10
+
+# Device-authoritative game runtime and transport.
+DEVICE_HEARTBEAT_S = 1.0
+DEVICE_HEARTBEAT_SEND_S = 0.2
+DEVICE_GAME_HZ = 100
+DEVICE_STATE_HZ = 20
+DEVICE_EVENT_LIMIT = 4
+DEVICE_LINE_LIMIT = 16384
+DEVICE_INTERPOLATION_S = 1 / DEVICE_STATE_HZ
+</code></pre></details>
+    <details class="listing"><summary>PC (Python) · reads snapshots from the paddle and smooths them <small>365 lines</small></summary><pre><code>&quot;&quot;&quot;Display client for the Pico-owned game; parent: Pico processing plan.
+
+Status: protocol v3 client; next: physical transport acceptance.
+&quot;&quot;&quot;
+import json
+import copy
+import math
+import os
+from concurrent.futures import Future
+from pathlib import Path
+from threading import Thread
+import time
+from types import SimpleNamespace
+
+from . import config as C
+from .device_schema import MATCH_FIELDS, compatible_config_ids
+
+
+class State(SimpleNamespace):
+    def window_open(self, now):
+        return (self.state == &#x27;rally&#x27; and self.receiver == &#x27;player&#x27; and self.contact is not None
+                and self.bounced &gt;= 1 and self.contact[0] - C.HIT_EARLY &lt;= now &lt;= self.contact[0] + C.HIT_LATE)
+
+
+def decode(line):
+    def reject_constant(value):
+        raise ValueError(&#x27;Non-finite number&#x27;)
+    packet = json.loads(line, parse_constant=reject_constant)
+    if not isinstance(packet, dict):
+        raise ValueError(&#x27;Expected an object&#x27;)
+    if packet.get(&#x27;v&#x27;) != 3 or packet.get(&#x27;type&#x27;) != &#x27;state&#x27;:
+        raise ValueError(&#x27;Expected a device state packet&#x27;)
+    if not isinstance(packet.get(&#x27;session&#x27;), str) or not 1 &lt;= len(packet[&#x27;session&#x27;]) &lt;= 64 or type(packet.get(&#x27;seq&#x27;)) is not int or packet[&#x27;seq&#x27;] &lt; 0:
+        raise ValueError(&#x27;Invalid state identity&#x27;)
+    if not isinstance(packet.get(&#x27;now&#x27;), (float, int)) or not math.isfinite(packet[&#x27;now&#x27;]):
+        raise ValueError(&#x27;Invalid clock&#x27;)
+    if not isinstance(packet.get(&#x27;match&#x27;), list) or len(packet[&#x27;match&#x27;]) != len(MATCH_FIELDS):
+        raise ValueError(&#x27;Invalid match state&#x27;)
+    match = State(**dict(zip(MATCH_FIELDS, packet[&#x27;match&#x27;])))
+    if type(packet.get(&#x27;ack&#x27;)) is not int or type(packet.get(&#x27;ready&#x27;)) is not bool:
+        raise ValueError(&#x27;Invalid acknowledgement or readiness&#x27;)
+    for name in (&#x27;status&#x27;, &#x27;motion&#x27;):
+        if not isinstance(packet.get(name), str) or len(packet[name]) &gt; 256:
+            raise ValueError(&#x27;Invalid status text&#x27;)
+    if match.state not in (&#x27;ready&#x27;, &#x27;serve&#x27;, &#x27;serve_wait&#x27;, &#x27;rally&#x27;, &#x27;point&#x27;, &#x27;over&#x27;):
+        raise ValueError(&#x27;Invalid match stage&#x27;)
+    if match.receiver not in (None, &#x27;player&#x27;, &#x27;ai&#x27;) or match.server not in (&#x27;player&#x27;, &#x27;ai&#x27;):
+        raise ValueError(&#x27;Invalid player&#x27;)
+    def vector(value, count):
+        if not isinstance(value, list) or len(value) != count or any(type(x) not in (int, float) or not math.isfinite(x) for x in value):
+            raise ValueError(&#x27;Invalid vector&#x27;)
+    vector(match.ai_pos, 2)
+    vector(match.paddle_pos, 3)
+    for pose in (packet.get(&#x27;pose&#x27;), match.display_pose):
+        if not isinstance(pose, list) or len(pose) != 2:
+            raise ValueError(&#x27;Invalid pose&#x27;)
+        for axis in pose:
+            vector(axis, 3)
+    if not isinstance(match.score, dict) or any(type(match.score.get(name)) is not int or match.score[name] &lt; 0 for name in (&#x27;player&#x27;, &#x27;ai&#x27;)):
+        raise ValueError(&#x27;Invalid score&#x27;)
+    if match.contact is not None:
+        if not isinstance(match.contact, list) or len(match.contact) != 2:
+            raise ValueError(&#x27;Invalid contact&#x27;)
+        vector([match.contact[0]], 1)
+        vector(match.contact[1], 3)
+    for name in (&#x27;contact_flash&#x27;, &#x27;flight_speed_scale&#x27;, &#x27;last_power&#x27;, &#x27;rally_intensity&#x27;, &#x27;cpu_miss_chance&#x27;, &#x27;shot_gravity&#x27;):
+        vector([getattr(match, name)], 1)
+    for name in (&#x27;paused&#x27;, &#x27;user_paused&#x27;, &#x27;waiting_serve&#x27;):
+        if type(getattr(match, name)) is not bool:
+            raise ValueError(&#x27;Invalid game flag&#x27;)
+    vector([packet.get(&#x27;rate&#x27;)], 1)
+    if match.feedback is not None and (not isinstance(match.feedback, list) or len(match.feedback) != 3 or match.feedback[1] not in (&#x27;good&#x27;, &#x27;bad&#x27;, &#x27;warn&#x27;)):
+        raise ValueError(&#x27;Invalid feedback&#x27;)
+    if match.ball is not None:
+        if not isinstance(match.ball, dict):
+            raise ValueError(&#x27;Invalid ball&#x27;)
+        vector(match.ball.get(&#x27;pos&#x27;), 3)
+        vector(match.ball.get(&#x27;vel&#x27;), 3)
+        if not isinstance(match.ball.get(&#x27;trail&#x27;), list) or len(match.ball[&#x27;trail&#x27;]) &gt; 64:
+            raise ValueError(&#x27;Invalid trail&#x27;)
+        for point in match.ball[&#x27;trail&#x27;]:
+            vector(point, 3)
+        match.ball = SimpleNamespace(**match.ball)
+    match.extra = _extra(packet.get(&#x27;extra&#x27;), vector) if &#x27;extra&#x27; in packet else None
+    return packet, match
+
+
+def _extra(extra, vector):
+    &quot;&quot;&quot;Optional 2v2 / two-ball state (plan M1-P2-doubles-two-balls); older firmware omits it.&quot;&quot;&quot;
+    if not isinstance(extra, dict) or extra.get(&#x27;mode&#x27;) not in (&#x27;solo&#x27;, &#x27;versus&#x27;, &#x27;team&#x27;) or extra.get(&#x27;balls&#x27;) not in (1, 2):
+        raise ValueError(&#x27;Invalid extra state&#x27;)
+    for name in (&#x27;seat&#x27;, &#x27;cpu&#x27;):
+        if not isinstance(extra.get(name), list) or len(extra[name]) != 2 or any(v not in (0, 1) for v in extra[name]):
+            raise ValueError(&#x27;Invalid extra slots&#x27;)
+    if not isinstance(extra.get(&#x27;done&#x27;), list) or len(extra[&#x27;done&#x27;]) != 2 or any(type(v) is not bool for v in extra[&#x27;done&#x27;]):
+        raise ValueError(&#x27;Invalid extra flags&#x27;)
+    if extra.get(&#x27;receiver2&#x27;) not in (None, &#x27;player&#x27;, &#x27;ai&#x27;):
+        raise ValueError(&#x27;Invalid extra receiver&#x27;)
+    vector(extra.get(&#x27;paddle2&#x27;), 3)
+    vector(extra.get(&#x27;cpu2&#x27;), 2)
+    vector([extra.get(&#x27;flash2&#x27;), extra.get(&#x27;scale2&#x27;), extra.get(&#x27;bounced2&#x27;)], 3)
+    pose = extra.get(&#x27;pose2&#x27;)
+    if not isinstance(pose, list) or len(pose) != 2:
+        raise ValueError(&#x27;Invalid extra pose&#x27;)
+    for axis in pose:
+        vector(axis, 3)
+    if extra.get(&#x27;contact2&#x27;) is not None:
+        if not isinstance(extra[&#x27;contact2&#x27;], list) or len(extra[&#x27;contact2&#x27;]) != 2:
+            raise ValueError(&#x27;Invalid extra contact&#x27;)
+        vector([extra[&#x27;contact2&#x27;][0]], 1)
+        vector(extra[&#x27;contact2&#x27;][1], 3)
+    ball = extra.get(&#x27;ball2&#x27;)
+    if ball is not None:
+        if not isinstance(ball, dict):
+            raise ValueError(&#x27;Invalid extra ball&#x27;)
+        vector(ball.get(&#x27;pos&#x27;), 3)
+        vector(ball.get(&#x27;vel&#x27;), 3)
+        ball = SimpleNamespace(pos=ball[&#x27;pos&#x27;], vel=ball[&#x27;vel&#x27;], trail=[])
+    return SimpleNamespace(**{**extra, &#x27;ball2&#x27;: ball})
+
+
+def interpolate(previous, current, fraction):
+    &quot;&quot;&quot;Interpolate display geometry between authoritative snapshots.&quot;&quot;&quot;
+    if previous is None or previous.state != current.state or previous.score != current.score or previous.bounced != current.bounced:
+        return current
+    from .paddle import blend_pose
+    weight = max(0.0, min(1.0, fraction))
+    def mix(a, b):
+        return tuple(x + (y - x) * weight for x, y in zip(a, b))
+    shown = copy.copy(current)
+    shown.paddle_pos = mix(previous.paddle_pos, current.paddle_pos)
+    shown.ai_pos = mix(previous.ai_pos, current.ai_pos)
+    shown.display_pose = blend_pose(previous.display_pose, current.display_pose, weight)
+    if previous.ball and current.ball:
+        shown.ball = copy.copy(current.ball)
+        shown.ball.pos = mix(previous.ball.pos, current.ball.pos)
+    before, after = getattr(previous, &#x27;extra&#x27;, None), getattr(current, &#x27;extra&#x27;, None)
+    if before is not None and after is not None:
+        shown.extra = copy.copy(after)
+        shown.extra.paddle2 = mix(before.paddle2, after.paddle2)
+        shown.extra.cpu2 = mix(before.cpu2, after.cpu2)
+        shown.extra.pose2 = blend_pose(before.pose2, after.pose2, weight)
+        if before.ball2 and after.ball2 and before.bounced2 == after.bounced2:
+            shown.extra.ball2 = copy.copy(after.ball2)
+            shown.extra.ball2.pos = mix(before.ball2.pos, after.ball2.pos)
+    return shown
+
+
+def run(args):
+    &quot;&quot;&quot;Menu -&gt; solo game; Esc in the game returns to the menu, as in the relayed modes.&quot;&quot;&quot;
+    while True:
+        if not args.smoke and not args.train:
+            from .duel import choose_mode
+            if not choose_mode(args):
+                return 0
+        result = _run_display(args)
+        while result == &#x27;train&#x27;:
+            from .app import run as run_training
+            training = copy.copy(args)
+            training.device_game = False
+            training.train = not args.recorded_database
+            training.demo = False
+            run_training(training)
+            result = _run_display(args)
+        if result != &#x27;menu&#x27; or args.smoke:
+            import pygame
+            pygame.quit()
+            return 0
+
+
+def _run_display(args):
+    if args.smoke:
+        os.environ.setdefault(&#x27;SDL_VIDEODRIVER&#x27;, &#x27;dummy&#x27;)
+    import pygame
+    import serial
+    from .render import Renderer
+    from .audio import HitSound, hit_stroke, recorded_stroke
+    from .sources import find_pico_port
+
+    from .duel import window
+    screen = window(args)          # the menu&#x27;s window: resizable, F11 fullscreen
+    hit_sound = HitSound()
+    renderer = Renderer(screen, fit_viewport=True)   # same court zoom as the 2-player and 2v2 views
+    renderer.exit_hint = &#x27;Esc menu&#x27;
+    clock = pygame.time.Clock()
+    link = None
+    opening = None
+    pending = b&#x27;&#x27;
+    session = None
+    sequence = 0
+    received_sequence = -1
+    commands = []
+    last_send = last_received = 0.0
+    last_sent_sequence = -1
+    training_sequence = None
+    expected_configs = compatible_config_ids()
+    previous_match = None
+    previous_now = 0.0
+    match = None
+    now = 0.0
+    debug = args.debug
+    paddle = SimpleNamespace(label=&#x27;PICO GAME&#x27;, ready=False, game_ready=False,
+                             left_handed=False, rate_dps=0, stats=None,
+                             display_pose=((0, 1, 0), (0, 0, 1)), stroke=&#x27;forehand&#x27;,
+                             status_line=&#x27;Waiting for Pico game firmware&#x27;, detection_status=&#x27;&#x27;)
+    running = True
+    result = &#x27;quit&#x27;
+    reconnect_at = 0.0
+    frame = 0
+    try:
+        while running:
+            host = time.perf_counter()
+            for event in pygame.event.get():
+                action = None
+                if event.type == pygame.QUIT:
+                    running = False
+                elif event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_ESCAPE:
+                        running, result = False, &#x27;menu&#x27;
+                    elif event.key == pygame.K_F1:
+                        debug = not debug
+                    elif event.key == pygame.K_F3:
+                        Renderer.show_figures = not Renderer.show_figures
+                    elif event.key == pygame.K_F4:
+                        Renderer.show_venue = hit_sound.crowd = not Renderer.show_venue
+                    elif event.key == pygame.K_F11:
+                        pygame.display.toggle_fullscreen()
+                    action = {pygame.K_RETURN: &#x27;start&#x27;, pygame.K_p: &#x27;pause&#x27;,
+                              pygame.K_BACKSPACE: &#x27;reset&#x27;, pygame.K_r: &#x27;recenter&#x27;,
+                              pygame.K_c: &#x27;calibrate&#x27;, pygame.K_t: &#x27;raw&#x27;}.get(event.key)
+                elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and match:
+                    action = renderer.action_at(event.pos, paddle, match)
+                if action and session and len(commands) &lt; 16:
+                    sequence += 1
+                    commands.append(dict(session=session, seq=sequence, action=action))
+                    if action == &#x27;raw&#x27;:
+                        training_sequence = sequence
+            try:
+                if opening is not None and opening.done():
+                    attempt, opening = opening, None
+                    link = attempt.result()
+                if link is None and opening is None and host &gt;= reconnect_at:
+                    port = args.port or find_pico_port()
+                    if port:
+                        opening = Future()
+
+                        def open_port(result, port_name):
+                            try:
+                                result.set_result(serial.Serial(port_name, 115200, timeout=0, write_timeout=0.05))
+                            except (OSError, ValueError) as exc:
+                                result.set_exception(exc)
+
+                        Thread(target=open_port, args=(opening, port), daemon=True).start()
+                        paddle.status_line = f&#x27;Opening {port} / reconnect the paddle if this persists&#x27;
+                    reconnect_at = host + 1
+                if link:
+                    pending += link.read(min(link.in_waiting, C.DEVICE_LINE_LIMIT))
+                    while b&#x27;\n&#x27; in pending:
+                        line, pending = pending.split(b&#x27;\n&#x27;, 1)
+                        try:
+                            packet, candidate = decode(line)
+                        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                            continue
+                        if packet.get(&#x27;engine&#x27;) == &#x27;sdk&#x27; and packet.get(&#x27;config&#x27;) not in expected_configs:
+                            raise ValueError(&#x27;Pico settings differ from desktop; rebuild firmware&#x27;)
+                        if packet[&#x27;session&#x27;] != session:
+                            session = packet[&#x27;session&#x27;]
+                            commands.clear()
+                            sequence = max(0, packet[&#x27;ack&#x27;])
+                            received_sequence = -1
+                            previous_match = None
+                            match = None
+                            training_sequence = None
+                            sequence += 1
+                            commands.append(dict(session=session, seq=sequence, action=&#x27;raw&#x27; if args.train else &#x27;play&#x27;))
+                            # Ball count (plan M1-P2-doubles-two-balls); firmware without `extra`
+                            # would never acknowledge the command.
+                            if not args.train and &#x27;extra&#x27; in packet:
+                                sequence += 1
+                                commands.append(dict(session=session, seq=sequence, action=&#x27;mode&#x27;,
+                                                     data=&#x27;0 {}&#x27;.format(getattr(args, &#x27;balls&#x27;, 1))))
+                            if args.train:
+                                training_sequence = sequence
+                                args.train = False
+                        if packet[&#x27;seq&#x27;] &lt;= received_sequence:
+                            continue
+                        received_sequence = packet[&#x27;seq&#x27;]
+                        commands = [command for command in commands if command[&#x27;seq&#x27;] &gt; packet[&#x27;ack&#x27;]]
+                        previous_match, previous_now = match, now
+                        match, now = candidate, packet[&#x27;now&#x27;]
+                        if previous_match is not None:
+                            stroke = hit_stroke(match, (recorded_stroke(packet),))   # None: a CPU hit
+                            hit_sound.update(previous_match.state, previous_match.rally, match, stroke)
+                        paddle.ready = paddle.game_ready = packet[&#x27;ready&#x27;]
+                        paddle.display_pose = packet[&#x27;pose&#x27;]
+                        paddle.rate_dps = packet[&#x27;rate&#x27;]
+                        paddle.status_line = packet[&#x27;status&#x27;]
+                        paddle.detection_status = packet[&#x27;motion&#x27;]   # classifier style label (F1 only)
+                        swing_stroke = recorded_stroke(packet)          # direction label of the latest swing
+                        if swing_stroke in C.MOTION_ACTIONS:
+                            paddle.stroke = swing_stroke
+                        if packet.get(&#x27;timing&#x27;):
+                            timing = packet[&#x27;timing&#x27;]
+                            paddle.stats = SimpleNamespace(sample_hz=round(timing[&#x27;samples&#x27;] * 1000 / max(1, timing[&#x27;elapsed_ms&#x27;])), missed=timing[&#x27;missed&#x27;])
+                        if training_sequence is not None and packet[&#x27;ack&#x27;] &gt;= training_sequence:
+                            result = &#x27;train&#x27;
+                            running = False
+                        last_received = host
+                    if len(pending) &gt; C.DEVICE_LINE_LIMIT:
+                        raise ValueError(&#x27;Oversized device packet&#x27;)
+                    if session:
+                        if not commands and host - last_send &gt;= C.DEVICE_HEARTBEAT_SEND_S:
+                            sequence += 1
+                            commands.append(dict(session=session, seq=sequence, action=&#x27;heartbeat&#x27;))
+                        if commands and (commands[0][&#x27;seq&#x27;] != last_sent_sequence or host - last_send &gt;= C.DEVICE_HEARTBEAT_SEND_S):
+                            payload = (json.dumps(commands[0]) + &#x27;\n&#x27;).encode()
+                            if link.write(payload) != len(payload):
+                                raise OSError(&#x27;Incomplete command write&#x27;)
+                            last_sent_sequence = commands[0][&#x27;seq&#x27;]
+                            last_send = host
+            except (serial.SerialException, OSError, ValueError) as exc:
+                if link:
+                    link.close()
+                link = None
+                pending = b&#x27;&#x27;
+                session = None
+                commands.clear()
+                reconnect_at = host + 1
+                paddle.status_line = str(exc)
+            if host - last_received &gt; C.DEVICE_HEARTBEAT_S:
+                paddle.ready = paddle.game_ready = False
+                if link is not None:
+                    paddle.status_line = &#x27;Device state unavailable / reconnect and recenter&#x27;
+            screen = pygame.display.get_surface()
+            if screen.get_size() != (renderer.w, renderer.h):   # resized, maximized or F11
+                renderer = Renderer(screen, fit_viewport=True)
+                renderer.exit_hint = &#x27;Esc menu&#x27;
+            if match:
+                display_now = now + host - last_received - C.DEVICE_INTERPOLATION_S
+                fraction = (display_now - previous_now) / max(.001, now - previous_now)
+                renderer.draw(interpolate(previous_match, match, fraction), paddle, display_now, debug)
+            else:
+                screen.fill((15, 25, 35))
+                renderer.text(paddle.status_line, (40, 100), renderer.font, (240, 240, 240))
+            pygame.display.flip()
+            frame += 1
+            if args.smoke and frame &gt;= args.smoke:
+                if match is None:
+                    raise RuntimeError(&#x27;Device smoke received no valid game state&#x27;)
+                destination = Path(__file__).resolve().parents[1] / &#x27;logs&#x27; / &#x27;device-smoke.png&#x27;
+                pygame.image.save(screen, str(destination))
+                print(&#x27;device smoke ok:&#x27;, frame, &#x27;frames, session&#x27;, session)
+                running = False
+            clock.tick(C.FPS)
+    finally:
+        if opening is not None:
+            def close_unused_port(attempt):
+                if attempt.exception() is None:
+                    attempt.result().close()
+
+            opening.add_done_callback(close_unused_port)
+        if link:
+            link.close()
+    return result
+</code></pre></details>
+    <h3 id="schematic">Appendix C: schematic</h3>
+    <figure class="schem"><svg viewBox="0 0 520 300" role="img" aria-label="Wiring: Pico GP0 to SDA, GP1 to SCL, 3V3 out to VIN, GND to GND">
+          <rect x="20" y="40" width="170" height="250" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+          <text x="105" y="30" text-anchor="middle" fill="#0f172a" font-size="15" font-family="sans-serif">Pico</text>
+          <g font-family="monospace" font-size="12" fill="#334155">
+            <text x="182" y="80" text-anchor="end">GP0 · pin 1</text><text x="182" y="120" text-anchor="end">GP1 · pin 2</text>
+            <text x="182" y="170" text-anchor="end">3V3 OUT · pin 36</text><text x="182" y="210" text-anchor="end">GND · pin 38</text>
+          </g>
+          <rect x="350" y="50" width="150" height="180" rx="10" fill="#eff6ff" stroke="#0284c7" stroke-width="1.5"/>
+          <text x="425" y="40" text-anchor="middle" fill="#0f172a" font-size="15" font-family="sans-serif">MPU-6050</text>
+          <g font-family="monospace" font-size="12" fill="#334155">
+            <text x="360" y="80">SDA</text><text x="360" y="120">SCL</text><text x="360" y="170">VIN</text><text x="360" y="210">GND</text>
+            <text x="432" y="80" fill="#94a3b8">INT n.c.</text><text x="432" y="120" fill="#94a3b8">3Vo n.c.</text>
+          </g>
+          <g stroke-width="2.5" fill="none">
+            <path d="M190 76 H350" stroke="#65a30d"/><path d="M190 116 H350" stroke="#ea580c"/>
+            <path d="M190 166 H350" stroke="#dc2626"/><path d="M190 206 H350" stroke="#64748b"/>
+          </g>
+        </svg></figure>
+    <h3 id="tasks">Appendix D: tasks per team member</h3>
+    <div class="tablewrap"><table>
+      <tr><th>Member</th><th>Tasks</th></tr>
+      <tr><td>Zarif Karim (zk67)</td><td>Paddle CAD and 3D printing (handle, one-piece honeycomb paddle, hinged lid), and this report website.</td></tr>
+      <tr><td>Amber Li (adl94)</td><td>Motion gameplay and rally progression. Two-player, 2v2 and two-ball modes. Game audio and graphics. Motion-detection benchmark, edge-on recognition and timing-and-force hits.</td></tr>
+      <tr><td>Ivan Huang (qh229)</td><td>First playable game, native 200 Hz Pico firmware and the project docs structure.</td></tr>
+    </table></div>
+    <h3 id="refs">Appendix E: references</h3>
+    <ol class="tight refs">
+      <li>InvenSense, <i>MPU-6000/MPU-6050 Product Specification</i>, rev. 3.4.</li>
+      <li>InvenSense, <i>MPU-6000/MPU-6050 Register Map and Descriptions</i>, rev. 4.2.</li>
+      <li>Raspberry Pi Ltd, <i>RP2040 Datasheet</i>.</li>
+      <li>Raspberry Pi Ltd, <i>Raspberry Pi Pico W Datasheet</i>.</li>
+      <li>Raspberry Pi Ltd, <i>Pico C SDK</i> (2.2.0).</li>
+      <li>Cornell ECE 4760/5730: Lab 3 (PID-controlled 1D helicopter) and its MPU-6050 demo.</li>
+      <li>R. Mahony, T. Hamel, J.-M. Pflimlin, "Nonlinear complementary filters on the special orthogonal group," <i>IEEE Trans. Automatic Control</i> 53(5), 2008.</li>
+      <li>H. Sakoe, S. Chiba, "Dynamic programming algorithm optimization for spoken word recognition," <i>IEEE Trans. ASSP</i> 26(1), 1978.</li>
+      <li>USA Pickleball, <i>Official Rulebook</i>.</li>
+      <li>pygame-ce, pyserial, CadQuery, trimesh documentation.</li>
+      <li>Vendor sites: <a href="https://www.raspberrypi.com/documentation/microcontrollers/">raspberrypi.com/documentation/microcontrollers</a>, <a href="https://invensense.tdk.com/products/motion-tracking/6-axis/mpu-6050/">invensense.tdk.com (MPU-6050)</a>, <a href="https://pyga.me/">pyga.me</a>, <a href="https://pyserial.readthedocs.io/">pyserial.readthedocs.io</a>, <a href="https://cadquery.readthedocs.io/">cadquery.readthedocs.io</a>, <a href="https://trimesh.org/">trimesh.org</a>, <a href="https://usapickleball.org/">usapickleball.org</a>.</li>
+    </ol>
+  </div>
+</section>
+
+
+</main>
+<footer>
+  <div class="wrap">
+    <p class="ai-note"><b>AI disclosure.</b> This website was designed and built with AI assistance: Anthropic's Claude, working in Claude Code, helped with the layout, the scroll-driven animations and diagrams, preparing the photos, the backup versions of this page, and the text. The project, photos, data, measurements and design decisions come from the team, which is responsible for the content.</p>
+    <p>Pico(l)-ball · Cornell ECE 5730 · Fall 2026.</p>
+  </div>
+</footer>
+
+<script src="stroke_data.js"></script>
+<script src="report.js"></script>
+</body>
+</html>
