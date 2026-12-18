@@ -1,0 +1,875 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gesture-Controlled Synthesizer Glove: ECE 5730 Final Project</title>
+<meta name="description" content="ECE 5730 Final Project report: a gesture-controlled synthesizer glove on the Raspberry Pi Pico 2.">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<nav>
+<a href="#top">Home</a><a href="#video">Video</a><a href="#intro">Introduction</a><a href="#high_level">High Level Design</a><a href="#design">Design</a><a href="#results">Results</a><a href="#conclusions">Conclusions</a><a href="#permissions">Permissions</a><a href="#contributions">Contributions</a><a href="#schematic">Schematic</a><a href="#references">References</a><a href="#code">Code</a>
+</nav>
+<header id="top">
+<h1>Gesture-Controlled Synthesizer Glove</h1>
+<p>A wearable synthesizer glove with pitch and volume control, live audio with record and playback capabilities, and the ability to sing vowels.</p>
+<p>ECE 5730 Digital Systems Design Using Microcontrollers, Fall 2026 &ndash; Final Project</p>
+<p>By: Joelle Iyasele (joi3), Chizbel Oham (eo329), Leo Zhuang (qz428)</p>
+</header>
+<main>
+
+<section id="video">
+<h2>Project Video</h2>
+<p class="video"><a href="https://www.youtube.com/watch?v=dGm7cRJsTms">Watch the Gesture-Controlled Synthesizer Glove video on YouTube</a></p>
+<div class="video"><iframe width="560" height="315" src="https://www.youtube.com/embed/dGm7cRJsTms" title="Gesture-Controlled Synthesizer Glove project video" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div>
+</section>
+
+<section id="intro">
+<h2>Project Introduction</h2>
+<p>For this project we built a self-contained, battery-powered instrument on a Raspberry Pi Pico 2 (RP2350). We used a 50 kHz direct digital synthesis interrupt to generate the audio and send it to an MCP4822 DAC, a PAM8302 class-D amplifier, and a small 8 Ω speaker. An MPU-6050 IMU mounted on the back of the hand is used to measure wrist roll and hand tilt through the implementation of complementary filters, and roll sets the pitch across three octaves on an exponential musical scale while tilt sets the volume through a squared curve that accommodate how ears hear loudness. Three resistive flex sensors were sewn into the gloves so that they can turn the index, middle, and ring finger bends into gestures with the index finger toggling the tone on and off, and the middle and ring fingers together recording up to 10 seconds of the tone or playing it back.</p>
+<p>The device features two different modes that can be switched between through a one second hold of a push button:</p>
+<ul><li><strong>Pure tone mode:</strong> a sine wave that either glides smoothly like a theremin or snaps to the notes of an A natural minor or A minor pentatonic scale.</li><li><strong>Formant vowel mode:</strong> a sawtooth passed through two resonant bandpass filters tuned to the first two formants of the vowels “ah”, “eh”, “ee”, “oh”, and “oo”, plus an automatic sweep that glides between vowels so the glove sounds like it is talking.</li></ul>
+<figure><a href="img/device_worn.jpg"><img src="img/device_worn.jpg" alt="The finished glove being worn: flex sensors on three fingers, IMU on the back of the hand, protoboard, speaker case, and battery pack on the arm sleeve." width="1400" height="860"></a><figcaption>Figure 1. The finished glove being worn: flex sensors on three fingers, IMU on the back of the hand, protoboard, speaker case, and battery pack on the arm sleeve.</figcaption></figure>
+<figure><a href="img/device_on_arm.jpg"><img src="img/device_on_arm.jpg" alt="The glove and arm sleeve on the arm with the battery pack strapped near the elbow." class="tall" width="847" height="1400"></a><figcaption>Figure 2. The glove and arm sleeve on the arm with the battery pack strapped near the elbow.</figcaption></figure>
+<p>We chose this project because it brings some of the main topics we covered in ECE 5730, such as interrupt-driven DDS audio, ADC interfacing, real-time scheduling with protothreads, and complementary filters, together into one physical instrument that anyone can pick up and play. Additionally, gesture instruments like the theremin and data gloves are expressive but usually expensive or tethered to a computer. Our goal was a low-cost, untethered glove where every sound is computed on the microcontroller itself.</p>
+</section>
+<section id="high_level">
+<h2>High Level Design</h2>
+<h3 id="rationale_and_sources_of_the_idea">Rationale and Sources of the Idea</h3>
+<p>The main inspiration behind the glove was Imogen Heap’s MiMu gloves, a wearable instrument developed by Heap and her team that lets musicians control sound through hand and finger gestures. The MiMu gloves use bend sensors in the fingers and an inertial measurement unit to send gesture data to music software on a computer. We wanted the same dynamic control of music in a glove that would bring a layer of entertainment and excitement to the process of synthesising sound.</p>
+<p>The two other ideas that shaped the design are the theremin, an instrument played without touch in which one hand sets pitch and the other sets volume, and the source–filter model of speech which directly inspired the formant vowel mode.</p>
+<h3 id="background_maths">Background Maths</h3>
+<p>There was a lot of maths at the basis of our implementations, with some pertaining to engineering concepts and others to characteristics of music. These formulas and calculations are explained below:</p>
+<p><strong>Direct digital synthesis:</strong> To generate a sine wave, we use a 32-bit phase accumulator that gained a fixed increment amount (N) every sample, at a sample frequency of 50 kHz. One full wrap of the accumulator is one cycle of the output, and so the increment sets the frequency as can be seen through these formulas:</p>
+<p class="formula"><img src="img/formula_1.svg" alt="F_{out} = \frac{1\ \text{overflow (i.e. sine period)}}{2^{32}\ \text{accumulator units}} \cdot \frac{N\ \text{accumulator units}}{1\ \text{audio sample}} \cdot \frac{F_s\ \text{audio samples}}{1\ \text{sec}}"></p>
+<p class="formula"><img src="img/formula_2.svg" alt="F_{out} = \left(\frac{F_s}{2^{32}} \cdot N\right)\ \text{Hz}"></p>
+<p>Therefore:</p>
+<p class="formula"><img src="img/formula_3.svg" alt="N = \text{increment amount} = \left(\frac{F_{out}}{F_s} \cdot 2^{32}\right)"></p>
+<p>The top 8 bits of the accumulator then index a 256-entry sine table to get the value for the DAC, which is first shifted by +2048. For formant mode, a sawtooth wave is needed rather than sine, so the top 12 bits are used directly.</p>
+<p><strong>Complementary filter:</strong> Each IMU axis gives two estimates of an angle; one comes from the accelerometer’s gravity vector and is absolute but noisy, and the other comes from the gyro’s rate, integrated over dt = 1 ms, and is a smooth angle that drifts. They are blended every millisecond according to this complementary filter formula:</p>
+<p class="formula"><img src="img/formula_4.svg" alt="\theta_n = 0.999\,(\theta_{n-1} + \Delta\theta) + 0.001\, \theta_{accel}"></p>
+<p>The accelerometer correction acts with a time constant of about Δt · 0.999 / 0.001 ≈ 1 s, so fast movements follow the gyro and slow drift is pulled back by gravity. Before this though, the accelerometer components are first low-passed (a<sub>n</sub> = 0.9 a<sub>n−1</sub> + 0.1 x<sub>n</sub>) to remove noise. Here Δθ is the gyro’s angle change over one step (rate × Δt) and θ<sub>accel</sub> is the angle from the accelerometer. The roll of the wrist uses θ<sub>accel</sub> = atan2(a<sub>x</sub>, a<sub>z</sub>) × (180/π) and −g<sub>y</sub>, while the tilt uses θ<sub>accel</sub> = atan2(a<sub>y</sub>, a<sub>z</sub>) × (180/π) and +g<sub>x</sub>. The signs were chosen so that rolling and tilting move pitch and volume in the intended directions.</p>
+<p><strong>Pitch mapping:</strong> We clamped the wrist roll to ±60° as that seemed to be the most comfortable range for movement, then mapped the angles to its correct semitone above our defined minimum frequency, and then mapped that to frequency:</p>
+<p class="formula"><img src="img/formula_5.svg" alt="s = 36\,\frac{\theta + 60}{120}, \qquad F_{out} = f_{min}\, 2^{s/12}"></p>
+<p>With f<sub>min</sub> = 220 Hz in pure tone mode the frequency range for the three octaves used is 220–1760 Hz, and with f<sub>min</sub> = 110 Hz in formant mode it is 110–880 Hz. Every 40° of roll is one octave and every 3.3° is one semitone anywhere in the range. This exponential pitch mapping method was used because pitch is heard as a ratio so linear mapping would cram the low octaves into a few degrees and most of the change in pitch would only be heard in a small rotation of the wrist.</p>
+<p><strong>Scale snapping:</strong> This was used to produce actual musical scales rather than just the theremin-like tone when the glove was in pure tone mode. The method to do so was to find the current octave a note was in using k = ⌊s/12⌋ and the note’s position within that octave using p = s − 12k (0 to 12), then find the two neighbouring scale notes around p, snap to the closer one, and set s = 12k + note. Since both values of f<sub>min</sub> are the note A in different octaves, the scales are stored as semitones above A and the snapped notes land exactly on equal-tempered pitches.  The A natural minor scale {A, B, C, D, E, F, G, A} gives 22 notes over the roll range at about 5.5° each, and the A minor pentatonic scale {A, C, D, E, G, A} gives 16 notes at about 7.5° each.</p>
+<p><strong>Volume mapping.</strong> Tilt is clamped to ±30° due to comfortability of bending your hand that way, and is mapped to 0–1 and squared to give volume:</p>
+<p class="formula"><img src="img/formula_6.svg" alt="v = \left(\frac{30 - \varphi}{60}\right)^{2}"></p>
+<p>Loudness is perceived roughly logarithmically, and, similarly to pitch, with a linear map most of the tilt range would sound nearly full and the audible change would happen in the last few degrees before silence. In this case, squaring is a cheap approximation that spreads the change in volume more evenly.</p>
+<p><strong>Formant filters:</strong> Each formant in our device is an RBJ Audio EQ Cookbook bandpass biquad with constant 0 dB peak gain, at centre f<sub>0</sub> and Q = 8 with the bandwidth = f<sub>0</sub>/Q:</p>
+<p class="formula"><img src="img/formula_7.svg" alt="\omega_0 = \frac{2\pi f_0}{F_s}, \quad \alpha = \frac{\sin\omega_0}{2Q}, \quad b_0 = \frac{\alpha}{1+\alpha},\ b_1 = 0,\ b_2 = -b_0, \quad a_1 = \frac{-2\cos\omega_0}{1+\alpha},\ a_2 = \frac{1-\alpha}{1+\alpha}"></p>
+<p class="formula"><img src="img/formula_8.svg" alt="y_n = b_0 x_n + b_1 x_{n-1} + b_2 x_{n-2} - a_1 y_{n-1} - a_2 y_{n-2}"></p>
+<p>The a<sub>1</sub> term  sets which frequency resonates and a<sub>2</sub> which is just under 1 sets how long it rings. Two filters run in parallel on the same sawtooth sample, F1 and F2, and are mixed as y = y<sub>1</sub> + L<sub>2</sub> y<sub>2</sub>, where L<sub>2</sub> is a per-vowel F2 level. The table below shows the standard published formant tables’ resonant frequencies we used for the filters, as well as the varying F2 levels in order to get the most accurate vowel sounds.</p>
+<table>
+<caption>Table 1. Formant frequencies and F2 level used for each vowel.</caption><tr><th>Vowel</th><th>F1 (Hz)</th><th>F2 (Hz)</th><th>F2 level</th></tr><tr><td>ah</td><td>800</td><td>1150</td><td>0.5</td></tr><tr><td>eh</td><td>400</td><td>2000</td><td>0.7</td></tr><tr><td>ee</td><td>270</td><td>2300</td><td>1.0</td></tr><tr><td>oh</td><td>570</td><td>840</td><td>0.4</td></tr><tr><td>oo</td><td>250</td><td>650</td><td>0.6</td></tr></table>
+<p>In formant mode, we drop the frequency range by an octave because filters can only shape harmonics that exist near f<sub>0</sub>. At a 110 Hz fundamental, harmonics are 110 Hz apart and several fall inside each ~100 Hz-wide formant, but at a higher frequency like 440 Hz for example, they are too sparse and won’t sound enough like the desired vowel.</p>
+<p>In addition to the vowels, the last interval in the formant mode was a sweep of the vowels on a continuous loop. The sweep position u runs from 0 to 5 and advances 8% per 10 ms loop. meaning about 125 ms per vowel. With i = ⌊u⌋ and f = u − i, each parameter is linearly interpolated between vowel i and vowel (i+1) modulo 5. For example F1 = F1<sub>i</sub> + f (F1<sub>i+1</sub> − F1<sub>i</sub>), and the coefficients are recomputed every loop.</p>
+<p><strong>Flex sensor dividers:</strong> Each of the three sensors on the index, middle, and ring fingers forms a divider with a 51 kΩ resistor to ground. The V<sub>out</sub> nodes of the dividers are then connected to the Raspberry Pi’s three ADC channels and read so that as the sensor’s resistance rises as the finger bends the ADC voltage falls, and we get a value we can compare against the thresholds we set to define what constitutes a finger bend.</p>
+<p class="formula"><img src="img/formula_9.svg" alt="V = 3.3\,\text{V}\,\frac{51\,\text{k}\Omega}{R_{flex} + 51\,\text{k}\Omega}, \qquad \text{counts} = \frac{V}{3.3\,\text{V}}\,4095"></p>
+<p>The 51 kΩ value sits near the geometric mean of the flat and bent resistances we measured for the sensors, which maximises the voltage swing.</p>
+<p><strong>Click-free muting/unmuting:</strong> The ramping up and down of the tone when it is turned on and off respectively is something we did not implement in Lab 1 and wanted to make sure we included here. The way it works is that the output is multiplied by a ramp that moves 1/256 per sample, so it fades in or out over 256 samples, or 5.1 ms, instead of jumping, which eliminates the clicking sound.</p>
+<h3 id="logical_structure">Logical Structure</h3>
+<p>The firmware runs at three rates on core 0, and the layers talk only through a handful of <code>volatile</code> globals. A 50 kHz timer-alarm interrupt, which we set to have the highest priority in order to stop the warbled tone resulting from the blocking I2C reads cutting in, handles the audio and advances the DDS phase, generates the sine or the filtered sawtooth, applies the ramp and volume, and writes one sample to the DAC over SPI. A 1 kHz PWM-wrap interrupt reads the IMU over I2C and runs both complementary filters. And lastly, a 100 Hz protothread does everything else which includes reading the flex sensors and button presses, recognising gestures, running the record/playback state machine, computing pitch, volume, and snapping, and recomputing filter coefficients.</p>
+<figure><a href="img/firmware_architecture.svg"><img src="img/firmware_architecture.svg" alt="Firmware architecture: three interrupt rates and the audio output chain." width="760" height="560"></a><figcaption>Figure 3. Firmware architecture: three interrupt rates and the audio output chain.</figcaption></figure>
+<p>The record/playback state machine has four states:</p>
+<ol><li><strong>Idle mode:</strong> This has the live tone playing, and bending the middle and ring fingers starts recording.</li><li><strong>Recording mode:</strong> Every 10 ms the phase increment and whether the tone is on or off are stored. Straightening the fingers or reaching 1000 samples which is equivalent to 10 seconds stops it.</li><li><strong>Recording available:</strong> When recording is done, the tone is muted to let the user know that there is a saved recording available, and bending the two fingers again starts playback.</li><li><strong>Playback mode:</strong> Here the stored samples replace live pitch. The end of the recording or another bend returns the system to idle mode with the tone off to signify that the playback is done.</li></ol>
+<p>One button on the wrist protoboard controls the operation of the different sound modes. A short press lasting about 30 ms to 1 second cycles the audio from theremin tone → A natural minor → A pentatonic when in pure tone mode, and cycles the vowels and the sweep when in formant mode. A 1 second hold toggles between pure tone and formant mode, resets the vowel to “ah”, and switches f<sub>min</sub> between 220 and 110 Hz accordingly.</p>
+<h3 id="hardware_software_tradeoffs">Hardware/Software Tradeoffs</h3>
+<p>The main tradeoff we had to deal with was the limit of three ADC channels, which meant we could only use three flex sensors and fingers. This limited the amount of gesture-based commands we could implement especially since we didn’t want different gestures that bent the same fingers as that could cause instructions to clash, and the middle and ring fingers share tendons so combining them in a command was the most reliable method. As a result, we had to use a button in order to establish a wider range of commands.</p>
+</section>
+<section id="design">
+<h2>Program and Hardware Design</h2>
+<h3 id="program_details">Program Details</h3>
+<p>The program is one C file built with the Pico SDK and the course protothreads library. Appendix E has the full listing, but the main pieces are discussed here below.</p>
+<p>The <code>alarm_irq</code> audio interrupt running at 50 kHz re-arms hardware alarm 0 for 20 µs later, moves <code>ramp_amplitude</code> one step toward on or off, advances the phase accumulator, and builds one sample. In pure tone mode it looks up the sine table, while in formant mode it runs the two biquads on the sawtooth, mixes them with <code>f2_level</code>, scales by ramp and volume, and clamps to ±2047. The sample is then offset by 2048, OR-ed with the DAC’s channel-A control bits, and written over SPI at 20 MHz. GPIO 2 goes high on entry and low on exit so the interrupt’s duration can be measured on an oscilloscope.</p>
+<p>In addition, the IMU interrupt reads the MPU-6050 and updates <code>theta</code>and <code>volume</code> according to the logic discussed in <em>Background Maths</em>. At start-up both filters are initialised from the accelerometer, so the glove reads the correct angle immediately even if it is powered on tilted. Then the control thread <code>protothread_ADC</code> deals with all the operations of the program.</p>
+<p>Some parts that were tricky to write were gestures that fire once and have two roles. A raw “finger is bent” reading repeats every 10 ms and is noisy near the threshold, so we gave each gesture separate bent and straight thresholds for hysteresis, and established that they must be held for several loops-- 50 ms for the index finger and 150 ms for middle + ring-- and set a one-shot flag that clears only when the finger straightens. Our first gesture set used a fist to record, which conflicted with the index-finger tone toggle, so we moved record/playback to the middle and ring fingers to remove the conflict. Similarly, timing was also a main tool in the button implementation and determining whether a press was a short or long one. A short press cannot be recognised when the button goes down because the code does not yet know how long it will be held. So our logic counts loops while it’s pressed, fires the long-press action once at exactly 100 loops which happens after one second, and acts on a short press only on release and only if the long press did not fire. A flag that gets cleared on release stops the long press from also counting as a short one.</p>
+<h3 id="hardware_details">Hardware Details</h3>
+<p>The electronics include three flex sensors stitched along the fingers of a nylon glove, a half-size protoboard strapped to the wrist, an IMU glued on a cardboard plate and attached on the back of the hand on the glove, a 3D-printed speaker case, and a 3xAAA battery pack with an on/off switch. All these components are attached by velcro strips which were sewn into an arm sleeve and the back of the glove, so that they can be detached to make wearing and removal easier. Below are the parts list and wiring table to give a full picture of the hardware involved (Appendix C has the complete wiring schematic).</p>
+<table>
+<caption>Table 2. Parts list.</caption><tr><th>Part</th><th>Quantity</th><th>Notes</th></tr><tr><td>Raspberry Pi Pico 2 (RP2350)</td><td>1</td><td>In female headers on the protoboard so it can be removed.</td></tr><tr><td>MCP4822 12-bit dual SPI DAC</td><td>1</td><td>In an 8-pin socket with a 0.1 µF decoupling capacitor on channel A.</td></tr><tr><td>MPU-6050 IMU breakout</td><td>1</td><td>Powered from GPIO 13 so it can be power-cycled at boot.</td></tr><tr><td>Resistive flex sensors, 2.2 in (Adafruit 1070)</td><td>3</td><td>Index, middle, and ring finger</td></tr><tr><td>51 kΩ resistor</td><td>3</td><td>Lower half of each flex divider</td></tr><tr><td>0.1 µF capacitor</td><td>3</td><td>Each flex divider node to analog ground</td></tr><tr><td>PAM8302 class-D amplifier (Adafruit 2130)</td><td>1</td><td>2.5 W mono with an on-board volume trim pot</td></tr><tr><td>8 Ω, 1 W mini oval speaker (Adafruit 3923)</td><td>1</td><td>Housed in the 3D-printed case</td></tr><tr><td>3×AAA battery holder with switch (Adafruit 727)</td><td>1</td><td>About 4.5 V</td></tr><tr><td>1N5817 Schottky diode</td><td>1</td><td>Battery to VSYS on the Pico</td></tr><tr><td>Tactile push button</td><td>1</td><td>Mode/vowel button on GPIO 15</td></tr><tr><td>Half-size Perma-Proto board</td><td>1</td><td>Main board</td></tr><tr><td>Glove, Velcro straps, cardboard</td><td>—</td><td>Used for mounting</td></tr></table>
+<p>The 3D printed speaker case was developed in Fusion 360 and is made up of a 66 × 30 × 15.6 mm base with a sealed speaker chamber, grille, and wire exit, and a 66 × 48 × 2.4 mm lid with slots for a 27 mm Velcro strap.</p>
+<figure><a href="img/speaker_case.jpg"><img src="img/speaker_case.jpg" alt="3D-printed speaker case with the 8 Ω speaker and PAM8302 amplifier, and the lid with its Velcro strap slots." width="584" height="314"></a><figcaption>Figure 4. 3D-printed speaker case with the 8 Ω speaker and PAM8302 amplifier, and the lid with its Velcro strap slots.</figcaption></figure>
+<table>
+<caption>Table 3. Pico pin connections.</caption><tr><th>Pico pin</th><th>Connects to</th><th>Purpose</th></tr><tr><td>GPIO 5 / 6 / 7</td><td>DAC CS / SCK / SDI</td><td>SPI0 to the MCP4822</td></tr><tr><td>DAC VOUTA</td><td>PAM8302 A+</td><td>Audio out (A− to ground)</td></tr><tr><td>GPIO 8 / 9</td><td>IMU SDA / SCL</td><td>I2C0</td></tr><tr><td>GPIO 13</td><td>IMU VCC</td><td>IMU power, 12 mA drive strength</td></tr><tr><td>GPIO 26 / 27 / 28</td><td>Index / middle / ring divider nodes</td><td>ADC channels 0 / 1 / 2</td></tr><tr><td>GPIO 15</td><td>Button to ground</td><td>Internal pull-up, active low</td></tr><tr><td>GPIO 2</td><td>Test point</td><td>Audio interrupt timing</td></tr><tr><td>GPIO 23</td><td>Internal</td><td>Driven high to force the on-board regulator into PWM mode for lower ripple and noise.</td></tr><tr><td>VSYS</td><td>Diode cathode, PAM8302 VIN</td><td>Battery power</td></tr><tr><td>RUN</td><td>Reset button to ground</td><td>To restart without unplugging and BOOTSEL.</td></tr></table>
+<figure><a href="img/breadboard_prototype.jpg"><img src="img/breadboard_prototype.jpg" alt="Final breadboard prototype before moving the circuit to the protoboard." width="1400" height="1106"></a><figcaption>Figure 5. Final breadboard prototype before moving the circuit to the protoboard.</figcaption></figure>
+<figure><a href="img/full_device_arm_sleeve.jpg"><img src="img/full_device_arm_sleeve.jpg" alt="All parts of the device laid out: glove with flex sensors and IMU, wrist protoboard, speaker case, battery pack, and arm sleeve with stitched Velcro straps." class="tall" width="853" height="1400"></a><figcaption>Figure 6. All parts of the device laid out: glove with flex sensors and IMU, wrist protoboard, speaker case, battery pack, and arm sleeve with stitched Velcro straps.</figcaption></figure>
+<h3 id="code_and_designs_from_others">Code and Designs from Others</h3>
+<ul><li><strong>V. Hunter Adams, ECE 4760/5730 -</strong> Our code built off the DDS-to-MCP4822 and MPU-6050 demos provided by professor Adams . We also make use of the course’s<strong> </strong>protothreads library <code>pt_cornell_rp2040_v1_4.h</code> for our cooperative thread.</li><li><strong>Robert Bristow-Johnson, Audio EQ Cookbook -</strong> This was used for the bandpass biquad formulas to design our formant filters.</li><li><strong>Peterson and Barney (1952) -</strong> This is where we got our starting formant frequencies, and then tuned for “oh” and “oo” so they could be differentiated more.</li></ul>
+<h3 id="things_we_tried_that_did_not_work">Things We Tried that Did Not Work</h3>
+<ul><li>We initially tried using an LM386 amplifier for the audio<strong>.</strong> We tested its circuit on the breadboard where it was limited to about 3.5 V peak-to-peak, and found that it got clipped on the 30 Ω speaker we initially tested. Changing to a 4 Ω speaker, which was much larger than what we wanted to use, removed the clipping, but the audio sounded very screechy at higher volumes and had a constant cricket-like noise in the background. The noise disappeared only when we tested powering it with a bench supply, which pointed to USB VBUS noise as the issue. These issues, plus the fact that several large, electrolytic capacitors were needed for its circuit which would not fit the protoboard made this amplifier choice unfeasible, and we replaced it with the PAM8302 which did not need any extra components and sounded great with a small-sized 8 Ω speaker instead.</li><li>Some commands we initially set turned out to not be fitting such as holding the index finger to mute. Keeping that finger bent while the others are straight could be difficult for many users, and it also did not flow with the tone being turned off after recording or playback because the index finger might be straight at that instant. Additionally, the fist gesture to record was changed because it conflicted with the index-finger toggle.</li><li><strong>In</strong> formant mode, we initially also had it start at 220 Hz with Q = 5, but the vowels were hard to hear. Changing Q to 8 and starting an octave lower made them clearer. Also, the “oh” and “oo” vowels with their first two resonant frequencies at 450/800 and 300/870 Hz respectively, had them sounding almost the same through two filters since they were so close. Moving “oh” to 570/840 Hz and “oo” to 250/650 Hz with a per-vowel F2 level instead separated them.</li></ul>
+<h3 id="use_of_ai">Use of AI</h3>
+<p>We used the AI assistant Claude (Anthropic) during the project as a tutor, reviewer, and debugging partner. We asked it early on not to write the firmware for us, so for most features it explained the concept and sometimes gave pseudocode, and then we wrote and tested the code. It was used in these ways:</p>
+<ol><li><strong>Explaining concepts:</strong> The sawtooth from the phase accumulator, exponential pitch and squared volume mapping, semitones and scale arrays, formants and biquad bandpass filters, linear interpolation for the sweep, and the RP2350’s switching regulator mode.</li><li><strong>Reviewing our code:</strong> It found bugs that would cause the program not to operate the way we intended or compile at all that we then fixed ourselves.</li><li><strong>Hardware debugging:</strong> LM386 noise and clipping, the frozen thread which was traced to IMU solder joints, and the formant-mode dropouts.</li><li><strong>Planning:</strong> It helped us with the protoboard layout and soldering order, as well as deciding on the best battery and speaker choice. Its layout suggestions contained mistakes where it planned sensor wires and capacitors to be placed in unfeasible positions under the Pico’s header, and the wrong pin count for our IMU board, so we made sure to review all its suggestions and correct them when necessary.</li></ol>
+<p>Every suggestion was tested on the hardware before we kept it, and several were rejected or changed after testing.</p>
+</section>
+<section id="results">
+<h2>Results</h2>
+<p>The finished glove plays continuously on batteries, responds to wrist and finger movement with no audible lag, and runs all five features of pitch, volume, gestures, record/playback, and both sound modes.</p>
+<h3 id="test_data">Test Data</h3>
+<p>For the flex sensors, we taped them to their respective fingers and measured each one’s resistance in different orientations with a multimeter to get a sense of the range of values and to determine the voltage divider’s resistor value. The sensors and the circuit were then connected to the ADC and read at different bends again to decide the thresholds we were going to use in the code, and the last three columns in the table below are the ADC readings their resistances gave through the 51 kΩ divider.</p>
+<table>
+<caption>Table 4. Flex sensor resistances, expected ADC counts, and the thresholds used in the code.</caption><tr><th>Sensor</th><th>Flat</th><th>Half bent</th><th>Full fist</th><th>Expected ADC counts: flat / half / fist</th><th>Bent / straight thresholds in code</th></tr><tr><td>Index</td><td>27.7 kΩ</td><td>47.2 kΩ</td><td>60.9 kΩ</td><td>2650 / 2130 / 1860</td><td>2000 / 2400</td></tr><tr><td>Middle</td><td>32.7 kΩ</td><td>54.8 kΩ</td><td>71.0 kΩ</td><td>2500 / 1970 / 1710</td><td>2170 / 2405</td></tr><tr><td>Ring</td><td>27.5 kΩ</td><td>43.0 kΩ</td><td>59.9 kΩ</td><td>2660 / 2220 / 1880</td><td>2330 / 2550</td></tr></table>
+<p>Each sensor swings by roughly 750–800 counts between flat and a full fist, far more than the ADC’s noise of a few counts. The gap of 220–400 counts between each bent and straight threshold is the hysteresis that stops a finger near the threshold from toggling repeatedly.</p>
+<p><strong>Scope measurements.</strong> We verified the 5 ms on/off ramp on the oscilloscope at the DAC output: the sine fades in and out smoothly with no step.</p>
+<ul><li><strong>Ramp at VOUTA: </strong>When the index finger turns the tone on, the output grows from silence to full amplitude in about one division, or 4–5 ms. This matches the designed 5.1 ms ramp of 256 steps at 50 kHz, and there is no step at the start so the speaker does not click.<figure><a href="img/scope_ramp_vouta.jpg"><img src="img/scope_ramp_vouta.jpg" alt="Ramp at VOUTA with 4 ms/div on the oscilloscope. The tone fades in over about 5 ms with no step." width="1400" height="873"></a><figcaption>Figure 7. Ramp at VOUTA with 4 ms/div on the oscilloscope. The tone fades in over about 5 ms with no step.</figcaption></figure></li><li><strong>Audio interrupt on GPIO 2: </strong>The pin goes high when the interrupt starts and low when it ends. The pulses are 20 µs apart (50 kHz) and about 2.5 µs wide, so in pure tone mode the audio interrupt uses only about 12% of its 20 µs budget which is good.<figure><a href="img/scope_audio_isr_gpio2.jpg"><img src="img/scope_audio_isr_gpio2.jpg" alt="Audio interrupt on GPIO 2 with 4 µs/div. ~2.5 µs pulses every 20 µs." width="1400" height="847"></a><figcaption>Figure 8. Audio interrupt on GPIO 2 with 4 µs/div. ~2.5 µs pulses every 20 µs.</figcaption></figure></li><li><strong>IMU interrupt on GPIO 14:</strong> The pin toggles once per interrupt, and in Figure 9 the edges are 1 ms apart which confirms the IMU is read at 1 kHz.<figure><a href="img/scope_imu_interrupt_gpio14.jpg"><img src="img/scope_imu_interrupt_gpio14.jpg" alt="IMU interrupt on GPIO 14 with 1 ms/div. One toggle per interrupt and the edges are 1 ms apart." width="1400" height="899"></a><figcaption>Figure 9. IMU interrupt on GPIO 14 with 1 ms/div. One toggle per interrupt and the edges are 1 ms apart.</figcaption></figure></li><li><strong>Sine and sawtooth at VOUTA:</strong> Both waveforms are clean with a period of about 1.2 ms (roughly 800 Hz). The fainter traces behind each are earlier sweeps at slightly different pitches because the hand moved while the scope was capturing.<figure><a href="img/scope_sine.jpg"><img src="img/scope_sine.jpg" alt="Sine wave at VOUTA in pure tone mode with 400 µs/div." width="1225" height="755"></a><figcaption>Figure 10. Sine wave at VOUTA in pure tone mode with 400 µs/div.</figcaption></figure><figure><a href="img/scope_sawtooth.jpg"><img src="img/scope_sawtooth.jpg" alt="Sawtooth wave at VOUTA with 400 µs/div." width="1269" height="710"></a><figcaption>Figure 11. Sawtooth wave at VOUTA with 400 µs/div.</figcaption></figure></li></ul>
+<h3 id="speed_of_execution">Speed of execution</h3>
+<p>The three layers of the code keep audio smooth while sensing and gestures run in the background. Audio is never late because its interrupt pre-empts everything else.</p>
+<table>
+<caption>Table 5. Rates and delays of each stage of the program.</caption><tr><th>Stage</th><th>Rate or delay</th><th>Effect on the player</th></tr><tr><td>Audio sample DDS interrupt</td><td>Every 20 µs (50 kHz)</td><td>Continuous audio with no gaps.</td></tr><tr><td>IMU reading and filtering</td><td>Every 1 ms (1 kHz)</td><td>Pitch and volume follow the hand smoothly.</td></tr><tr><td>Control thread</td><td>Every 10 ms (100 Hz)</td><td>Pitch and volume update 100 times a second.</td></tr><tr><td>Tone on/off fade</td><td>5.1 ms</td><td>No clicks</td></tr><tr><td>Index-finger toggle</td><td>50 ms hold</td><td>Feels instant</td></tr><tr><td>Record / play gesture</td><td>150 ms hold</td><td>Short enough to feel responsive, long enough to ignore accidental bends.</td></tr><tr><td>Button long press</td><td>1 s hold</td><td>Deliberate so modes are not changed by accident.</td></tr></table>
+<p>There is no audible hesitation or stepping when rolling the wrist in theremin mode. Earlier in development, the blocking I2C read inside the IMU interrupt would disrupt the DDS interrupt which made the tone warble. This was diagnosed by zooming out the scope of the audio ISR which exposed a gap in its scope values every 1 ms; the length of the IMU interrupt’s read. After raising the audio interrupt’s priority, the warble disappeared.</p>
+<h3 id="safety">Safety</h3>
+<ul><li><strong>Low voltage only:</strong> The whole glove runs from three AAA cells which is about 4.5 V. There are no mains connections and nothing on the glove exceeds the battery voltage.</li><li><strong>Power protection:</strong> The 1N5817 Schottky diode connected to the battery stops the USB’s 5 V from back-feeding the batteries in case they are left on when the Pico is plugged into a computer during code compilation. The battery holder has its own on/off switch as well.</li><li><strong>Insulation and mounting:</strong> The protoboard is hot-glued to a cardboard backing with Velcro straps and attached to an arm sleeve so no solder joints touch the skin. The IMU is also glued to a cardboard plate and attached to the back of the gloves by Velcro. The arm in use is fully covered by the gloves and arm sleeve to which the other parts are attached, so no bare skin is exposed.</li><li><strong>Hearing:</strong> The PAM8302’s trim pot was used to cap the maximum volume, the code clamps every sample to the DAC’s range, and the tone starts at a moderate level when the hand is level.</li></ul>
+<h3 id="usability">Usability</h3>
+<p>The basic instrument is easy to pick up and understand that rolling the wrist controls pitch and tilting controls volume, and the scale-snapping modes let a beginner play recognisable tunes. Something that would take practice is remembering which of the several modes the glove is in since there is no display. Additionally, the gloves might be a bit difficult to put on as you have to be careful to not damage the stitching of the sensors.</p>
+</section>
+<section id="conclusions">
+<h2>Conclusions</h2>
+<p>The glove met every goal we set including the stretch goal. Wrist roll controls pitch, hand tilt controls volume, finger gestures toggle the tone and record and play back, and the formant filter makes recognisable vowels. It also gained features we had not planned such as scale snapping in two scales and an automatic vowel sweep.</p>
+<h3 id="results_compared_with_our_expectations">Results Compared with Our Expectations</h3>
+<p>The motion controls worked better than expected. The exponential pitch map and squared volume curve made the glove feel like an instrument rather than a sensor read-out, and the complementary filter needed no calibration. The gestures took more iteration than expected because getting them to fire exactly once without conflicting with each other required hysteresis, hold times, and a redesign of the muting/unmuting and record gestures.</p>
+<p>The formant mode was the part closest to its limits. Two filters make clear “ah”, “eh”, and “ee” sounds, but “oh” and “oo” were still fairly close even with the modifications. Audio hardware also took longer than planned, because the first amplifier had to be replaced.</p>
+<h3 id="what_we_would_do_differently">What We Would Do Differently</h3>
+<ul><li><strong>Make the board earlier</strong> because moving off the breadboard sooner would have exposed some wiring and component problems more in advance. Additionally, we might have had time to make a small printed circuit board instead which would be sturdier than a protoboard on a strap.</li><li><strong>Add feedback</strong> through a small display showing the current mode, scale, and vowel.</li><li><strong>Improve the vowels</strong> by adding a third formant filter, using a constant bandwidth instead of a constant Q, and storing the vowel in recordings so playback can “talk”.</li><li><strong>Add snapping hysteresis</strong> so the pitch cannot flicker between two notes when the wrist rests on a boundary.</li></ul>
+</section>
+<section id="permissions">
+<h2>Appendix A: Permissions</h2>
+<p>The group approves this report for inclusion on the course website.</p>
+<p>The group approves the video for inclusion on the course Youtube channel.</p>
+</section>
+<section id="contributions">
+<h2>Appendix B: Tasks by Team Member</h2>
+<h3>Joelle Iyasele (joi3)</h3>
+<p>Material search; sensor measurement/stitching.</p>
+<h3>Chizbel Oham (eo329)</h3>
+<p>Concept and design; progress reports; firmware: DDS audio, IMU filters, pitch and volume mapping, gestures, record/playback, button logic, scale snapping, formant filters, and vowel sweep; sensor measurement and calibration; amplifier testing; protoboard design and soldering; glove assembly and sensor and arm sleeve stitching; speaker case printing; device testing, video editing, and report.</p>
+<h3>Leo Zhuang (qz428)</h3>
+<p>Design brainstorm; concept research.</p>
+</section>
+<section id="schematic">
+<h2>Appendix C: Schematic and wiring</h2>
+<figure><a href="img/schematic.svg"><img src="img/schematic.svg" alt="Full circuit schematic. Net labels in bold join wires with the same name." width="760" height="744"></a><figcaption>Figure 12. Full circuit schematic. Net labels in bold join wires with the same name.</figcaption></figure>
+<p>Wires that end in the same bold net label (VSYS, 3V3, AUDIO, FLEX_I/M/R, AGND) are connected, and Pico pin numbers are in brackets.</p>
+</section>
+<section id="references">
+<h2>Appendix D: References</h2>
+<p><strong>Data sheets</strong></p>
+<ul><li><a href="https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf">RP2350 datasheet</a>, Raspberry Pi</li><li><a href="https://datasheets.raspberrypi.com/pico/pico-2-datasheet.pdf">Raspberry Pi Pico 2 datasheet</a></li><li><a href="https://ww1.microchip.com/downloads/en/DeviceDoc/20002249B.pdf">MCP4802/4812/4822 datasheet</a>, Microchip</li><li><a href="https://invensense.tdk.com/wp-content/uploads/2015/02/MPU-6000-Datasheet1.pdf">MPU-6000/MPU-6050 product specification</a>, InvenSense/TDK</li><li><a href="https://www.diodes.com/assets/Datasheets/PAM8302A.pdf">PAM8302A datasheet</a>, Diodes Incorporated</li><li><a href="https://docs.rs-online.com/30c3/0900766b80e31a92.pdf">Flex sensor datasheet</a>, Spectra Symbol</li></ul>
+<p><strong>Vendor sites</strong></p>
+<ul><li><a href="https://www.adafruit.com/product/2130">Adafruit PAM8302 mono class-D amplifier (product 2130)</a></li><li><a href="https://www.adafruit.com/product/3923">Adafruit mini oval speaker, 8 Ω 1 W (product 3923)</a></li><li><a href="https://www.adafruit.com/product/727">Adafruit 3×AAA battery holder with switch (product 727)</a></li></ul>
+<p><strong>Code and designs borrowed from others</strong></p>
+<ul><li>V. Hunter Adams, <a href="https://ece4760.github.io/">ECE 4760/5730 course materials</a>: DDS-to-MCP4822 example, MPU-6050 demo, and protothreads library.</li></ul>
+<p><strong>Background sites and papers</strong></p>
+<ul><li>R. Bristow-Johnson, <a href="https://www.w3.org/TR/audio-eq-cookbook/">Audio EQ Cookbook</a> for the biquad bandpass formulas.</li><li>G. E. Peterson and H. L. Barney, “Control methods used in a study of the vowels,” <em>Journal of the Acoustical Society of America</em> 24(2), 1952 (<a href="https://doi.org/10.1121/1.1906875">doi</a>)</li><li><a href="https://en.wikipedia.org/wiki/Wired_glove">Wired glove</a> and <a href="https://en.wikipedia.org/wiki/Mi.Mu_Gloves">Mi.Mu Gloves</a>, Wikipedia</li></ul>
+</section>
+<section id="code">
+<h2>Appendix E: Program listing</h2>
+<p>The full program is also available as a separate file at <a href="code/final_project.c">final_project.c</a>.</p>
+<h3>final_project.c</h3>
+<pre><code>/**
+ * This code used portions of sample code from V. Hunter Adams (vha3@cornell.edu) 
+ * https://github.com/vha3/Hunter-Adams-RP2040-Demos
+ * 
+ * Chizbel Oham (eo329@cornell.edu)
+ * Gesture-Controlled Synthesizer Glove: 
+ * It features pitch/volume control using an IMU, flex-sensor gestures, 
+ * recording/playback, scale snapping, and a formant vowel filter.
+ * 
+ * HARDWARE CONNECTIONS 
+ * - GPIO5/6/7 → DAC CS/SCK/MOSI
+ * - GPIO8/9 → IMU SDA/SCL
+ * - GPIO13 → IMU power
+ * - GPIO15 → Button
+ * - GPIO26/27/28 → Index/Middle/Ring finger flex sensors
+ * - GPIO2 → ISR timing
+ * - GPIO23 → SMPS mode
+ */
+
+
+// Include standard libraries
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;math.h&gt;
+#include &lt;string.h&gt;
+// Include PICO libraries
+#include &quot;pico/stdlib.h&quot;
+// Include hardware libraries
+#include &quot;hardware/pwm.h&quot;
+#include &quot;hardware/irq.h&quot;
+#include &quot;hardware/adc.h&quot;
+#include &quot;hardware/i2c.h&quot;
+#include &quot;hardware/clocks.h&quot;
+#include &quot;hardware/sync.h&quot;
+// Include custom libraries
+#include &quot;mpu6050.h&quot;
+#include &quot;pt_cornell_rp2040_v1_4.h&quot;
+
+//// Includes from DDS code: //////////////////////
+#include &quot;hardware/spi.h&quot; 
+
+// Use GPIO13 for IMU power cycle:
+#define power_IMU 13
+
+// Arrays in which raw measurements will be stored
+fix15 acceleration[3], gyro[3];
+
+// Some paramters for PWM 
+#define WRAPVAL 6000 
+#define CLKDIV  25.0 
+uint slice_num ;
+
+#define ALPHA 0.9 // For low-passing ax and az.
+
+volatile float comp_angle; // Complementary angle for pitch change using wrist roll.
+volatile float volume_comp_angle; // The complementary angle for volume control which is based on the y-component of the accelerometer and x-component of the gyroscope.
+volatile float theta; 
+volatile float volume; 
+
+// Initialise the filtered components to the values they would have when the IMU is flat and stationary.
+volatile float az_filtered = 1.0f;
+volatile float ax_filtered = 0.0f;
+volatile float ay_filtered = 0.0f;
+
+// Interrupt service routine
+void on_pwm_wrap() {
+    float y_gyro_angle_delta;
+    float x_gyro_angle_delta;
+    float accel_angle;
+    float volume_accel_angle;
+
+    // Clear the interrupt flag that brought us here
+    pwm_clear_irq(pwm_gpio_to_slice_num(5));
+
+    // Read the IMU
+    mpu6050_read_raw(acceleration, gyro);
+
+    // Complementary Filter for Pitch Control:
+    // Get the x and z components of the accelerometer:
+    float ax_float = fix2float15(acceleration[0]);
+    float az_float = fix2float15(acceleration[2]); 
+
+    // Lowpass ax and az before atan: fout[n] = (ALPHA * fout[n - 1]) + ((1 - ALPHA) * input))
+    ax_filtered = (ALPHA*ax_filtered) + ((1-ALPHA)*ax_float);
+    az_filtered = (ALPHA*az_filtered) + ((1-ALPHA)*az_float);
+
+    // Get the y component of the gyroscope:
+    float gy_float = fix2float15(gyro[1]);
+    // Gyro angle delta = gyro measurement * delta_t
+    float delta_t = 0.001; // seconds
+    y_gyro_angle_delta = -gy_float*delta_t; // Positive angle change occurs when rotating about the -y axis, hence the negative sign.
+    // Acceleration angle = atan(ax/az) * 180/pi
+    accel_angle = atan2f(ax_filtered, az_filtered)*(180.0f/M_PI);
+    // Comp angle = ((comp_angle + gyro_angle_delta)*0.999) + (accel_angle*0.001)
+    comp_angle = ((comp_angle+y_gyro_angle_delta)*0.999f) + (accel_angle*0.001f);
+    // Gyro weight = 0.999 -&gt; High passes gyro guess to trust over short term.
+    // Accelerometer weigth = 0.001 -&gt; Low passes accelerometer guess to trust over long term.
+    theta = comp_angle;
+    // We initially clamped theta to [-90, 90] degrees, but the wrist only really rotates comfortably from [-60, 60],
+    // so we changed the range to that.
+    if (theta &lt; -60.0f){
+        theta = -60.0f;
+    }
+    else if (theta &gt; 60.0f){
+        theta = 60.0f;
+    }
+
+    // Complementary Filter for Volume Control:
+    // Get the y component of the accelerometer:
+    float ay_float = fix2float15(acceleration[1]);
+
+    // Lowpass ay before atan: fout[n] = (ALPHA * fout[n - 1]) + ((1 - ALPHA) * input))
+    ay_filtered = (ALPHA*ay_filtered) + ((1-ALPHA)*ay_float);
+
+    // Get the x component of the gyroscope:
+    float gx_float = fix2float15(gyro[0]);
+    // Gyro angle delta = gyro measurement * delta_t
+    x_gyro_angle_delta = gx_float*delta_t; // Positive volume change occurs when rotating about the +x axis.
+    // Acceleration angle = atan(ay/az) * 180/pi
+    volume_accel_angle = atan2f(ay_filtered, az_filtered)*(180.0f/M_PI);
+    // Comp angle = ((comp_angle + gyro_angle_delta)*0.999) + (accel_angle*0.001)
+    volume_comp_angle = ((volume_comp_angle+x_gyro_angle_delta)*0.999f) + (volume_accel_angle*0.001f);
+    volume = volume_comp_angle;
+    // Clamp to comfortable range of [-30, 30] degrees for volume control.
+    if (volume &lt; -30.0f){
+        volume = -30.0f;
+    }
+    else if (volume &gt; 30.0f){
+        volume = 30.0f;
+    }
+}
+
+/////////////////////  DDS Code: ///////////////////////////////////////////////
+// Low-level alarm infrastructure we&#x27;ll be using 
+#define ALARM_NUM 0 
+#define ALARM_IRQ timer_hardware_alarm_get_irq_num(timer_hw, ALARM_NUM) 
+
+//DDS parameters 
+#define two32 4294967296.0 // 2^32 
+#define Fs 50000 // 50 kHz sample rate 
+#define DELAY 20 // 1/Fs (in microseconds) 
+
+// Formant filter variables:
+#define FORMANT_Q 8.0f // Quality factor, determines the filter&#x27;s sharpness: higher = narrower and more resonant.
+#define VOWEL_BUTTON 15 // GPIO 15 to cycle through the vowels in order in formant mode, or through the pitch style in pure tone mode. One second hold toggles between modes.
+#define SWEEP_RATE 0.08f // Move 8% towards the next vowel every loop. At 10ms per loop that means ~125 ms to get to the next vowel and ~0.6s for a full sweep.
+volatile bool formant = false; // Flag to indicate if the formant filter is on or off.
+volatile float f1_b0, f1_b1, f1_b2, f1_a1, f1_a2; // Bandpass filter 1&#x27;s coefficients for the first formant filter after they are divided by a0.
+volatile float f2_b0, f2_b1, f2_b2, f2_a1, f2_a2; // Bandpass filter 2&#x27;s coefficients for the second formant filter after they are divided by a0.
+// For the vowels &quot;ah&quot;, &quot;eh&quot;, &quot;ee&quot;, &quot;oh&quot;, &quot;oo&quot;:
+volatile int vowel = 0; // Flag to indicate which vowel is currently selected starting at &quot;ah&quot;.
+const float F1_freqs[5] = {800.0f, 400.0f, 270.0f, 570.0f, 250.0f}; // Resonant frequencies for the first formant filter in Hz.
+const float F2_freqs[5] = {1150.0f, 2000.0f, 2300.0f, 840.0f, 650.0f}; // For the second formant filter.
+const float F2_levels[5] = {0.5f, 0.7f, 1.0f, 0.4f, 0.6f}; // Strength of second formant filter for each vowel to get more accurate sounds. 
+volatile float f2_level = 0.5f; // Give a starting value. 
+// The DDS units: 
+volatile unsigned int phase_accum_main; // accumulator for the main DDS 
+volatile unsigned int phase_incr_main; 
+
+// For Volume:
+volatile float volume_scale = 1.0;
+
+// For pitch:
+// The core frequency range for everyday human interactions is 250 Hz - 4000 Hz, 
+// but ears are most sensitive between 2000 Hz - 5000 Hz, so we want to keep the range between ~250 - 2000 Hz.
+// Concert pitch is 440 Hz (A4), so we can get two octaves that stay in our desired range starting with this pitch.
+// To get more of a range we start at 220 Hz instead, which allows us three octaves.
+volatile float f_min = 220; // Frequency range in pure tone mode is [220 Hz, 1760 Hz] and [110 Hz, 880 Hz] in formant mode.
+volatile float octaves = 3.0;
+volatile int pitch_mode = 0; // 0 = smooth pitch, 1 = A natural minor, 2 = A minor pentatonic.
+const int natural_minor_scale[8] = {0, 2, 3, 5, 7, 8, 10, 12}; // A natural minor scale (A, B, C, D, E, F, G, A).
+const int pentatonic_scale[6] = {0, 3, 5, 7, 10, 12}; // A minor pentatonic scale (A, C, D, E, G, A). Each note&#x27;s distance in semitones above A (f_min) within one octave.
+const int *scale = natural_minor_scale; // Pointer to the current scale array starting with the natural minor scale.
+int scale_len = 8; // Length of the starting scale array.
+
+// ADC parameters 
+#define LED_PIN 25 
+#define ADC_INDEX 26 
+#define ADC_MIDDLE 27 
+#define ADC_RING 28 
+#define ADC_INDEX_CHAN 0 
+#define ADC_MIDDLE_CHAN 1 
+#define ADC_RING_CHAN 2 
+
+// Tone constants
+#define INDEX_BENT 2000 // 2350 // Index finger is considered bent if ADC value is less than this and the tone is turned off.
+#define INDEX_STRAIGHT 2400 // 2555 // Index finger is considered straight if ADC value is more than this and the tone is turned back on.
+#define MID_BENT 2170 // Middle finger considered bent if ADC value is less than this.
+#define MID_STRAIGHT 2405 // Middle finger considered straight if ADC value is more than this.
+#define RING_BENT 2330
+#define RING_STRAIGHT 2550
+#define RAMP_STEP (1.0f/256.0f) // Step multiplier for ramping tone off/on.
+
+// SPI data 
+uint16_t DAC_data ; // output value 
+
+//DAC parameters 
+// A-channel, 1x, active 
+#define DAC_config_chan_A 0b0011000000000000 
+// B-channel, 1x, active 
+#define DAC_config_chan_B 0b1011000000000000 
+
+//SPI configurations 
+#define PIN_CS   5 
+#define PIN_SCK  6 
+#define PIN_MOSI 7 
+#define SPI_PORT spi0 
+
+//GPIO for timing the ISR 
+#define ISR_GPIO 2 
+
+// DDS sine table 
+#define sine_table_size 256 
+volatile int sin_table[sine_table_size] ; 
+
+// Set limit of recording to 10 secs. At 100 Hz, this means the maximum number of samples per recording  
+// (or in other words, the maximum length of the recording array) is 1000 samples. 
+#define max_rec_samples 1000 // At 100 Hz this gives 10 seconds of recording time allowed. 
+#define gesture_held_loops 15 // With 10 ms yield, this checks if the middle &amp; ring finger bent gesture has been held for at least 150 ms to count it. 
+#define idx_gesture_held_loops 5 // For the index finger bent gesture, check if it has been held for at least 50 ms to count it since it&#x27;s just a toggle for tone. 
+
+volatile bool tone_on = true; // Make the system boot with the tone generator on. 
+volatile bool is_playing = false; // Flag to indicate if playback is in progress. 
+
+// There are four modes of operation: 
+enum Mode {idleMode, recordMode, record_availMode, playingMode};
+volatile enum Mode currentMode = idleMode; // Variable to store the current mode, start in idleMode. 
+
+unsigned int recorded_phase[max_rec_samples]; // Array to store the recorded phase increment (pitch) for each 10 ms loop.
+volatile bool recorded_tone[max_rec_samples]; // Array to keep track of whether the tone was on (true) or muted (false) for each 10 ms loop. 
+volatile int recording_length; // Number of samples in the recording. 
+volatile int recording_array_index = 0; // Index to keep track of the number of samples recorded. 
+volatile int playback_array_index = 0; // Index to keep track of the number of samples played back. 
+
+
+// Alarm ISR 
+static void alarm_irq(void) { 
+    // Assert a GPIO when we enter the interrupt 
+    gpio_put(ISR_GPIO, 1) ; 
+    // Clear the alarm irq 
+    hw_clear_bits(&amp;timer_hw-&gt;intr, 1u &lt;&lt; ALARM_NUM); 
+    // Reset the alarm register 
+    timer_hw-&gt;alarm[ALARM_NUM] = timer_hw-&gt;timerawl + DELAY ; 
+
+    // Fractional multiplier for ramping tone down/up to prevent clicking when it&#x27;s turned off/on. It ranges from [0.0, 1.0].
+    static float ramp_amplitude = 1.0; 
+    int sawtooth; // Variable to hold the sawtooth wave for the formant filter.
+    static float x1 = 0.0f, x2 = 0.0f, y1 = 0.0f, y2 = 0.0f; // Variables to hold the previous two input and output samples for the first formant filter.
+    static float x1_2 = 0.0f, x2_2 = 0.0f, y1_2 = 0.0f, y2_2 = 0.0f; // For the second formant filter.
+
+    if (tone_on){
+        ramp_amplitude += (RAMP_STEP); // For fading tone in, step up 1/256 per sample so silence to full volume takes ~5 ms (256 samples at 50 kHz).
+    }
+    else{
+        ramp_amplitude -= (RAMP_STEP); // For fading tone out so full volume to silence takes ~5 ms.
+    }
+    // Clamp when tone reaches max/min amplitude:
+    if (ramp_amplitude &gt; 1.0f){ 
+        ramp_amplitude = 1.0f;
+    }
+    if (ramp_amplitude &lt; 0.0f){
+        ramp_amplitude = 0.0f;
+    }
+
+    phase_accum_main += phase_incr_main;
+    // For formant filter:
+    sawtooth = ((int)(phase_accum_main &gt;&gt; 20)) - 2048; // Gives a 12-bit sawtooth wave that ranges from 0 to 4095, then subtract 2048 to make it range from -2048 to 2047.
+    
+    if (formant){ // If the formant filter is on, use the sawtooth wave instead of the sine wave for the DAC output.
+        // Both filters take the same sawtooth sample:
+        float x0 = (float)sawtooth; // Current input sample for the first and second formant filter.
+        float y0 = (f1_b0*x0) + (f1_b1*x1) + (f1_b2*x2) - (f1_a1*y1) - (f1_a2*y2); // Current output sample for the first formant filter.
+        float y0_2 = (f2_b0*x0) + (f2_b1*x1_2) + (f2_b2*x2_2) - (f2_a1*y1_2) - (f2_a2*y2_2); // Current output sample for the second formant filter.
+        // Shift the history of the input and output samples:
+        x2 = x1; x1 = x0; y2 = y1; y1 = y0;
+        x2_2 = x1_2; x1_2 = x0; y2_2 = y1_2; y1_2 = y0_2;
+
+        float y0_sum = y0 + (y0_2*f2_level); // Sum the outputs of the two formant filters with F2&#x27;s level depending on the F2_levels array.
+        int y0_scaled = (int)((y0_sum*ramp_amplitude)*volume_scale); // Scale the output by the ramp amplitude and volume scale and clamp before adding 2048.
+        if (y0_scaled &gt; 2047){
+            y0_scaled = 2047;
+        }
+        else if (y0_scaled &lt; -2048){
+            y0_scaled = -2048;
+        }
+        DAC_data = (DAC_config_chan_A | (y0_scaled + 2048) &amp; 0xffff); // Add 2048 to make it range from 0 to 4095 for the DAC.
+    }
+    else{
+        // DDS phase and sine table lookup:
+        //Sine table ranges from -2047 to 2047, so we add 2048 to make it range from 0 to 4095 for the DAC. 
+        DAC_data = (DAC_config_chan_A | ((int)((sin_table[phase_accum_main&gt;&gt;24]*ramp_amplitude)*volume_scale) + 2048) &amp; 0xffff); // Volume scale included to use the same formula for volume mode. 
+    }
+    // Perform an SPI transaction
+    spi_write16_blocking(SPI_PORT, &amp;DAC_data, 1) ; // Sends the 16-bit command to the DAC over SPI.
+
+    // De-assert the GPIO when we leave the interrupt 
+    gpio_put(ISR_GPIO, 0) ; 
+} 
+
+static void set_formant_coeffs(float f1, float f2){
+    // Calculate the formant filter coefficients:
+    float f1_w0 = (2.0f*M_PI*f1)/Fs; // Normalized frequency of the first formant filter.
+    float f1_alpha = sinf(f1_w0)/(2.0f*FORMANT_Q); // Bandwidth of the first formant filter.
+    // Coefficients for the first formant filter (a0, a1, a2, b0, b1, b2) using the bilinear transform method.
+    float a0 = 1.0f + f1_alpha;
+    float a1 = -2.0f*cosf(f1_w0);
+    float a2 = 1.0f - f1_alpha;
+    float b0 = f1_alpha;
+    float b1 = 0.0f;
+    float b2 = -f1_alpha;
+    // Divide by a0 to normalize the coefficients.
+    f1_a1 = a1/a0; 
+    f1_a2 = a2/a0;
+    f1_b0 = b0/a0;
+    f1_b1 = b1/a0;
+    f1_b2 = b2/a0;
+
+    float f2_w0 = (2.0f*M_PI*f2)/Fs; // Normalized frequency of the second formant filter.
+    float f2_alpha = sinf(f2_w0)/(2.0f*FORMANT_Q); // Bandwidth of the second formant filter.
+    // Coefficients for the second formant filter.
+    float a0_2 = 1.0f + f2_alpha;
+    float a1_2 = -2.0f*cosf(f2_w0);
+    float a2_2 = 1.0f - f2_alpha;
+    float b0_2 = f2_alpha;
+    float b1_2 = 0.0f;
+    float b2_2 = -f2_alpha;
+    // Divide by a0 to normalize the coefficients.
+    f2_a1 = a1_2/a0_2; 
+    f2_a2 = a2_2/a0_2;
+    f2_b0 = b0_2/a0_2;
+    f2_b1 = b1_2/a0_2;
+    f2_b2 = b2_2/a0_2;
+}
+
+// ================================================== 
+// === protothread_ADC thread 
+// ================================================== 
+//
+static PT_THREAD (protothread_ADC(struct pt *pt)) 
+{ 
+    PT_BEGIN(pt); 
+    static unsigned int adc_index ; // ADC readings for the index, middle, and ring fingers. 
+    static unsigned int adc_middle ; 
+    static unsigned int adc_ring ; 
+    static float theta_plus_60; // Variable to hold new 0 - 120 degree scale values for pitch. 
+    
+    static float fraction;
+    static float volume_fraction;
+    static float semitones; // Pitch as semitones above f_min: 0.0 to 36.0 (3 octaves x 12).
+    static float pos_in_octave; //Position within the current octave in semitones (0.0 to 12.0)
+    static int current_octave; // Which octave the pitch is in above f_min (0, 1, 2, (or 3 at the very top)).
+    static int note; // The scale note (in semitones above A) that pos_in_octave gets snapped to.
+    static float Fout; // Desired output frequency. 
+
+    // For Sweep Mode in Formant Filter:
+    static float sweep_position = 0.0f; // Used for vowel sweep ranging from 0.0 to 5.0.
+    static int current_vowel; // Indexed 0 - 4
+    static int next_vowel;
+    static float frac_vowel_dist;
+
+    static int index_bent_count = 0; // Count how many readings in a row have had the index finger bent to determine if the finger bent gesture is being made.
+    static int bent_count = 0; // Count how many readings in a row have had the middle and ring fingers bent to determine if the record/playback gesture is being made.
+    static bool gesture_held = false; // Variable to keep track of if the bent middle and ring finger gesture has been held for long enough to be acknowledged. 
+    static bool index_gesture_held = false; // Variable to keep track of if the index finger bent gesture has been held for long enough to be acknowledged.
+    static int last_vowel = -1; 
+    static bool button_pressed; // Variable for acknowledging a button press.
+    static int button_pressed_count = 0; // Count how many readings in a row have had the button pressed to determine if it&#x27;s a valid press.
+    static bool one_sec_press_done = false; // Flag to indicate if the button has been held for 1 second.
+
+    static int counter = 0; // Counts 10 ms loops for heartbeat LED.
+
+      while(1) { 
+        // Read the voltages on the ADC pins (0V - 3.3V) and converts to 0 - 4095 counts.
+        adc_select_input(ADC_INDEX_CHAN); // ADC_INDEX is connected to ADC channel 0.
+        adc_index = adc_read() ;  
+        adc_select_input(ADC_MIDDLE_CHAN); // ADC_MIDDLE is connected to ADC channel 1.
+        adc_middle = adc_read() ;  
+        adc_select_input(ADC_RING_CHAN); // ADC_RING is connected to ADC channel 2.
+        adc_ring = adc_read() ; 
+
+        button_pressed = !gpio_get(VOWEL_BUTTON); // Check if the button is pressed (active low).
+        if (button_pressed){ // If the button is pressed:
+            button_pressed_count += 1; // Increment the count of how many loops in a row the button has been pressed.
+            if (button_pressed_count == 100){
+                formant = !formant; // Toggle the formant filter on/off if the button is held for 1 second (100 loop).
+                if (formant){
+                    vowel = 0; // Always start at &quot;ah&quot; when the formant filter is turned on. 
+                    f_min = 110; // Reset the minimum frequency to 110 Hz because the filter sounds better at lower frequencies.
+                }
+                else{
+                    f_min = 220; // Reset the minimum frequency to 220 Hz when the formant filter is turned off.
+                }
+                one_sec_press_done = true; // Set the flag to indicate that the 1 second press has been done so that it 
+                //doesn&#x27;t keep toggling the formant filter on/off while the button is held.
+            }
+        }
+        else{
+            // If the button has been pressed for at least 30 ms (3 loops) and it hasn&#x27;t been held for 1 second, acknowledge the button press and cycle through the vowels/pitch modes.
+            if ((button_pressed_count &gt;= 3) &amp;&amp; (one_sec_press_done == false)){ 
+                if (formant){ 
+                    vowel = (vowel + 1) % 6; // Cycle through the 5 vowels + sweep mode with each press and wrap around to the first after sweep mode. 
+                }
+                else{
+                    pitch_mode = (pitch_mode + 1) % 3; // Cycle through the 3 pitch modes with each press and wrap around to the first after the third. 
+                    if (pitch_mode == 2){ // If the pitch mode is now the pentatonic scale, set the scale pointer to that scale and update the length
+                        scale = pentatonic_scale;
+                        scale_len = 6;
+                    }  
+                    else if (pitch_mode == 1){
+                        scale = natural_minor_scale;
+                        scale_len = 8;
+                    }
+                }
+            }
+            button_pressed_count = 0; // Reset the count if the button is not pressed.
+            one_sec_press_done = false; // Reset the flag if the button is not pressed.
+        }
+
+        if (vowel == 5){// Sweep mode in formant filter mode:
+            current_vowel = (int)sweep_position; // Vowel you are leaving in the sweep (0 - 4).
+            next_vowel = (current_vowel + 1) % 5; // Vowel you are moving to in the sweep (&quot;oo&quot; wraps back to &quot;ah&quot;).
+            frac_vowel_dist = sweep_position - current_vowel; // How far the sweep is from current_vowel to next_vowel (0.0 = at current, 1.0 = at next).
+            // Linear interpolation: Start at the current vowel&#x27;s value and add the fraction of the gap to the next vowel&#x27;s value to it. 
+            // This allows the formants to slide smoothly between vowels instead of jumping.
+            float f1 = F1_freqs[current_vowel] + (frac_vowel_dist*(F1_freqs[next_vowel] - F1_freqs[current_vowel]));
+            float f2 = F2_freqs[current_vowel] + (frac_vowel_dist*(F2_freqs[next_vowel] - F2_freqs[current_vowel]));
+            f2_level = F2_levels[current_vowel] + (frac_vowel_dist*(F2_levels[next_vowel] - F2_levels[current_vowel]));
+            set_formant_coeffs(f1, f2); // Recompute the filter coefficients every loop for the in-between vowel.
+            sweep_position += SWEEP_RATE; // Move a little further along the sweep each 10 ms loop.
+            if (sweep_position &gt;= 5.0f){
+                sweep_position -= 5.0f; // Wrap back to the start (0.0 = &quot;ah&quot;) after.
+            }
+            last_vowel = -1; // Forces a coefficient refresh when you tap out of sweep mode.
+        }
+        else if (vowel != last_vowel){ // If the vowel has changed, update the formant filter coefficients.
+            set_formant_coeffs(F1_freqs[vowel], F2_freqs[vowel]);
+            f2_level = F2_levels[vowel]; // Set the level of the second formant filter based on the vowel.
+            last_vowel = vowel;
+        }
+        // These are true for only the one loop where the gesture is first acknowledged so that holding the gesture won&#x27;t trigger the 
+        // same action again and again.
+        bool index_bent = false;
+        bool bent = false;
+        bool straightened = false;
+
+        // Increment the count of how many loops in a row the fingers have been bent, and if they have been bent for at least 150 ms (15 loops) then acknowledge the gesture.
+        if (adc_index &lt; INDEX_BENT){ // Checking if index finger is bent. 
+            index_bent_count += 1; 
+        }
+        else{
+            index_bent_count = 0;
+        }
+        if ((adc_middle &lt; MID_BENT) &amp;&amp; (adc_ring &lt; RING_BENT)){ // Checking if middle and ring finger are bent. 
+            bent_count += 1;
+        }
+        else{
+            bent_count = 0;
+        }
+        // If the bent index gesture hasn&#x27;t been acknowledged yet and it has now been held for at least 150 ms:
+        if ((index_gesture_held == false) &amp;&amp; (index_bent_count &gt;= idx_gesture_held_loops)){ 
+            index_gesture_held = true;
+            index_bent = true;
+        }
+        // If the gesture has been acknowledged and the index finger gets straightened:
+        else if ((index_gesture_held == true) &amp;&amp; (adc_index &gt; INDEX_STRAIGHT)){ 
+            index_gesture_held = false;
+        }
+        // If the bent middle and ring fingers gesture hasn&#x27;t been acknowledged yet and it has now been held for at least 150 ms:
+        if ((gesture_held == false) &amp;&amp; (bent_count &gt;= gesture_held_loops)){ 
+            gesture_held = true;
+            bent = true;
+        }
+        // If the gesture has been acknowledgedd and either the middle or ring finger gets straightened:
+        else if ((gesture_held == true) &amp;&amp; (adc_middle &gt; MID_STRAIGHT || adc_ring &gt; RING_STRAIGHT)){ 
+            gesture_held = false;
+            straightened = true;
+        }
+        // If middle and ring fingers are bent when in idle mode, enter recording mode.
+        if ((currentMode == idleMode) &amp;&amp; (bent)){ 
+            recording_array_index = 0;
+            currentMode = recordMode;
+        }
+        // While recording, if the fingers are straightened or you reach max recording length, stop recording, note the length of the recording, and enter
+        // recording available mode.
+        else if ((currentMode == recordMode) &amp;&amp; (straightened || recording_array_index == max_rec_samples)){ 
+            recording_length = recording_array_index;
+            currentMode = record_availMode;
+        }
+        // If the fingers are bent when a recording is available, enter playback mode.
+        else if ((currentMode == record_availMode) &amp;&amp; bent){
+            playback_array_index = 0;
+            is_playing = true;
+            currentMode = playingMode;
+        }
+        // While in playback mode, if the fingers are bent or the full recording is done being played, go back to idle mode. 
+        else if ((currentMode == playingMode) &amp;&amp; (bent || (playback_array_index == recording_length))){
+            is_playing = false;
+            tone_on = false; // Turn the tone off after playback so it is clear the playback is done. 
+            currentMode = idleMode;
+        }
+
+       if ((currentMode == idleMode) || (currentMode == recordMode)){ // Only allow tone to be turned off/on when not in playback/recording available mode.
+            if (index_bent){ // Toggle the tone on/off when the index finger is bent.
+                tone_on = !tone_on;
+            }
+        }
+        else if (currentMode == record_availMode){ //  If in record available mode, turn off the tone so you can hear the recording when you play it back.
+            tone_on = false;
+        }
+        
+        theta_plus_60 = theta + 60.0f; // Change theta from -60 to 60 degrees to a 0 - 120 scale.
+        volume_fraction = (30.0f - volume)/60.0f; // Change volume from -30 to 30 degrees to a 0-1 scale, and also invert it so that tilting the glove up increases volume rather than decreases.
+        // Ears hear loudness logarithmically, so linear volume mapping would leave most of the tilt sounding nearly full and just squeeze the 
+        // most of the change into the bottom few degrees. To spread the change more evenly across the tilt, square the fraction: 
+        volume_scale = volume_fraction*volume_fraction;
+       
+        if (!is_playing){ // Don&#x27;t modify the live pitch during playback so it doesn&#x27;t overwrite the recorded phase increments. 
+            fraction = theta_plus_60/120.0f; // Change theta from 0 - 120 degrees to a 0-1. 
+            semitones = octaves * fraction * 12.0f; // Convert the 0 - 1 wrist fraction to semitones above f_min.
+            if (pitch_mode != 0){
+                current_octave = (int)(semitones/12.0f); // Get the current octave, either 0, 1, 2, or 3.
+                pos_in_octave = semitones - (current_octave * 12.0f); // Get the position in the current octave the note (can be 0.0 to 12.0).
+                // Find which two neighbouring scale notes pos_in_octave lies between, then snap to whichever is closer:
+                for (int i = 0; i &lt; scale_len - 1; i++){
+                    if ((pos_in_octave &gt;= scale[i]) &amp;&amp; (pos_in_octave &lt;= scale[i + 1])){ // If the position in the octave is between two scale notes:
+                        // Snap to the closest one.
+                        if ((pos_in_octave - scale[i]) &lt; (scale[i + 1] - pos_in_octave)){
+                            note = scale[i]; // Snap to the lower scale note if it&#x27;s closer.
+                        }
+                        else{
+                            note = scale[i + 1]; // Snap to the higher scale note if it&#x27;s closer.
+                        }
+                    }
+                }
+                semitones = (current_octave * 12.0f) + note; // Get the total number of semitones from the base frequency (f_min);
+            }
+            // Exponential pitch mapping: Each degree of rotation multiplies frequency by the same ratio, so that pitch steps sound even.
+            // 0 - 120 degrees spans octaves (3 in our case) doublings above f_min (220 - 440 Hz = 1st octave, 440 - 880 Hz = 2nd octave, 880 - 1760 Hz = 3rd octave).
+            // This gives the equation Fout = f_min * 2^(octaves * fraction). Each semitone multiplies the frequency by 2^(1/12), so 12 semitones = one octave.
+            //Fout = f_min * (powf(2.0f,(octaves*fraction))); 
+            Fout = f_min * (powf(2.0f,(semitones/12.0f))); // Fout = f_min * 2^(semitones/12)
+            phase_incr_main = (Fout * two32)/Fs; // Phase step added to the accumulator each DDS sample (every 20 us): N = (Fout/Fs)* 2^32.
+        }
+
+        if (currentMode == recordMode){
+            recorded_phase[recording_array_index] = phase_incr_main; // Store the phase increment values in the array.
+            recorded_tone[recording_array_index] = tone_on; // Mark whether or not the tone was muted on this loop and store the answer in the recorded_tone array. 
+            recording_array_index++; // Increment the recording array index. 
+        }
+
+        if (currentMode == playingMode){
+            phase_incr_main = recorded_phase[playback_array_index]; // Set the phase increment to the recorded value at the index of the recordings array. 
+            tone_on = recorded_tone[playback_array_index]; // Set whether the tone should be muted or not for this loop of the recording by reading the current index of the recorded_tone array. 
+            playback_array_index++; // Move to the next recorded sample. 
+        }
+
+        counter += 1;
+        if (counter &gt;= 20){ // Every 20 loops (200 ms):
+            gpio_put(LED_PIN, !gpio_get(LED_PIN)); // Toggle the LED so a steady blink means this ADC thread is running and not frozen.
+            counter = 0;
+        }
+
+        PT_YIELD_usec(10000) // Yield for 10 ms (100 Hz rate).
+      } // END WHILE(1) 
+      // every thread ends with PT_END(pt); 
+      PT_END(pt); 
+}
+
+
+int main() {
+    set_sys_clock_khz(150000, true) ;
+
+    // Initialize stdio
+    stdio_init_all();
+
+    // Power cycle IMU using GPIO 13 so that it doesn&#x27;t get stuck mid-transaction when you start the program.
+    gpio_init(power_IMU);
+    gpio_set_dir(power_IMU, GPIO_OUT);
+    // Change GPIO pin&#x27;s drive strength from default 4mA to 12mA to ensure enough voltage to power the IMU.
+    gpio_set_drive_strength(power_IMU, GPIO_DRIVE_STRENGTH_12MA);  
+    // Set low, wait 10ms, set high, wait 100ms.
+    gpio_put(power_IMU, 0);
+    sleep_ms(10);
+    gpio_put(power_IMU, 1);
+    sleep_ms(100); // Give enough time for register access.
+
+    ////////////////////////////////////////////////////////////////////////
+    ///////////////////////// I2C CONFIGURATION ////////////////////////////
+    i2c_init(I2C_CHAN, I2C_BAUD_RATE) ;
+    gpio_set_function(SDA_PIN, GPIO_FUNC_I2C) ;
+    gpio_set_function(SCL_PIN, GPIO_FUNC_I2C) ;
+
+    // MPU6050 initialization
+    mpu6050_reset();
+    sleep_ms(100); // Give some time for MPU6050 readings to stabilise before reading and using them.
+    mpu6050_read_raw(acceleration, gyro);
+
+    // Need the complementary filter to start with the current angle of the glove rather than 0, in case it&#x27;s powered on when the glove is at a different angle.
+    // So need to read the accelerometer and use its reading.
+    float ax_float = fix2float15(acceleration[0]);
+    float ay_float = fix2float15(acceleration[1]); 
+    float az_float = fix2float15(acceleration[2]); 
+    ax_filtered = ax_float; // Start the global low pass filter values at the current accelerometer readings.
+    ay_filtered = ay_float;
+    az_filtered = az_float;
+    float accel_angle = atan2f(ax_filtered, az_filtered)*(180.0f/M_PI);
+    comp_angle = accel_angle;
+    float volume_accel_angle = atan2f(ay_filtered, az_filtered)*(180.0f/M_PI);
+    volume_comp_angle = volume_accel_angle;
+
+     //////////////////////////////////////////////////////////////////////// 
+    ///////////////////////// PWM CONFIGURATION //////////////////////////// 
+    //////////////////////////////////////////////////////////////////////// 
+
+    // Find out which PWM slice is connected to GPIO 5 (it&#x27;s slice 2).
+    // Only its counter is used as a timer, GPIO 5&#x27;s pin itself is used as the SPI chip select. 
+    slice_num = pwm_gpio_to_slice_num(5); 
+
+    // Mask our slice&#x27;s IRQ output into the PWM block&#x27;s single interrupt line, 
+    // and register our interrupt handler 
+    pwm_clear_irq(slice_num); 
+    pwm_set_irq_enabled(slice_num, true); 
+    irq_set_exclusive_handler(PWM_IRQ_WRAP, on_pwm_wrap); 
+    irq_set_enabled(PWM_IRQ_WRAP, true); 
+
+    // This section configures the period of the PWM signals 
+    pwm_set_wrap(slice_num, WRAPVAL) ; 
+    pwm_set_clkdiv(slice_num, CLKDIV) ; 
+
+    // Start the channel 
+    pwm_set_mask_enabled((1u &lt;&lt; slice_num)); 
+
+    ////////////////////////////////////////////////////////////////////////
+    ///////////////////////////// ROCK AND ROLL ////////////////////////////
+    ////////////////////////////////////////////////////////////////////////
+
+    // Initialize SPI channel (channel, baud rate set to 20MHz) 
+    spi_init(SPI_PORT, 20000000) ; 
+    // Format (channel, data bits per transfer, polarity, phase, order) 
+    spi_set_format(SPI_PORT, 16, 0, 0, 0); 
+
+    // Setup the ADC
+    adc_init() ; 
+    adc_gpio_init(ADC_INDEX) ; 
+    adc_gpio_init(ADC_MIDDLE) ;
+    adc_gpio_init(ADC_RING) ; 
+ 
+    // set up LED gpio 25 
+    gpio_init(LED_PIN) ;   
+    gpio_set_dir(LED_PIN, GPIO_OUT) ; 
+    gpio_put(LED_PIN, true); 
+
+    // Setup the ISR-timing GPIO 
+    gpio_init(ISR_GPIO) ; 
+    gpio_set_dir(ISR_GPIO, GPIO_OUT); 
+    gpio_put(ISR_GPIO, 0) ; 
+
+    // Force the Pico&#x27;s on-board switching regulator into PWM mode (GPIO23 high) rather than switching in power-saving bursts 
+    // to reduce audibleripple/noise on the 3.3 V rail.
+    gpio_init(23);
+    gpio_set_dir(23, GPIO_OUT);
+    gpio_put(23, 1);
+
+    // Formant Filter Button:
+    gpio_init(VOWEL_BUTTON);
+    gpio_set_dir(VOWEL_BUTTON, GPIO_IN);
+    gpio_pull_up(VOWEL_BUTTON);
+
+    //GPIO 2 is being used to measure how long the interrupt 
+    //service routine (ISR) takes. It&#x27;s not connected to the DAC. 
+    // Map SPI signals to GPIO ports 
+    gpio_set_function(PIN_SCK, GPIO_FUNC_SPI); 
+    gpio_set_function(PIN_MOSI, GPIO_FUNC_SPI); 
+    gpio_set_function(PIN_CS, GPIO_FUNC_SPI) ;  
+
+    // === Build the sine lookup table ======= 
+    // scaled to produce values between 0 and 4096 
+    int ii; 
+    for (ii = 0; ii &lt; sine_table_size; ii++){ 
+         sin_table[ii] = (int)(2047*sin((float)ii*6.283/(float)sine_table_size)); 
+    } 
+
+    // Enable the interrupt for the alarm (we&#x27;re using Alarm 0) 
+    hw_set_bits(&amp;timer_hw-&gt;inte, 1u &lt;&lt; ALARM_NUM) ; 
+    // Associate an interrupt handler with the ALARM_IRQ 
+    irq_set_exclusive_handler(ALARM_IRQ, alarm_irq) ; 
+    // Enable the alarm interrupt 
+    irq_set_enabled(ALARM_IRQ, true) ; 
+    // Write the lower 32 bits of the target time to the alarm register, arming it. 
+    timer_hw-&gt;alarm[ALARM_NUM] = timer_hw-&gt;timerawl + DELAY ; 
+
+    // on_pwm_wrap()&#x27;s ISR does an I2C read of the IMU 1000 times a second, which blocks the 
+    // DDS ISR every 1 ms and causes the tone to sound very warped. To fix it, we are setting the DDS ISR&#x27;s priority
+    // higher than PWM_IRQ_WRAP&#x27;s, so that it can preempt the PWM ISR for just ~2us to send the sample to the DAC.
+    irq_set_priority(ALARM_IRQ, 0x10); // This is a lower number than the default of 0x80 and the lower the number, the higher the priority.
+
+    // === config threads ======================== 
+    pt_add_thread(protothread_ADC) ; 
+    pt_schedule_start ;
+}
+</code></pre>
+</section>
+</main>
+<footer>ECE 5730 Final Project, Fall 2026. Joelle Iyasele (joi3), Chizbel Oham (eo329), Leo Zhuang (qz428). Cornell University.</footer>
+</body>
+</html>
