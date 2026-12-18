@@ -1,0 +1,1052 @@
+<!DOCTYPE html>
+<html lang="eng">
+<head>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="style.css">
+
+<div class="page-header">
+  <div></div> <!-- espaço vazio, do tamanho da barra -->
+  <div>
+    <h1>ECE4760 Final Project Report</h1>
+    <h2>A digital camera ran on the Raspberry Pi</h2>
+    <h3><strong>Team:</strong> Erik Bermudez (edb86), Guilherme Machado (gm559), Jason Zhuang (jz833)</h3>
+  </div>
+</div>
+
+
+<div class="page-layout">
+  <nav class="toc" aria-label="Section navigation">
+    <h2>Contents</h2>
+    <ul>
+      <li>
+        <a href="#highleveldesign">High Level Design</a>
+      </li>
+      <li>
+        <a href="#hardwaredesign">Hardware Design</a>
+      </li>
+      <li>
+        <a href="#softwaredesign">Software Design</a>
+      </li>
+      <li>
+        <a href="#cameraresults">Camera Results</a>
+      </li>
+      <li>
+        <a href="#projectconclusions">Project Conclusions</a>
+      </li>
+      <li>
+        <br
+      </li>
+      <li>
+        <a class="toc-subheader">Appendixes</a>
+        <ul>
+            <li>
+             <a href="#appendixa">A: Permissions</a>
+            </li>
+            <li>
+             <a href="#appendixb">B: Schematics and References</a>
+            </li>
+            <li>
+             <a href="#appendixc">C: Work Distribution</a>
+            </li> 
+            <li>
+             <a href="#appendixd">D: AI Usage</a>
+            </li>
+            <li>
+             <a href="#appendixe">E: Main Source Code</a>
+            </li>  
+        </ul>
+      </li>
+    </ul>
+  </nav>
+
+  <main class="content">
+
+
+
+<!-- INTRODUCTION -->
+<p>We built a functional digital camera that automatically stores images in a micro SD card. It streams the camera to an SPI color display for photo taking and allows the user to scroll through the gallery (SD card pictures) by screening them into the display.</p>
+
+<h3> Here is a link to our <a href="https://youtu.be/e9NFQhCIv2A?si=ZmGcT99_qDqGsiGW">Camera project demo.</a> </h3>
+
+
+
+
+
+<figure style="margin: 16px auto; text-align: center;">
+  <img src="images/dualview.jpg" alt="A dual view of our camera unit" style="max-width: 700px; width: 100%; height: auto; display: block; margin: 0 auto;">
+  <figcaption>Figure 1: A dual-view photo of our camera unit.</figcaption>
+</figure>
+
+<p>The objective was to build a camera constricted to the limitations of the RP2350, but that kept the most of the functionalities of a regular digital camera. Since the start, we had to worry about the limited ammount of pins we could use and memory contraints in the pico. We found workarounds and adapted by changing our hardware and following thesse restrictions. In the end, our camera is completely independent from any PC software. It can take photos, store photos and access them all by itself.</p>
+
+<!-- HIGH LEVEL DESIGN SECTION -->
+<h2 id="highleveldesign">High level design</h2>
+
+<h3>Rationale and Project Idea Sources</h3>
+<p>The inspiration for out project was that we enjoy taking pictures around campus and Ithaca. We thought it would be a fun and challenging project to build our own camera both to learn how camera operating systems work, and learning more on how data transmission works through SD cards, and the Raspberry Pi Pico.</p>
+
+<figure style="max-width: 900px; height: auto;">
+<img src="images/pics_combined.png" style="width: 70%; height: auto; display: block;">
+<figcaption>Figure 2: Photos we've taken with our camera.</figcaption>
+</figure>
+
+<h3>Logical Structure</h3>
+<p>Our project is based on a simple 3 state FSM. It starts in the PHOTO_TAKING_STATE. This is the state where the camera image is streamed to our display for the user to take photos. When the user presses the confirm / photo taking button (our red button), it goes to the PHOTO_TAKEN_DISPLAY. This saves the photo just taken into the micro SD card and displays it for a second before going back to the PHOTO_TAKING_STATE. We made this so the user could quickly chekc if the photo they took was good or needed to be retaken. The final state is the GALLERY_STATE. When the user presses the gallery button, it transitions to displaying the pictures saved. The user can scroll through the photos in the camera by clicking our confirm (red) button. To go back into taking pictures, the user can press the switch mode button (our green button).</p>
+<figure style="max-width: 900px; height: auto;">
+<img src="images/fsm.jpg" style="width: 100%; height: auto; display: block;">
+<figcaption>Figure 3: A finite state machine showing how our camera operates with the two buttons on-board.</figcaption>
+</figure>
+
+<h3>Hardware / Software Tradeoffs</h3>
+<p>
+    Most of our team's tradeoffs came from either running out of pins, or having to adapt hardware that wasn't originally intended for the Pi Pico. Firstly, our team could not find a dedicated Raspberry Pi Pico Camera, and thus had to use a camera made for Arduino instead. This lead us to selecting libraries that were better suited for the Arduino board, and wre mainly in C++, instead of the more widespread C that the previous labs were documented in.
+    <br>
+    <br>
+    Our team had also originally planned to use a rotary encoder for scrolling through photos, but the refresh rate of the camera was deemed too fast to accomodate such without significant workaround given the time. Thus, our selected method was scrolling through the gallery by clicking a button to go forward and wrapping it up back to photo 1. This artificially limited the scroll rate via our click speed / debouncing method in code. It is not the most ideal solution but the one that worked with our limitations.
+    <br>
+    <br>
+    Another limitation was a tradeoff between the camera streaming FPS and the resolution of the photos. We wanted to make photos good quality while also not lagging the viewfinder stream too much. We made the resolution 320x240 to not compromise on slow speeds, while still being visible on our 128x160 pixel TFT display.
+    <br>
+    <br>
+    Lastly, our team also considered adding a Lithium Polymer battery to our system, but due to the large pin usage by the camera, and screen especially, we decided to use the standard micro USB port on the Pico 2 microcontroller instead.
+</p>
+
+<!-- Hardware Design -->
+<h2 id="hardwaredesign">Hardware Design</h2>
+
+<h3>Materials List</h3>
+<p>Our project can be recreated with our provided files, and we'll explain the general hardware that went into our project in this section.</p>
+
+<ul>
+  <li>1x - Raspberry Pi Pico 2 Microcontroller</li>
+  <li>2x - Solderless Breadboard</li>
+  <li>2x - Large Push Button</li>
+  <li>1x - Small Push Button</li>
+  <li>1x - 1.8" Adafruit 180x128 TFT Display w/ SD Card Reader</li>
+  <li>1x - SDHC 32GB MicroSD Card</li>
+  <li>1x - Arducam Mini Module</li>
+  <li>1x - 330 Ohm Resistor</li>
+  <li>1x - White LED Diode</li>
+  <li>1x - Breadboard Switch</li>
+  <li>Breadboard Wires</li>
+</ul>
+
+<h3>Construction / Wiring Details</h3>
+<p>Below is a high-level wiring diagram of our camera, including our circuit for turning on / off our flash LED:</p>
+
+<figure style="max-width: 900px; height: auto;">
+<img src="images/wiring.jpg" style="width: 100%; height: auto; display: block;">
+<figcaption>Figure 4: A high-level wiring diagram of our camera system, built around our Raspberry Pi Pico 2 microcontroller. Our wiring diagram for our buttons and LED diode are also included. Note that our 2 main buttons are labeled 'R' for our red confirm button, and 'G' for our green mode button; we also have icons for the pull-up resistors on the buttons' circuits, which vary around an estimated 10k - 100k Ohms.</figcaption>
+</figure>
+
+<p> <!-- Buttons -->
+    
+    We will now explain the individual components of our camera, and each of their hardware purposes.
+    <br> <!-- Camera Unit -->
+    <h4>Arducam Unit</h4>
+    We'll start by looking at our camera unit itself. We have an ArduCAM unit, which holds a 2 megapixel camera, which has an approximate maximum resolution of 1920x1080 pixels; we selected to operate with the 320x240 image resolution, to avoid high memory usage. The camera does have manual focus, but our team opted against using it due to complexity increase in software. We communicate with it through both SPI0 and I2C0 ports on the Pi Pico 2 board, per the library's guidelines (more is explained in the software section). The I2C serves for sensor communication, while the SPI serves for data transmission and camera commands.  Note that we do no de-noising on the signal of the camera, and simply read the raw data transmitted from it, which has shown no issues with visible image degradation.
+    <br> <!-- Screen / SD Card Reader -->
+    <h4>Adafruit TFT Screen / SD Card Reader</h4>
+    As for our screen, we selected an Adafruit-brand 180x128 TFT display, which features SPI communication to our SPI1 port on the Pico 2 board. The display also features a micro SD card port, which was a reason we also selected this screen in particular, to maximize pins available. Both communicate through the same SPI1 channel, and the screen's on-board chip handles this, allowing us to simply send signals instead, with a chip select pin for deciding whether to send to the SD card port, or screen ('CARD_CS' and 'TFT_CS' respectively). Our screen does operate at 3.3V, contrary to our camera lens.
+    <br> <!-- SD Card -->
+    <h4>SD Card</h4>
+    The SD card reader library we selected required a FAT32 formatted SD card, and thus required an SD card of a capacity of 4 GB or higher. Our micro SD card is 32 GB, and plugs into the micro SD card port on our TFT screen / SD card reader module, where the board itself handles communication to the port, with us simply sending data through to the module itself. We can then remove the SD card when the camera isn't in use, and plug it into any SD card reader to observe our captured images.
+
+    <p>Card details:</p>
+    
+    <ul>
+    <li>SDHC or SDXC (4&nbsp;GB or bigger). Old 2&nbsp;GB SDSC cards don't work
+      with the library.</li>
+    <li>Formatted as FAT32 or exFAT.</li>
+    <li>Photos stored in the <code>DCIM</code> folder and can be openned on any computer.</li>
+  </ul>
+
+    <br> <!-- LED Diode / Switch / Resistor -->
+    <h4>LED Diode Circuit</h4>
+    Within our camera system, we also have a small separate circuit which controls a small white LED diode, that serves as a 'flash' option for our camera. A GPIO pin sends a 3.3V signal out, towads a standard on/off switch. This then allows us to close a circuit containing our LED diode, and a 330 Ohm resistor, connected back to our board's GND pin. We send the on signal on taking a picture, and thus, the switch allows us to enable, or disable the camera's 'flash' when taking a photo. We knew our maximum preferred current draw on a GPIO pin was under 12 mA on an output pin. Our circuit operates at 3.3V, with a 330 Ohm resistor, and thus has an estimated current draw of 10mA in use, and thus lies in our estimated safe range. We see in the isolated circuit below that setting the GPIO pin high or low effectively makes it a battery and a switch combined. However, the switch only enables while taking a photo, for 10 milliseconds before the image, and opens after the image is done trying to save.
+<figure style="max-width: 900px; height: auto;">
+<img src="images/leddiagram.jpg" style="width: 70%; height: auto; display: block;">
+<figcaption>Figure 5: A circuit diagram of our 'flash' LED Diode circuit, with our RP2350's connected GPIO pin represented as a voltage DC source, with a switch.</figcaption>
+</figure>
+    
+    <br> <!-- 2 Buttons -->
+    <h4>Main Navigation Buttons</h4>
+    Looking at our device in Figure 1, we notice our two primary control buttons are large green, and red standard push buttons on the right side of our screen. These buttons are the 'mode' (green), and 'confirm' (red) buttons respectively.
+    Either one send signals to our pico through different GPIO pins, and we read them to either switch from photo taking to gallery modes (for our green mode button), to either taking photos, or scrolling photos (for our red mode button). We also have the option of holding our red button for 8 seconds on a failed boot (SD card fails to read). This allows us to check the pin status / health of the SD card reader, to see if the issue is with the reader, or the SD card itself. Note that we have no hardware debouncing with capacitors, and instead decided to use only software debouncing for our buttons. This will be discussed more in-depth in our software discussion. Lastly, we enable the internal pull-up resistors for both our buttons to preent excessive current draw.
+    <br> <!-- Reset Button -->
+    <h4>Boot-select Button</h4>
+    Lastly, we'll look at our small reset button above our Pico 2 board. This button shorts our RUN and GND pins on the Pico 2 board, and as a result, give us a shortcut to resetting our board, and allowing us to not have to re-plug in our board to restart the program. This primarily helped for quick debugging, rather than being a full user-feature of our camera.
+</p> <!-- Explain the buttons, screen / sd card reader, sd card, camera, led diode, switch, and reset button -->
+
+
+<h3> Hardware Struggles and Hardships</h3>
+<p>Our primary struggles with hardware came in the form of limited pinout on the camera (especially for communication pins), and getting the camera running.<br>
+Between our screen and camera, many of the GPIO pins which had additional features, like SPI channels, were used up, and left other components unavailable to add without interference.<br>
+Our original plan for adding a LiPo battery, required us soldering on a backplate of 10 pins onto the Pico 2 board itself, but the team ended up deciding against it, due to the overlap of pins needed for SPI and I2C communication for our Arducam module.<br>
+Another large issue came through the camera debugging itself, with the Arducam unit lacking full documentation of voltage requirements (even claiming 3.3V is a valid operating voltage), which led us to mistakingly using 3.3V instead of the actual operating 5V. This was an easy workaround once discovered, by simply connecting the power to the 5V pin on the Pico 2 board instead.
+</p>
+
+<!-- Software Design -->
+<h2 id="softwaredesign">Software Design</h2>
+
+<h3>Program / Function Details</h3> <!-- Mention our use pf C++ not C due to libraries -->
+
+<p>It is worth mentioning the base for our code was the example code in the ArduCAM's library (see Appendix B). It stablishes USB communication between the RP2350 and the PC, using a host app to take pictures and save them to the PC. These functionalities with the PC were removed later in the project.</p>
+
+<p>Our microcontroller communicates with the modules using 3 communication protocol channels: SPI0, SPI1 and I²C. It communicates with the camera via SPI0 to read the capture </p>
+
+<div style="text-align: center;">
+    <table border="1">
+    <tr>
+        <th>Module</th>
+        <th>Communciation Protocol</th>
+        <th>Information transfered</th>
+    </tr>
+
+    <tr>
+        <td>Camera</td>
+        <td>SPI0</td>
+        <td>Sends information of images captured for streaming and saving pictures</td>
+        
+        
+    </tr>
+
+    <tr>
+        <td>Camera sensor (OV2640)</td>
+        <td>I2C</td>
+        <td>Configures sensor for resolution, brightness, contrast etc</td>
+    </tr>
+    <tr>
+        <td>Display</td>
+        <td>SPI1 (shared)</td>
+        <td>Receives what should be displayed from the microcontroller</td>
+    </tr>
+    <tr>
+        <td>MicroSD card reader</td>
+        <td>SPI1 (shared)</td>
+        <td>Receives jpegs to be stored and sends jpegs to be displayed in gallery</td>
+    </tr>
+</table>
+</div>
+<p>Additionally, the communication between the camera module and microcontroller happens with a buffer FIFO queue between them. The camera module writes to the FIFO queue quicker than the Raspberry Pi reads it through SPI. The queue guaratees the whole data can be transferred to the microcontroller without losses. This queue has unused data along with the jpeg, which our software can handles.</p>
+  
+<p>Our program starts by inititalizing GPIOS and communication protocols. If the any communication protocol fails, a warning is printed in the display for debugging. If everything goes well, it enters a loop and repeats 3 tasks: </p>
+
+<p><b>1- Checks for button press:</b> It first checks the green button, if it detects a press, the red button is ignored in this loop. Otherwise, it checks the red button. We used a simple software debouncing logic, where the RP2350 detects a press, waits 50ms, and detects again. Only if a press was detected on both occasions that a button counts as pressed. The debouncing logic is the same for both buttons and can be represented by the following diagram: </p>
+
+<figure style="max-width: 900px; height: auto;">
+<img src="images/debouncing.png" style="width: 100%; height: auto; display: block;">
+<figcaption>Figure 6: A diagram representing our debouncing logic.</figcaption>
+</figure>
+
+<p><b>2- Executes FSM logic/Changes FSM state:</b> For every possible press in every possible state, the buttons will either execute some logic in the current state (taking a photo, gallery scrolling) or transition to another state, which was explained in the 'Logical Structure' section of our report. In this step, the microcontroller will run algorithms for all the functionalities inside the current state.<p>
+
+<p><b>3- Updates the viewfinder step:</b> The viewfider is a function that takes pictures in quick succession from our camera without saving, and streams them to the display. The loop detects if we are currently in the PHOTO_TAKING_STATE. If so, it updates the viewfinder step by taking a new picture and displaying it. This happens approx every 100-200 ms, giving us 5-10 fps</p>
+
+<p>After knowing what our camera does every loop iteration, we can go in-depth on all our state functionalities. The main one is taking the picture itself. A red button press during PHOTO_TAKING_STATE triggers a function called capture(). This function stops the viewfinder and calls cam_grab_jpeg(), which will find where a jpeg is in the FIFO queue. It knows a jpeg starts with FFD8 and ends with FFD9. It grabs this jpeg, places it in front of the queue, and gives the length of the jpeg. Our capture function can retrieve just the jpeg from the FIFO queue, put it into a jpeg buffer and stream it to our TFT display. While that happens, it saves the data from the buffer to the microSD card. We used FAT32 formatting for it, which worked with the library we used. If all this is succesful, it can transition to PHOTO_TAKEN_STATE and stores the current time. Now, it will compare the current time with the time store and after 1.5s, it will go back to PHOTO_TAKING_STATE</p>
+<p>With the pictures saved, our next functionality was displaying the images saved in our microSD card. For that, we have gallery mode, represented by GALLERY_STATE. We saved a global variable called gallery_curr_photo, which stores the number of the current photo we are viewing. We also have a function called show_photo_num(), which has an interger 'id' as its parameter, representing the position of hte photo in the storage. The function loads the image number 'id' into the buffer of the Raspberry Pi and displays it along with other UI elements. Every red button press in gallery mode increases gallery_curr_photo by one and immediately calls show_photo_num() again. Combining this with our gallery_curr_photo variable, we are able to display our saved photos and scroll through the gallery one by one.</p>
+
+<section id="sd-card">
+  <h3>microSD card storage</h3>
+  <p>
+    The screen and the card slot are on the same breakout, sharing SPI1. They share the clock (SCK) and data (MOSI) wires, and each one gets its own chip-select (CS) pin, so only the one pulled low can listen. The screen never sends anything back, which means MISO is only used by the card. Everything runs from the main loop on one core, so a screen transfer and a card transfer can never happen at the same time.
+  </p>
+
+  <table>
+    <thead>
+      <tr><th>Signal</th><th>Pico GPIO</th><th>Used by</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>SCK</td><td>GP10</td><td>Screen and SD card</td></tr>
+      <tr><td>MOSI</td><td>GP11</td><td>Screen and SD card</td></tr>
+      <tr><td>MISO</td><td>GP28</td><td>SD card only</td></tr>
+      <tr><td>TFT_CS</td><td>GP13</td><td>Screen</td></tr>
+      <tr><td>CARD_CS</td><td>GP18</td><td>SD card</td></tr>
+    </tbody>
+  </table>
+  
+
+  <p>When a photo is taken, the program goes through 4 steps to save the picture into the microSD's card memory:</p>
+  <ol>
+    <li>The camera captures a JPEG into <code>curr_img_buf</code> and shows it on
+      the screen.</li>
+    <li><code>capture()</code> calls <code>sd_storage_save_jpeg()</code>.</li>
+    <li>That opens the next free file, <code>DCIM/IMG_0001.JPG</code>,
+      <code>IMG_0002.JPG</code> and so on, writes the bytes and closes the file,
+      which flushes it to the card. At boot the code checks the highest number
+      already on the card, so new photos never overwrite old ones.</li>
+    <li>If it worked, the file name shows up in green at the bottom of the screen.
+      If not, you get a yellow "NOT SAVED: NO SD CARD" bar.</li>
+  </ol>
+<pre><code>char name[16];
+if (sd_storage_save_jpeg(curr_img_buf, curr_img_length, name, sizeof name) &gt; 0) {
+  tft_draw_string(2, TFT_HEIGHT - 9, name, TFT_GREEN, TFT_BLACK, 1);
+} else {
+  tft_draw_string(2, TFT_HEIGHT - 9, "NOT SAVED: NO SD CARD", TFT_BLACK, TFT_YELLOW, 1);
+}</code></pre>
+
+  <p>
+    Getting the card to respond took most of the time. To narrow it down, we wrote a wiring test that skips the library and sends the card's reset command (CMD0) by hand. We talk more in-depth about it in the Camera Results - Testing section.
+</section>
+
+<h3> Software Struggles and Hardships</h3> <!-- Also things that didn't work here -->
+<p>The hardest part was by far making the camera module work. Most of the libraries are made for either python or arduino and use a host app in the PC to take pictures. After finding the right library, we could make the host app work and needed to transition from sending the pictures from USB port to sending pictures to the SD card. This was our second hardest part.</p>
+
+<p> Another problem we ran into was that SD cards have to be started at a slow 400&nbsp;kHz clock. When the card didn't answer, the library left the whole bus at that slow speed, and because the screen shares the bus, the live viewfinder
+dropped to a crawl. The fix we came up with was setting SPI1 back to the screen's 15&nbsp;MHz after every SD operation, whether it worked or not. Additionally we made sure it waited at least 10&nbsp;seconds before retrying a card that failed, so pressing the shutter with no card in doesn't freeze the camera.
+</p>
+
+<pre><code>static void restore_tft_spi(void) {
+    spi_set_baudrate(TFT_SPI, TFT_BAUD);   // back to 15 MHz for the screen
+}</code></pre>
+
+<p>The last big issue we found was the colors in our display were incorrect. We have a screen that shows the RGB colors on startup to test if it's a library/hardware issue. The colors appeared right so we thought it must have been a memory problem. We noticed the first and second byte of each pixel were swapped, which indicated an endian problem: The device saved as little endian but read as big endian. We flipped the endian in tft_draw_jpeg_fit(), the function used to draw to the display, but then we noticed the photos were displayed incorrectly from the SD card. This means the display library and the SD card library used different endianess. The solution was making another function, tft_draw_jpeg_fit_flip() that does the same thing, but flips the bytes to change endianess. This solution fixed the color glitches. A picture of our display with inverted colors is shown in Figure 7:</p>
+
+<figure style="max-width: 900px; height: auto;">
+<img src="images/inverted_colors.jpg" style="width: 30%; height: auto; display: block;">
+<figcaption>Figure 7: A picture showing the inverted colors glitch discussed above</figcaption>
+</figure>
+
+<h3>AI Disclosure</h3>
+<p>
+  For our coding, we used Claude and Google Gemini to assist our coding of the SD card, and debugging our screen.
+  <br>
+  <br>
+  We ran into issues with figuring out how to link and configure libraries together, which Claude helped us link together, as well as test response of saving our recorded images to our SD card port. It did so by creating files / additional linking libraries, which we then used in our code. Furthermore, we ran into issues with limited pin counts, and using pins that supported SPI / I2C, which Claude also assisted us with.
+  <br>
+  <br>
+  As for our usage of Google Gemini, this model was used to help us construct the 'gallery' state, and ensure our circuit was safe for our LED, without drawing too much current (in an attempt to also make our LED as bright as possible for effective flash).
+</p>
+
+<!-- Results -->
+<h2 id="cameraresults">Camera Results</h2>
+
+<h3>Testing</h3>
+<p>Our primary testing came through verifying the success of the camera transmission, and SD card reads.
+  Our first method of testing came through printing statements / error messages out to the serial monitor on an image's failure to print. For example, if our camera's read photo length doesn't match the buffer size dedicated to the photo, we print "PHOTO_ERR bad length", indicating an overflow of the buffer. We have similar style prints for if we timeout too long while reading the photos, don't read a jpeg, and if we succesfully print a photo (with it's designated length). We would read this through the serial monitor out of the Pi Pico 2 Debug probe, which was plugged into our first trio of pins (pins 1-3), helped by our camera's pinout starting at pin 4 onwards. Below we have an image of our camera with the probe connected:
+
+<figure style="margin: 16px auto; text-align: center;">
+  <img src="images/debug.jpg" style="max-width: 500px; width: 100%; height: auto; display: block; margin: 0 auto;">
+  <figcaption>Figure 8: A photo of our camera with the debug probe connected; note that the probe uses the standard wiring suggested by the Raspberry Pi Foundation, and no modifications were made.</figcaption>
+</figure>
+
+  Our secondary testing method came through verifying the health of the SD card reader. We have an additional mode on a failed SD card bootup, where holding the red confirm button for 8 seconds leads you to a diagnostics screen. Here, we send 'CMD0' (a command that tells the SD card to remain idle), and use 'sd_storage_probe()' to show what / if our SD card is responding. As a result of it being idle. This helped us figure out whether our read signal was valid from the SD card, and lead us to help figure out our problem was our SD card, and in particular, was our formatting. Our sd card library required the FAT32 format, and thus, we had to replace our original 2 GB micro SD card, with a 32 GB SD card, that permits FAT32 formatting.
+  For some additional context, the FAT32 format system is a 32-bit version of the FAT file system, which saves data into clusters, and via a table; we primarily are prevented from using our 2GB card this way, through speed recommendations, and preventing large file overhead for accessing data quickly. Thus, we require at least a 4GB SDHC card for proper use, as does our library.
+</p>
+
+<h3>System Speeds / Usability</h3> <!-- Things like camera refresh rate, ease of use, safety? etc. -->
+<p>Our camera feed appears to refresh at a rate of about 5 Hz, likely due to the large computational power needde to transmit from our camera to a live display for photo taking.
+
+    Ease of use comes primarily through our first load being that of our photo taking state. This thu sallows users to quickly try to take photos, near immediately with our 'confirm' button. Even though our buttons are red and green, which can lead to non-negligible color blindness problems, our buttons are still in distinct enough spots to distinguish our 'mode' from 'confirm' buttons.
+    Furthermore, by having our flash LED be a single switch, we make it simple for users to toggle our camera's 'flash' feature for photo taking. Furthermore, when a photo is removed from our SD card, we automatically adjust indexes in our gallery, meaning we don't have issues for scrolling / skipping invalid photos. We also error-catch by displaying error messages if images don't save succesfully, or if we can't read an SD card on boot, giving the user a starting point for debugging.
+    Some of our usability difficulties come in menu navigation, and SD card use. Firstly, when scrolling images in our 'gallery' state, we have to repeatedly press our 'confirm' button to sroll through our entire camera roll to get to the most recent images. Furthermore, there is no deleting photos option / command, meaning errors / bad photos have to be removed from the camera roll through another computer reading the micro SD card.
+</p>
+
+<h3>Outputted Images</h3> <!-- Sort of like accuracy, I'll explain resolution -->
+<p>Our images save at a resolution of 320x240 pixels, although we can modify code relatively easily to change this resolution. We selected such as to avoid performance issues with the Pico 2, as with this resolution, saving seemed to take a non-zero amount of time. We wanted to not stall the processor on only sending the image ot the SD card, as our display currently refreshes the live feed at about 5 Hz, as mentioned in the previous section. Some of our images are on display below!</p>
+
+<figure style="margin: 16px auto; text-align: center;">
+  <img src="images/photo1.jpg" alt="Hunter Adams taking a selfie with our camera" style="max-width: 350px; width: 100%; height: auto; display: block; margin: 0 auto;">
+  <figcaption>Figure 9: A photo of Hunter Adams taking a selfie with our camera.</figcaption>
+</figure>
+
+<figure style="margin: 16px auto; text-align: center;">
+  <img src="images/photo2.jpg" alt="Guilherme, Erik, and Hunter Adams posing for our camera" style="max-width: 350px; width: 100%; height: auto; display: block; margin: 0 auto;">
+  <figcaption>Figure 10: A photo of Guilherme, Erik, and Hunter Adams posing for our camera.</figcaption>
+</figure>
+
+<!-- Conclusions -->
+<h2 id="projectconclusions">Project Conclusions</h2>
+
+<p>
+  Overall, the team is still rather happy with the resulting system we've built with the camera, and have stuck mostly to the original final project idea of our low-resolution Raspberry Pi Pico 2 digital camera. Our only major changes from the original idea were the lack of independent batteries, and the use of only push-buttons instead of a rotary encoder.
+</p>
+
+<h3>Things For Next Time</h3> <!-- What we could do differently -->
+<p>
+  The team agreed on several features / designs that may improve the camera, given we continue working on it.
+  <br>
+  Firstly, we'll discuss some of the hardware changes we would make. Firstly, instead of push buttons, the team would like to explore using a rotary encoder, or a slider for image navigation. Our primary limitation this time was time, and complexity of debouncing / getting the images in the gallery to update fast enough to match the encoder / slider's value. Thus, the team opted for buttons with software debouncing instead to artificially limit the scrolling speed. THis change would allow easier use of the camera for image navigation.
+  <br>
+  Furthermore, we would likely add 1-2 more push buttons for the different modes, which would allow us to dedicate them to other camera functions, such as deleting images on the camera (instead of having to take out the SD card), zoom functions, amongst other quality of life features found in most digital cameras.
+  <br>
+  Our final hardware change would likely be external power, via a battery with it's own switch, allowing us to take photos while not stuck with a USB cable to a power source. We were complicated here originally due to the adapter we purchased requiring too many overlapping pins with our camera (in particular GPIO's 2-5). Making this additional circuit allows us to have effectively a power switch for our camera as well, instead of auto-powering on when plugged in; this now delves into power efficiency for our camera, of which our high usage of GPIo pins, and constant refresh rates of both the screen, and 5V Arducam module likely cause us to use power constantly. Thus, finding an alternate battery that wouldn't drain quickly is also of note.
+  <br>
+  As for software, we'd also likely restructure the camera's live feed to be separate from the captures, as to allow the camera to refresh at a higher rate. Currently, the two are linked together resolution-wise, so using large resolution image capturing also can lead to higher memory usage, and slower refresh rates in the photo taking lie feed. By splitting the two (likely lowwering the resolution while streaming the feed, and raising it while taking the photo itself), we'd both allow ourselves to take pictures at a higher resolution (granted with higher load time), while improving visibility of photo-taking through higher frame rate.
+</p>
+
+<h3>Design Standards</h3>
+<p>
+  Our team's camera design was limited to the budget of $125. From our different parts, we have approximately $5 from the Pico 2, $10 from the 2 breadboards, ~$2 from the 3 buttons, ~$20 from the screen + SD card reader, ~$20 for the SD card itself, $30 for the ArduCam unit, and ~$2 for the resistor, LED, wires, and switch. This totalled to approximately $89, satisfying our budget constraint. However, many of these parts like our 32GB SD card can come in cheaper variants.
+<br>
+  As for some of the design standards we followed, we followed the design principles common with digital cameras, through cable compatibility, SD cards, and communication / data transmission.
+  Our camera is powered by the Pico 2's support for micro-USB, which is a commonly used connection / charging method for most digital cameras (if a little older than USB type-C). Furthermore, our usage of common micro SD cards allows cross-compatibility across most systems and cameras for image taking. Lastly, we transmit data from the screen and SD card via SPI, which is common in industry for many digital cameras.
+  However, we do have some concerns about usability, with the main being safety / durability of the camera. Since our prototype was constructed on a breadboard with loose wires, the camera can be interfered with, or broken easily, and thus isn't as usable as one on the market. If we did want to improve usability, we'd likely iterate on this camera, via encapsulating it in a shell, with no wires exposed to the user for ease of use. Likewise, accessibility featuers like color blindness (which is readily on most professional digital cameras now) would also bee looked at, and supported via high-contrast modes.
+</p>
+
+<h3>Intellectual Property Discussion</h3> <!-- Did we borrow a design, did we use public code, reverse engineering, non-disclosures, patent opportunities? -->
+
+<p>We used 3 libraries for our project, of which each had it's own licenses, with all being variants of being open source, and free use on Github.
+
+  <br>
+  For our ArduCAM/PICO_SPI_CAM, the library features an OBSD license, which allowed us to use, copy, and modify the examples provided by it on GitHub, for any purpose, without attribution. We have still provided attribution and links as necessary for our report.
+
+  <br>
+  For the official Adafruit ST7735 screen SPI library, the company Adafruit has openly disclosed their libraries, with an MIT license, where we must disclose the usage / attribution text, which is present in our source code files as 'ADAFRUIT_LICENSE.txt'.
+
+  <br>
+  Lastly, our SD card library features an Apache license, which also allows open source use with the license present, which is labeled as 'APACHE_LICENSE.txt' in our source code.
+</p>
+
+
+
+<!-- APPENDIX A -->
+<h2 id="appendixa">Appendix A (Permissions)</h2>
+
+<ul>
+  <li>The group approves this report for inclusion on the course website.</li>
+  <li>The group approves the video for inclusion on the course youtube channel.</li>
+</ul>
+
+
+
+<!-- APPENDIX B -->
+<h2 id="appendixb">Appendix B (Schematics and References)</h2> <!-- Used Libraries & Data Sheets -->
+
+<p>
+  No outside schematics were used for the creation / design of this project; we did use 3 libraries for code, which are listed below:
+</p>
+
+<div style="text-align: center;">
+    <ul style="display: inline-block; text-align: left;">
+        <li><a href="https://github.com/ArduCAM/PICO_SPI_CAM">ArduCAM/PICO_SPI_CAM</a> (Our code is based on the example for this library)</li> 
+        <li><a href="https://github.com/adafruit/adafruit-st7735-library">Adafruit ST7735</a> (SPI display library)</li>
+        <li><a href="https://github.com/carlk3/no-OS-FatFS-SD-SDIO-SPI-RPi-Pico">carlk3's SD card library</a>, which is built on top of ChaN's <a href="http://elm-chan.org/fsw/ff/">FatFs</a></li>
+    </ul>
+</div>
+
+
+
+<!-- APPENDIX C -->
+<h2 id="appendixc">Appendix C (Work Distribution and Tasks)</h2>
+
+<p>Erik Bermudez: Approximately 20 Hours</p>
+
+<ul>
+  <li>Helped construction via wiring camera, led, and buttons.</li>
+  <li>Coded user interface, buttons, and gallery modes of the program.</li>
+  <li>Focused on display back to screen, and exporting images to SD card in code.</li>
+  <li>Lead design of current website, and HTML work.</li>
+  <li> Primary person in charge of hardware acquisition and selection.</li>
+</ul>
+
+<p>Guilherme Machado: 20 Hours</p>
+<ul>
+  <li>Helped with construction and wiring.</li>
+  <li>Debugged and reviewed code. Removed unused parts from old host app code</li>
+  <li>Design of current website and HTML work.</li>
+  <li>Made camera logo drawing on startup.</li>
+</ul>
+
+<p>Jason Zhuang: 16-18 Hours</p>
+
+<ul>
+  <li>Ported camera library to be compatible with RP2350.</li>
+  <li>Ported sd storage libraries to work with RP2350 including storing pictures taken.</li>
+  <li>Focused on establishing basic functionality of the SD module including initiating the camera module and transmitting pictures to the desktop for viewing before SD card module was working.</li>
+</ul>
+
+
+
+<!-- APPENDIX D -->
+<h2 id="appendixd">Appendix D (AI Usage)</h2> 
+
+<p>We have 2 main instances of using AI for our project, one for assisting in writing our SD card code, and another for screen debugging.</p>
+
+<style>
+  table.log-table {
+    caption-side: bottom;
+  }
+</style>
+
+<table class="log-table">
+  <caption>Table 1: A table displaying the team's AI usage for integrating and adding the SD card saving to the camera. This table was captured fron use of Claude AI.</caption>
+  <thead>
+    <tr>
+      <th scope="col">User Query / Question</th>
+      <th scope="col">Response Summary</th>
+      <th scope="col">Changes Made</th>
+      <th scope="col">Interaction Size</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Asked if carlk3's no-OS-FatFS library works with the 1.8" TFT microSD slot.</td>
+      <td>Yes, sharing SPI1 with the TFT using a separate CS pin.</td>
+      <td>Configured <code>sd_spi</code>, <code>sd_spi_if</code>, and <code>sd_card</code> in <code>Storage/hw_config.c</code>.</td>
+      <td>Small</td>
+    </tr>
+    <tr>
+      <td>Asked how to integrate the library and save captured JPEGs.</td>
+      <td>Pin submodule to <code>v3.6.2</code>, link in CMake, and save JPEGs in <code>capture()</code>.</td>
+      <td>Added submodule, updated CMake build, and called <code>sd_storage_save_jpeg()</code> in <code>capture()</code>.</td>
+      <td>Medium</td>
+    </tr>
+    <tr>
+      <td>Reported SD card not detected and viewfinder lagging.</td>
+      <td>Failed SD init left SPI1 at 400 kHz and mount retries blocked the loop.</td>
+      <td>Restored 15 MHz SPI1 baud rate after SD calls and throttled mount retries.</td>
+      <td>Medium</td>
+    </tr>
+    <tr>
+      <td>Asked why the SD card still did not respond.</td>
+      <td>2 GB SDSC was unsupported and GP17 CS stayed high around 3.12–3.2 V.</td>
+      <td>Switched to a 32 GB FAT32 card and added raw CMD0/CMD8 and CS scope diagnostics.</td>
+      <td>Large</td>
+    </tr>
+    <tr>
+      <td>Requested moving CS, MISO, and the encoder button to different GPIOs.</td>
+      <td>Moved CS to GP18, MISO to GP28, and the button to GP21; card mounted and saved.</td>
+      <td>Updated <code>SD_PIN_CS</code> to 18, <code>TFT_PIN_MISO</code> to 28, and encoder button GPIO to 21.</td>
+      <td>Medium</td>
+    </tr>
+  </tbody>
+</table>
+
+<br>
+
+<table class="log-table">
+  <caption>Table 2: A table displaying the team's AI usage for debugging the screen and setting up our LED. This table captured our usage of Google Gemini.</caption>
+  <thead>
+    <tr>
+      <th scope="col">User Query / Question</th>
+      <th scope="col">Response Summary</th>
+      <th scope="col">Changes Made</th>
+      <th scope="col">Interaction Size</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Asked what <code>len</code> represents.</td>
+      <td><code>len</code> is the JPEG byte count read from SD.</td>
+      <td>None.</td>
+      <td>Small</td>
+    </tr>
+    <tr>
+      <td>Reported gallery starting at <code>17/17</code>, jumping to <code>2/17</code>, and stalling.</td>
+      <td><code>gallery_curr_photo</code> was not updating and red-button state was not refreshed.</td>
+      <td>Updated <code>gallery_curr_photo</code> in <code>show_photo_num()</code> and tracked red button state in <code>check_button()</code>.</td>
+      <td>Medium</td>
+    </tr>
+    <tr>
+      <td>Suspected little/big endian byte-swapping in images.</td>
+      <td>RGB565 bytes needed swapping for the ST7735 display.</td>
+      <td>Added <code>swap_pixels_16()</code> in <code>jpeg_out()</code> and a <code>jpeg_out_raw()</code> variant.</td>
+      <td>Large</td>
+    </tr>
+    <tr>
+      <td>Noticed saved images looked right while camera view looked opposite.</td>
+      <td>Camera and gallery draw paths used opposite endianness.</td>
+      <td>Aligned viewfinder and gallery rendering on the swapped path.</td>
+      <td>Medium</td>
+    </tr>
+    <tr>
+      <td>Asked to keep current gallery photo across mode toggles during runtime.</td>
+      <td>Kept <code>gallery_curr_photo</code> in RAM across camera/gallery switches.</td>
+      <td>Seeded <code>gallery_curr_photo</code> at mount and reopened it in <code>check_button()</code>.</td>
+      <td>Small</td>
+    </tr>
+    <tr>
+      <td>Asked to add a red LED on GPIO 27 (pin 32) for capture.</td>
+      <td>LED turns on during capture and off on return to <code>PHOTO_TAKING</code>.</td>
+      <td>Added <code>RED_LED</code> pin setup and toggled it in <code>capture()</code>, <code>update_state()</code>, and <code>check_button()</code>.</td>
+      <td>Medium</td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- APPENDIX E -->
+<h2 id="appendixe">Appendix E (Main Source Code)</h2>
+
+<h3> Our code is uploaded to <a href="https://github.coecis.cornell.edu/edb86/ECE-4760-FP-Pico-2-Camera">Cornell's Github</a> </h3>
+
+<h3>Below is our main code file, holding the camera logic and photo taking:</h3> <!-- Main Code file, etc. -->
+
+<pre><code class="language-cpp">
+// ECE 4760 Final Project - Pico 2 (RP2350) handheld camera
+//
+// Standalone camera with live viewfinder, photos saved to microSD card and a gallery to scroll through the photos
+//
+// Hardware:
+//   Arducam Mini 2MP Plus (OV2640): SPI0 (data/FIFO) + I2C0 (sensor config)
+//   Adafruit 1.8" ST7735 TFT:       SPI1
+//   microSD slot (on the TFT board): SPI1, shared with the display
+//   Red button (GPIO 21): take photo / next photo in gallery
+//   Green button (GPIO 19): switch between camera and gallery
+//   LED (GPIO 27): on while a photo is being taken
+//
+// Pin definitions for the camera live in ArduCAM.h, for the TFT/SD in Display/st7735.h and Storage/sd_storage.h. 
+
+#include <stdio.h>
+#include <string.h>
+#include "pico/stdlib.h"
+#include "hardware/spi.h"
+#include "hardware/i2c.h"
+#include "ArduCAM.h"
+#include "ov2640_regs.h"
+#include "st7735.h"            // Adafruit 1.8" TFT on SPI1 (pins in Display/st7735.h)
+#include "sd_storage.h"        // microSD slot on the TFT breakout, also SPI1 (Storage/)
+
+// ---------------------------------------------------------------------------
+// Pins (camera SPI/I2C pins live in ArduCAM.h: SCK 2, MOSI 3, MISO 4, SDA 8, SCL 9)
+// ---------------------------------------------------------------------------
+#define CAM_CS               5   
+#define RED_BUTTON          21   // physical pin 27, other leg to GND (pin 28)
+#define GREEN_BUTTON        19
+#define LED_OUT             27   // LED on when photo is taken
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+#define MAX_JPEG_SIZE       (128 * 1024) // button photos; 320x240 JPEG is ~5-15 kB, 640x480 ~20-50 kB
+#define CAPTURE_TIMEOUT_MS  2000        // give up if the camera never says "done"
+#define DEBOUNCE_MS         50
+#define PHOTO_SHOWN_MS      1500        // how long PHOTO_TAKEN lasts before we can shoot again
+
+ArduCAM myCAM(OV2640, CAM_CS);
+
+// ---------------------------------------------------------------------------
+// Camera state machine (button)
+// ---------------------------------------------------------------------------
+enum CamState {
+  GALLERY,      // scrolling the SD card
+  PHOTO_TAKING, // live viewfinder stream
+  PHOTO_TAKEN   // photo just taken, show it for a bit
+};
+
+volatile CamState state = PHOTO_TAKING;
+static absolute_time_t photo_taken_at;
+
+uint8_t  curr_img_buf[MAX_JPEG_SIZE]; // the last photo (trimmed to FF D8 .. FF D9)
+#define VIEW_BUF_SIZE (96 * 1024)
+static uint8_t view_buf[VIEW_BUF_SIZE]; // viewfinder frames
+static bool vf_busy = false;            // a viewfinder capture is in flight
+static absolute_time_t vf_deadline;
+uint32_t curr_img_length = 0;
+
+static bool prev_red_not_pressed = true;
+static bool prev_green_not_pressed = true;
+
+static int gallery_curr_photo = 1;
+
+static void toggle_led(bool on) {
+  gpio_put(LED_OUT, on ? 1 : 0);
+}
+
+static void show_photo_num(int id) {
+  tft_fill_screen(TFT_BLACK); // clear the screen first before showing
+
+  if (!sd_storage_ready()) { // if our SD card is damaged / isn't reading
+    // display error message
+    tft_draw_string(4, 4, "GALLERY", TFT_WHITE, TFT_BLACK, 2); // title
+    tft_draw_string(4, 40, "NO SD CARD", TFT_YELLOW, TFT_BLACK, 1); // error
+    return; 
+  }
+
+  int gallery_max_photo = sd_storage_last_number(); // gets the photo with the last id num
+
+  if (gallery_max_photo <= 0) { // no photos? ):   
+    tft_draw_string(4, 4, "GALLERY", TFT_WHITE, TFT_BLACK, 2); // title
+    tft_draw_string(4, 40, "TAKE MORE PHOTOS!", TFT_YELLOW, TFT_BLACK, 1); // error
+    return; 
+  }
+
+
+  if (id < 1) {
+    id = gallery_max_photo; // don't have an invalid id
+  }
+  
+  if (id > gallery_max_photo) {
+    id = 1; // cycle back down if maxxed
+  }
+
+  gallery_curr_photo = id;
+
+  uint32_t img_size = 0;
+
+  if (!sd_storage_load_jpeg(id, curr_img_buf, MAX_JPEG_SIZE, &img_size)){ // if we can't load an image
+    // we failed to load an image
+    tft_draw_string(4, 4, "GALLERY", TFT_WHITE, TFT_BLACK, 2); // title
+    tft_draw_string(4, 40, "IMAGE ERROR", TFT_YELLOW, TFT_BLACK, 1); // error
+    return; // also done here   
+  }
+
+  tft_draw_jpeg_fit(curr_img_buf, img_size); // the image
+
+  char img_str[20]; // now the string for it
+
+  
+  // BEGIN AI-GENERATED CODE
+  snprintf(img_str, sizeof img_str, "#%d/%d", id, gallery_max_photo); // the photo id #
+  tft_fill_rect(0, TFT_HEIGHT - 10, TFT_WIDTH, 10, TFT_BLACK);
+  tft_draw_string(2, TFT_HEIGHT - 9, img_str, TFT_WHITE, TFT_BLACK, 1);
+  // END AI-GENERATED CODE
+}
+
+// ---------------------------------------------------------------------------
+// Camera helpers
+// ---------------------------------------------------------------------------
+static void cam_start_capture(void) {
+  myCAM.flush_fifo();
+  myCAM.clear_fifo_flag();
+  myCAM.start_capture();
+}
+
+static bool cam_capture_done(void) {
+  return myCAM.get_bit(ARDUCHIP_TRIG, CAP_DONE_MASK) != 0;
+}
+
+// Blocking capture: returns the FIFO length, or 0 on timeout
+static uint32_t cam_capture_blocking(void) {
+  cam_start_capture();
+  absolute_time_t timeout = make_timeout_time_ms(CAPTURE_TIMEOUT_MS);
+  while (!cam_capture_done()) {
+    if (time_reached(timeout)) return 0;
+  }
+  return myCAM.read_fifo_length();
+}
+
+// Finds the JPEG inside a FIFO dump (starts FF D8, ends FF D9; the FIFO is padded)
+bool find_jpeg(const uint8_t *buf, uint32_t len, uint32_t *start, uint32_t *jpeg_len) {
+  bool found_start = false;
+  uint32_t s = 0;
+  for (uint32_t i = 0; i + 1 < len; i++) {
+    if (!found_start) {
+      if (buf[i] == 0xFF && buf[i + 1] == 0xD8) { s = i; found_start = true; i++; }
+    } else if (buf[i] == 0xFF && buf[i + 1] == 0xD9) {
+      *start = s;
+      *jpeg_len = i + 2 - s;
+      return true;
+    }
+  }
+  return false;
+}
+
+// Captures one JPEG into buf (trimmed to FF D8 .. FF D9, at the front of buf).
+static bool cam_grab_jpeg(uint8_t *buf, uint32_t buf_size, uint32_t *jpeg_len) {
+  uint32_t length = cam_capture_blocking();
+  if (length == 0) {
+    myCAM.clear_fifo_flag();
+    return false;
+  }
+  if (length > buf_size) {
+    myCAM.clear_fifo_flag();
+    return false;
+  }
+
+  myCAM.CS_LOW();
+  myCAM.set_fifo_burst();                    // sends the burst command
+  spi_read_blocking(SPI_PORT, 0x00, buf, length);
+  myCAM.CS_HIGH();
+  myCAM.clear_fifo_flag();
+
+  uint32_t start = 0;
+  if (!find_jpeg(buf, length, &start, jpeg_len)) {
+    return false;
+  }
+  if (start != 0) memmove(buf, buf + start, *jpeg_len);  // keep it at the front
+  return true;
+}
+
+// Button photo: capture into curr_img_buf, show it on the TFT
+bool capture(void) {
+  vf_busy = false;    
+  toggle_led(true); // recording led
+  sleep_ms(10); // pause before continuing
+  uint32_t len = 0;
+  if (!cam_grab_jpeg(curr_img_buf, MAX_JPEG_SIZE, &len)) {
+    tft_fill_rect(0, TFT_HEIGHT - 10, TFT_WIDTH, 10, TFT_RED);
+    tft_draw_string(2, TFT_HEIGHT - 9, "CAPTURE FAILED", TFT_WHITE, TFT_RED, 1);
+    return false;
+  }
+  curr_img_length = len;
+
+  tft_draw_jpeg_fit(curr_img_buf, curr_img_length);
+  tft_fill_rect(0, 0, 8, 8, TFT_RED); // SIMPLE RED DOT FOR SHOWING WHEN IMAGE IS TAKEN
+
+  // Save to the microSD card (~50 ms for a 320x240 JPEG at 15 MHz SPI)
+  char name[16];
+  if (sd_storage_save_jpeg(curr_img_buf, curr_img_length, name, sizeof name) > 0) {
+    tft_fill_rect(0, TFT_HEIGHT - 10, TFT_WIDTH, 10, TFT_BLACK);
+    tft_draw_string(2, TFT_HEIGHT - 9, name, TFT_GREEN, TFT_BLACK, 1);
+  } else {
+    tft_fill_rect(0, TFT_HEIGHT - 10, TFT_WIDTH, 10, TFT_YELLOW);
+    tft_draw_string(2, TFT_HEIGHT - 9, "NOT SAVED: NO SD CARD", TFT_BLACK, TFT_YELLOW, 1);
+  }
+
+  return true;
+}
+
+// Helper function for drawing a hollow rect on the TFT screen
+
+// BEGIN AI-GENERATED CODE
+static void draw_rect_outline(int x, int y, int w, int h, uint16_t colour) {
+  tft_fill_rect(x, y, w, 1, colour);                 // top
+  tft_fill_rect(x, y + h - 1, w, 1, colour);         // bottom
+  tft_fill_rect(x, y, 1, h, colour);                 // left
+  tft_fill_rect(x + w - 1, y, 1, h, colour);         // right
+}
+// END AI-GENERATED CODE
+
+// Live view on the TFT
+void viewfinder_step(void) {
+  if (!vf_busy) {
+    cam_start_capture();
+    vf_deadline = make_timeout_time_ms(CAPTURE_TIMEOUT_MS);
+    vf_busy = true;
+    return;
+  }
+  if (!cam_capture_done()) {
+    if (time_reached(vf_deadline)) {               // camera stalled: say so, try again
+      vf_busy = false;
+      myCAM.clear_fifo_flag();
+      tft_fill_rect(0, TFT_HEIGHT - 10, TFT_WIDTH, 10, TFT_RED);
+      tft_draw_string(2, TFT_HEIGHT - 9, "NO FRAME FROM CAMERA", TFT_WHITE, TFT_RED, 1);
+    }
+    return;
+  }
+  vf_busy = false;
+  uint32_t length = myCAM.read_fifo_length();
+  if (length == 0 || length > VIEW_BUF_SIZE) {
+    myCAM.clear_fifo_flag();
+    tft_fill_rect(0, TFT_HEIGHT - 10, TFT_WIDTH, 10, TFT_RED);
+    tft_draw_string(2, TFT_HEIGHT - 9, length ? "FRAME TOO BIG: LOWER RES" : "EMPTY FRAME", TFT_WHITE, TFT_RED, 1);
+    return;
+  }
+  myCAM.CS_LOW();
+  myCAM.set_fifo_burst();
+  spi_read_blocking(SPI_PORT, 0x00, view_buf, length);
+  myCAM.CS_HIGH();
+  myCAM.clear_fifo_flag();
+  uint32_t start = 0, jpeg_len = 0;
+  if (find_jpeg(view_buf, length, &start, &jpeg_len)) {
+    tft_draw_jpeg_fit_flip(view_buf + start, jpeg_len);
+
+    // displaying the framing box in the middle of the screen
+    int dot_w = 24;
+    int dot_h = 24;
+    draw_rect_outline(TFT_WIDTH / 2 - dot_w / 2, TFT_HEIGHT / 2 - dot_h / 2, dot_w, dot_h, TFT_WHITE);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Button + state machine
+// ---------------------------------------------------------------------------
+bool red_press = 0;
+bool green_press = 0;
+
+void check_button(void) {
+  bool curr_red_not_pressed = gpio_get(RED_BUTTON);
+  bool curr_green_not_pressed = gpio_get(GREEN_BUTTON);
+
+  // always check green button before red
+  if(!curr_green_not_pressed) {
+    prev_red_not_pressed = true; // disregard red
+
+    if(prev_green_not_pressed) {
+      sleep_ms(DEBOUNCE_MS);
+      if(!gpio_get(GREEN_BUTTON)) green_press = 1;
+      }
+      prev_green_not_pressed = false;
+      return; // return early, no need to check red
+    }
+    prev_green_not_pressed = true; // otherwise, check red button
+
+    // red button (capture / scroll)
+    if (!curr_red_not_pressed && prev_red_not_pressed) {
+      sleep_ms(DEBOUNCE_MS);
+      if(!gpio_get(RED_BUTTON)) red_press = 1;
+    }
+    prev_red_not_pressed = curr_red_not_pressed;
+}
+
+void update_state(void) {
+  switch (state) {
+      case PHOTO_TAKING: 
+        if(green_press){ //green press toggles to gallery mode
+          state = GALLERY;
+          tft_fill_screen(TFT_BLACK);
+          tft_draw_string(4, 4, "GALLERY", TFT_WHITE, TFT_BLACK, 2);
+          show_photo_num(gallery_curr_photo); // show last displayed photo
+          green_press = 0;
+        }
+        if(red_press){ // red press takes the photo
+          if (capture()) { //If the capture is successful, changes the state and gets current time 
+            state = PHOTO_TAKEN;
+            photo_taken_at = get_absolute_time();
+          }
+          red_press = 0;
+        }
+        break;
+      
+      case PHOTO_TAKEN: //if enough time has passed, stop displaying taken photo
+        if (absolute_time_diff_us(photo_taken_at, get_absolute_time()) >= (int64_t)PHOTO_SHOWN_MS * 1000) {
+          state = PHOTO_TAKING;
+          toggle_led(false);
+          tft_fill_screen(TFT_BLACK); // reset bg during photo
+        }
+        break;
+
+      case GALLERY: 
+        if(green_press){ //green press returns to photo taking mode
+          state = PHOTO_TAKING;
+          toggle_led(false);
+          tft_fill_screen(TFT_BLACK);
+          green_press = 0;
+        }
+        if(red_press){ //red press scrolls through the gallery
+          show_photo_num(gallery_curr_photo + 1); // show the next photo in line
+          red_press = 0;
+        }
+        break;
+    
+  }
+}
+
+// Draws a camera while it's setting up
+void setup_logo(void) {
+  tft_fill_rect(50, 50, 90, 60, TFT_WHITE);
+  tft_fill_rect(55, 45, 50, 10, TFT_WHITE);
+
+  tft_fill_rect(75, 60, 35, 35, TFT_BLACK);
+  tft_fill_rect(50, 70, 90, 3, TFT_BLACK);
+  tft_fill_rect(77, 62, 31, 31, TFT_WHITE);
+  tft_fill_rect(80, 65, 25, 25, TFT_BLACK);
+  tft_fill_rect(84, 68, 5, 5, TFT_WHITE);
+ 
+  tft_draw_string(74, 100, "ECE4760", TFT_WHITE, TFT_BLACK, 1);
+
+  tft_fill_rect(110, 45, 10, 10, TFT_RED);
+  tft_fill_rect(125, 45, 10, 10, TFT_GREEN);
+}
+
+// ---------------------------------------------------------------------------
+// Setup
+// ---------------------------------------------------------------------------
+static void camera_setup(void) {
+  uint8_t vid = 0, pid = 0;
+
+  myCAM.Arducam_init();          // SPI0 @ 4 MHz + I2C0 @ 100 kHz + pin functions
+  gpio_disable_pulls(PIN_MISO);  // RP2350 pads default to pull-down; erratum E9 can latch an undriven input high
+  gpio_init(CAM_CS);
+  gpio_set_dir(CAM_CS, GPIO_OUT);
+  gpio_put(CAM_CS, 1);
+
+  // Reset the CPLD
+  myCAM.write_reg(0x07, 0x80);
+  sleep_ms(100);
+  myCAM.write_reg(0x07, 0x00);
+  sleep_ms(100);
+
+  // Check the SPI bus (ArduChip test register)
+  while (true) {
+    myCAM.write_reg(ARDUCHIP_TEST1, 0x55);
+    uint8_t temp = myCAM.read_reg(ARDUCHIP_TEST1);
+    if (temp == 0x55) break;
+    tft_draw_string(4, 30, "CAMERA SPI ERROR", TFT_RED, TFT_BLACK, 1);
+    sleep_ms(1000);
+  }
+
+  // Check the sensor over I2C: OV2640 ID is 0x26, 0x41 or 0x42
+  while (true) {
+    myCAM.wrSensorReg8_8(0xff, 0x01);
+    myCAM.rdSensorReg8_8(OV2640_CHIPID_HIGH, &vid);
+    myCAM.rdSensorReg8_8(OV2640_CHIPID_LOW, &pid);
+    if (vid == 0x26 && (pid == 0x41 || pid == 0x42)) break;
+    tft_draw_string(4, 42, "NO OV2640 (I2C)", TFT_RED, TFT_BLACK, 1);
+    sleep_ms(1000);
+  }
+
+  myCAM.set_format(JPEG);
+  myCAM.InitCAM();
+  myCAM.OV2640_set_JPEG_size(OV2640_320x240);
+  sleep_ms(1000);
+  myCAM.clear_fifo_flag();
+}
+
+// Shows the card's latest CMD0 reply during the SD scope test (01 = card alive)
+static void scope_report(uint8_t reply, bool cs_low_ok) {
+  static uint32_t n = 0;
+  if (n++ % 20) return;                       // update the screen ~5 times a second
+  char msg[24];
+  snprintf(msg, sizeof msg, "reply %02X  %s", reply, reply == 0x01 ? "ALIVE" : "     ");
+  tft_draw_string(4, 70, msg, reply == 0x01 ? TFT_GREEN : TFT_YELLOW, TFT_BLACK, 2);
+  tft_draw_string(4, 96, cs_low_ok ? "CS pin: goes low OK     " : "CS pin: STUCK HIGH-short",
+                  cs_low_ok ? TFT_GREEN : TFT_RED, TFT_BLACK, 1);
+}
+
+int main(void) {
+  stdio_init_all();
+
+  gpio_init(RED_BUTTON);
+  gpio_set_dir(RED_BUTTON, GPIO_IN);
+  gpio_pull_up(RED_BUTTON);
+
+  gpio_init(GREEN_BUTTON);
+  gpio_set_dir(GREEN_BUTTON, GPIO_IN);
+  gpio_pull_up(GREEN_BUTTON);
+
+  gpio_init(LED_OUT);
+  gpio_set_dir(LED_OUT, GPIO_OUT);
+  toggle_led(false);
+
+  sd_storage_preinit();              // CARD_CS high before anything clocks SPI1
+  tft_init();
+  tft_colour_test();                 // RED GREEN BLUE WHITE bars: check the colours are right
+  sleep_ms(2000);
+  tft_fill_screen(TFT_BLACK);
+  tft_draw_string(4, 4, "PICO CAMERA", TFT_WHITE, TFT_BLACK, 2);
+  tft_draw_string(4, 30, "starting camera...", TFT_GREY, TFT_BLACK, 1);
+  setup_logo();
+  sleep_ms(800);
+  camera_setup();
+
+  // microSD: mount after tft_init() (the library re-initialises SPI1 at TFT_BAUD)
+  if (sd_storage_mount()) {
+    char msg[24];
+    snprintf(msg, sizeof msg, "SD OK: %d photos", sd_storage_last_number());
+    tft_draw_string(4, 54, msg, TFT_GREEN, TFT_BLACK, 1);
+  } else {
+    tft_draw_string(4, 54, "NO SD CARD:", TFT_YELLOW, TFT_BLACK, 1);
+    tft_draw_string(4, 66, sd_storage_last_error(), TFT_YELLOW, TFT_BLACK, 1);
+    char p1[32], p2[32];             // raw wiring test: what does the card actually say?
+    sd_storage_probe(p1, p2, sizeof p1);
+    tft_draw_string(4, 82, p1, TFT_WHITE, TFT_BLACK, 1);
+    tft_draw_string(4, 94, p2, TFT_WHITE, TFT_BLACK, 1);
+    tft_draw_string(4, 110, "hold red button-scope test)", TFT_GREY, TFT_BLACK, 1);
+    sleep_ms(8000);                  // time to read it (and take a photo of the screen)
+    if (!gpio_get(RED_BUTTON)) {   // button held: loop CMD0 for the oscilloscope
+      tft_fill_screen(TFT_BLACK);
+      tft_draw_string(4, 4, "SD SCOPE TEST", TFT_WHITE, TFT_BLACK, 2);
+      tft_draw_string(4, 30, "CMD0 every 10 ms", TFT_GREY, TFT_BLACK, 1);
+      tft_draw_string(4, 42, "reset Pico to exit", TFT_GREY, TFT_BLACK, 1);
+      sd_storage_scope_loop(scope_report);
+    }
+  }
+  sleep_ms(1000);
+  tft_fill_screen(TFT_BLACK);
+
+  while (true) {
+    if(state != PHOTO_TAKEN) check_button(); // button presses do nothing on PHOTO_TAKEN
+    update_state();
+    if (state == PHOTO_TAKING) viewfinder_step();
+    else vf_busy = false;
+  }
+}
+
+</code></pre>
+  </main>
+</div>
+
+</body>
+</html>
