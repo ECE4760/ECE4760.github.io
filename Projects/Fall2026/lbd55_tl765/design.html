@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Program and Hardware Design | Capo-Mounted Guitar Tuner</title>
+<style>
+  body { font-family: Georgia, "Times New Roman", serif; line-height: 1.6; color: #222; background: #fafafa; margin: 0; }
+  main { max-width: 900px; margin: 0 auto; padding: 24px 28px 60px; background: #fff; }
+  header { text-align: center; border-bottom: 2px solid #335; padding-bottom: 16px; margin-bottom: 8px; }
+  header h1 { margin: 0 0 4px; font-size: 2.2em; }
+  header p { margin: 2px 0; color: #555; }
+  nav { font-family: Helvetica, Arial, sans-serif; font-size: 0.9em; text-align: center; margin: 12px 0 24px; }
+  nav a { color: #335; margin: 0 6px; text-decoration: none; }
+  nav a:hover { text-decoration: underline; }
+  nav a.current { font-weight: bold; text-decoration: underline; }
+  .pager { display: flex; justify-content: space-between; margin-top: 48px; padding-top: 12px; border-top: 1px solid #ccd; font-family: Helvetica, Arial, sans-serif; font-size: 0.9em; }
+  .pager a { color: #335; text-decoration: none; }
+  h2 { color: #223; border-bottom: 1px solid #ccd; padding-bottom: 4px; margin-top: 44px; }
+  h3 { color: #334; margin-top: 28px; }
+  figure { margin: 20px 0; text-align: center; }
+  figure img { max-width: 100%; border: 1px solid #ddd; }
+  figcaption { font-size: 0.9em; color: #555; font-style: italic; margin-top: 6px; }
+  table { border-collapse: collapse; width: 100%; margin: 14px 0; font-family: Helvetica, Arial, sans-serif; font-size: 0.9em; }
+  th, td { border: 1px solid #ccd; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #eef1f6; }
+  .eq { text-align: center; font-family: "Cambria Math", "Times New Roman", serif; font-size: 1.1em; margin: 14px 0; }
+  pre { background: #f6f7f9; border: 1px solid #dde; padding: 14px; overflow-x: auto; font-size: 0.8em; line-height: 1.4; }
+  .video { position: relative; padding-bottom: 56.25%; height: 0; }
+  .video iframe { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <h1>Capo-Mounted Guitar Tuner</h1>
+  <p>ECE 4760 Final Project, Fall 2026</p>
+  <p>Liam Deacon (lbd55) and Theo Lobo (tl765)</p>
+</header>
+
+<nav>
+  <a href="index.html">Introduction</a> |
+  <a href="high_level_design.html">High-Level Design</a> |
+  <a href="design.html" class="current">Program and Hardware Design</a> |
+  <a href="results.html">Results</a> |
+  <a href="conclusions.html">Conclusions</a> |
+  <a href="appendices.html">Appendices</a>
+</nav>
+
+<section id="design">
+<h2>Program and Hardware Design</h2>
+
+<h3>Hardware</h3>
+
+<p><b>Sensor mounting.</b> The piezo element (Same Sky CEB-20D64, a 20 mm piezo disc) is mounted on the hinge of a basic spring-loaded capo. The hinge sits right where the capo's two arms meet, so the clamping force that presses the capo against the neck also couples the neck's vibration into the disc.</p>
+
+<figure>
+  <img src="piezo_mount.jpg" alt="Piezoelectric disc mounted on the hinge of the guitar capo" style="width:480px; max-width:100%;">
+  <figcaption>Figure 3. Piezo disc mounted on the hinge of the spring-loaded capo.</figcaption>
+</figure>
+
+<p><b>Analog front end.</b> Figure 4 shows the analog front end, built around an MCP6002 dual op-amp powered from the Pico's 3.3 V rail.</p>
+
+<figure id="fig4">
+  <img src="analog_circuit.png" alt="Analog front end schematic">
+  <figcaption>Figure 4. Final analog front end (left) and mid-supply reference (right).</figcaption>
+</figure>
+
+<ul>
+  <li><b>Mid-supply reference.</b> A 100 k&Omega;/100 k&Omega; divider with a 10 &micro;F bypass capacitor makes V<sub>mid</sub> = 1.65 V, so the signal can swing both ways around the middle of the ADC's range.</li>
+  <li><b>Bias and protection.</b> A 1 M&Omega; resistor ties the piezo to V<sub>mid</sub>. A 10 k&Omega; series resistor and two clamp diodes to 3.3 V and ground protect the op-amp input from large voltage spikes when the capo is bumped or clamped.</li>
+  <li><b>Gain stage.</b> A non-inverting amplifier with 200 k&Omega; feedback and 4.7 k&Omega; to ground gives a gain of about 1 + 200/4.7 &asymp; 44. The 1 &micro;F capacitor in series with the 4.7 k&Omega; resistor makes the DC gain 1, so the output stays centered at V<sub>mid</sub>, and the 1 nF capacitor across the feedback resistor limits the gain at high frequencies. The two RC networks set the approximate lower and upper corners of the AC gain at 34 Hz and 800 Hz. We chose this band to match standard guitar playing: the low corner sits below the low E string (82 Hz), and the high corner sits above the open high E string (330 Hz) and most of the notes played on it, while cutting the higher harmonics and noise. Notes near the top of the fretboard are still amplified, although the gain falls off above the upper corner.
+<br>We started with a 100 k&Omega; feedback resistor and a 10 &micro;F capacitor in the first gain stage. During testing, the signal amplitude kept dropping, so we doubled the feedback resistor to roughly double the gain, and reduced the capacitor to 1 &micro;F to move the band to the range above.</li>
+  <li><b>Anti-aliasing filter.</b> The second op-amp stage is a unity-gain Sallen-Key low-pass filter with a corner frequency of about 1.6 kHz and a calculated Q = 0.74. A 100 &Omega; resistor sits between the op-amp output and the ADC input to isolate the op-amp from the ADC's input capacitance.</li>
+</ul>
+<p id="pin-connections"><b>Microcontroller connections.</b></p>
+<table>
+  <tr><th>RP2350 pin</th><th>Connected to</th></tr>
+  <tr><td>GPIO 27 (ADC1)</td><td>Analog front end output</td></tr>
+  <tr><td>GPIO 28</td><td>Rotary encoder channel A (internal pull-up)</td></tr>
+  <tr><td>GPIO 22</td><td>Rotary encoder channel B (internal pull-up)</td></tr>
+  <tr><td>GPIO 26</td><td>Encoder pushbutton to ground (internal pull-up, active low)</td></tr>
+  <tr><td>GPIO 5</td><td>MCP4822 DAC chip select (CS, pin 2)</td></tr>
+  <tr><td>GPIO 6</td><td>MCP4822 DAC clock (SCK, pin 3)</td></tr>
+  <tr><td>GPIO 7</td><td>MCP4822 DAC serial data input (SDI, pin 4)</td></tr>
+  <tr><td>GPIO 16, 17</td><td>VGA HSYNC, VSYNC</td></tr>
+  <tr><td>GPIO 18, 19</td><td>VGA green, through 470 &Omega; and 330 &Omega;</td></tr>
+  <tr><td>GPIO 20</td><td>VGA blue, through 330 &Omega;</td></tr>
+  <tr><td>GPIO 21</td><td>VGA red, through 330 &Omega;</td></tr>
+  <tr><td>GND</td><td>VGA ground, DAC ground, analog ground</td></tr>
+</table>
+<p>The DAC uses the Pico's 3.3 V supply and ground, and channel B (VOUTB) connects to the lab speaker input.</p>
+
+<h3>Program</h3>
+
+<p>We used <a href="https://github.com/vha3/Hunter-Adams-RP2040-Demos/blob/master/Audio/f_Audio_FFT/fft.c">Hunter Adams' Pico audio FFT demo</a> as a starting point for the ADC and DMA setup, fixed-point FFT, Hann window, sine table, and spectrum display. We used the course <a href="https://people.ece.cornell.edu/land/courses/ece4760/RP2040/C_SDK_vga16_protothreads/index_vga_Protothreads.html">VGA and protothreads libraries</a>.</p>
+<p>Core 0 runs a single protothread that handles sampling, pitch detection, and the display, and also services the encoder interrupt. Core 1 runs the reference tone loop.</p>
+
+<p><b>Sampling.</b> The ADC free-runs at 10 kHz (clock divider 48 MHz / 10 kHz) with the FIFO set to shift samples to 8 bits. A DMA channel paced by the ADC's DREQ copies 1,024 samples into sample_array. A second DMA channel resets the sample channel's write address and then triggers the sample channel to start the next capture. Each time a frame completes, core 0 copies it to pitch_frame and immediately restarts capture, so the next frame fills while the current one is processed. Each frame is 102.4 ms long.</p>
+
+<p><b>Pitch detection.</b> In estimate_pitch_hz, the dot products and energy sums use integers and the normalization and peak interpolation use floating-point arithmetic.</p>
+<ol>
+  <li>Subtract the frame's mean to remove the 1.65 V bias.</li>
+  <li>Reject the frame if the RMS of the reference window is below 2 ADC counts. This helps reject false readings when no string is ringing.</li>
+  <li>For each lag from 6 to 201, compute the dot product of the reference window (823 samples) with the delayed window. The energy of the delayed window is updated incrementally by adding the incoming sample's square and subtracting the outgoing one, so we avoid calculating the entire energy sum again for each lag.</li>
+  <li>Search lags 7 to 200, which covers about 50 Hz to 1.43 kHz. That includes every note on a standard guitar, from low E (82 Hz) to the 24th fret of the high E string (1.32 kHz). At each local maximum, correlation_peak does the parabolic interpolation and returns the interpolated peak height.</li>
+  <li>Find the best peak score, then return the earliest local maximum with a score of at least 0.75 and within 0.025 of the best. Divide the sample rate by its interpolated lag to get the frequency.</li>
+</ol>
+<p>The last step was the tricky part. A periodic signal also correlates well at two, three, or more periods, so the highest peak can be at twice the true period, which would read an octave low. We take the first peak that is nearly as good as the best one to reduce this error. If a harmonic creates a peak at a shorter lag, but that peak is more than 0.025 below the best match, we skip it. This helps avoid reading an octave too high when the fundamental is weaker than a harmonic.</p>
+
+<p><b>Display.</b> In format_pitch, the frequency is converted to a note name, octave, and cents, and drawn as text such as E2 82.4 Hz +0 c. To keep the readout from flickering, small changes are smoothed: if the new estimate is the same note and within 6 cents of the displayed pitch, the display moves halfway toward it. A larger change is shown right away. When the string stops ringing, the last reading stays on screen for 5 seconds so the player can read it, and then the display shows --.</p>
+<p>Below the readout, the program applies a Hann window to the same frame, runs a 1,024-point fixed-point FFT, and draws the magnitude of bins 5 to 511 (about 49 Hz to 5 kHz) as vertical bars. The magnitude uses the alpha-max-plus-beta-min approximation (max + 0.4&middot;min) to avoid a square root. The spectrum was useful for debugging because it showed when the signal level dropped. The FFT demo credits Sean Anderson for its bit reversal and Tom Roberts and Malcolm Slaney for its Danielson-Lanczos section.</p>
+
+<p><b>Reference note selection.</b> The encoder's A output triggers a GPIO interrupt on each falling edge. The handler reads the B output at that moment to determine the direction of rotation. Edges that arrive less than 3 ms after the previous one are ignored, which helps reject contact bounce. Each valid click moves the reference note up or down one semitone. The note starts at A4 and is limited to C2 through E6, which covers every note on a guitar plus some margin. The note is stored in an atomic variable shared between the cores, and core 0 redraws "Reference: A4" (or whichever note is selected) under the pitch readout whenever it changes.</p>
+
+<p><b>Reference tone.</b> At startup, the program computes the DDS phase step for every note from C2 to E6 using <i>f</i> = 440&middot;2<sup>(<i>n</i>&minus;69)/12</sup> and stores them in a table, so no floating-point math is needed while the tone plays. Core 1 polls the encoder's button with a 20 ms debounce. While the button is held, it writes one DDS sample to DAC channel B every 50 &micro;s using busy_wait_until for steady timing, and it looks up the selected note's phase step before every sample. Turning the encoder while holding the button changes the phase step while keeping the phase accumulator continuous, which avoids a sudden phase reset. Samples are centered at code 2048 with an amplitude of &plusmn;512 codes, which keeps the volume moderate. When the button is released, the DAC returns to its midpoint and stops producing the oscillating signal.</p>
+
+<p><b>Keeping the speaker out of the measurement.</b> Sound from the speaker could reach the piezo and be measured as a note. To prevent this, core 1 increments an atomic counter (reference_epoch) each time the tone starts or stops, so the counter is odd while the tone is playing. Core 0 records the counter when a capture starts and checks it again when the capture ends and after processing. The pitch reading is only updated if the counter stayed the same and was even throughout capture and processing. The FFT display continues to update during playback.</p>
+
+<h3>Things that didn't work</h3>
+<p>Our biggest problem was loose connections on the breadboard. When a jumper or component lead lost contact, the amplitude of the signal, which was visible in the FFT display, dropped sharply. With a weak signal, the correlation peaks fell below the detection threshold, and different frequencies became hard to tell apart. Reseating and shortening wires fixed it, but the circuit remained sensitive to being moved. We also doubled the gain of the first op-amp stage (see the analog front end above) so the signal stayed well above the detection threshold even when the amplitude dropped.</p>
+
+<h3>Use of AI</h3>
+<p>We used AI to learn about relevant concepts, including the necessary analog circuits and algorithms, guide our implementation, troubleshoot and debug, and reformat our report into HTML.</p>
+
+</section>
+
+<div class="pager"><a href="high_level_design.html">&larr; High-Level Design</a><a href="results.html">Results &rarr;</a></div>
+</main>
+</body>
+</html>

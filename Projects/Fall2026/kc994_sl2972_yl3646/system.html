@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>System | CJ: Creepy &amp; Jittery</title>
+<link rel="stylesheet" href="./styles.css">
+<link rel="stylesheet" href="./report_content.css">
+<script src="./main.js" defer></script>
+</head>
+<body class="system">
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header shell">
+<div class="identity"><a class="wordmark" href="./index.html">CJ <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/></svg></a><span>Cornell ECE 5730 Final Project</span></div>
+<button class="menu" type="button" aria-expanded="false" aria-controls="nav" hidden>Menu</button>
+<nav id="nav" aria-label="Main navigation"><a href="./design.html">Design</a><a href="./system.html" aria-current="page">System</a><a href="./results.html">Results</a><a href="./conclusion.html">Conclusion</a><a href="./appendix.html">Appendix</a></nav>
+</header>
+<main id="main" class="shell"><article class="cj-report"><div class="report-intro"><p class="eyebrow">CJ · Creepy &amp; Jittery</p><h1>Program and hardware design</h1></div><nav class="report-toc" aria-label="Report sections"><a href="#oled">OLED face</a><a href="#servos">Servo connections</a><a href="#pwm">PWM servo control</a><a href="#motion">Movement sequences</a><a href="#servo_safety">Servo safety and serial testing</a><a href="#bluetooth">Bluetooth and controller input</a><a href="#follower">Leader–follower communication</a><a href="#debugging">Difficulties and fixes</a><a href="#materials">Hardware materials</a><a href="#power">Power system and wiring</a><a href="#ai">AI usage documentation</a></nav><section id="oled"><h2>OLED face</h2><p>A UCTRONICS 0.96-inch OLED display with a resolution of 128 × 64 pixels and an SSD1306 display controller was incorporated into Sesame to make animated facial expressions to go with the robot&#x27;s movements. The OLED was taped inside the front of the custom 3D-printed enclosure. We used AI to create some pixel animations of different expressions that included crying, sleeping, happiness, satisfaction, and anger. Each emotion animation was triggered by specific movements the robot was doing.</p><p>The display communicated with the Raspberry Pi Pico 2 W through the I2C1 peripheral, GPIO 14 was the serial data line (SDA) and GPIO 15 was the serial clock line (SCL). The OLED was powered by the Pico&#x27;s 3.3 V output and shared a common ground with the microcontroller. The OLED update function was incorporated into a non-blocking BTstack application timer with a 5 ms update interval. This allows the facial expressions to respond promptly to changes in the robot&#x27;s behavior while keeping up servo control, Bluetooth communication, serial command processing, and leader-follower communication.</p></section><section id="servos"><h2>Servo connections</h2><p>Each robot has eight servos, with two servos per leg and four legs total. We used the original Sesame robot’s naming convention, R1–R4 and L1–L4. The servo signal wires connect to the Pico GPIO pins listed below.</p><p>The servos receive power from a 5 V buck converter powered by a 7.4 V battery. They share a common ground with the Pico.</p><div class="table-scroll"><table><caption>Servo signal connections to Pico GPIO pins</caption><thead><tr><th scope="col">Servo</th><th scope="col">R1</th><th scope="col">R2</th><th scope="col">L1</th><th scope="col">L2</th><th scope="col">R4</th><th scope="col">R3</th><th scope="col">L3</th><th scope="col">L4</th></tr></thead><tbody><tr><th scope="row">GPIO</th><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td><td>7</td><td>8</td><td>9</td></tr></tbody></table></div><figure class="cj-figure"><a href="./assets/report/servo_placement.png"><img src="./assets/report/servo_placement.png" alt="Servo placement and GPIO assignments" loading="lazy"></a><figcaption>Figure 1. Servo placement and GPIO assignments</figcaption></figure><figure class="cj-figure"><a href="./assets/report/joint_angles.png"><img src="./assets/report/joint_angles.png" alt="Joint angle orientations" loading="lazy"></a><figcaption>Figure 2. Joint angle orientations</figcaption></figure></section><section id="pwm"><h2>PWM servo control</h2><p>The servo reads a pulse every 20ms (50Hz), and the length of the pulse tells it where to turn. We use Pico&#x27;s PWM hardware to make these pulses. We set the PWM clock so it counts once per microsecond and starts over every 20,000 counts. That way is it easier for conversion to angles:</p><p>Pulse (µs) = 500 + angle × 2000/ 180 So 0 degree is 500µs pulse and 90 degree is 1500µs, and 180 degree is 2500. We tried to use the PWM demo’s code, but it runs at 1kHz and is too fast for servos, so we changed it to 50Hz. Also, on the Pico, pins come in pairs that share one PWM “slice”, pretty much all the GPIO we used for the servos. We set up each slice only once. Otherwise, setting up the second pin of a pair would reset the first.</p></section><section id="motion"><h2>Movement sequences</h2>
+<p>Every move is an ordered list of servos’ rotations. The robot steps through each pose on a timer.</p>
+<h3>Walking</h3>
+<p>The walking pose comes from the original Sesame robot’s movement code. A step is 4 poses: two lift and swing the legs, and two put them down. By default each pose lasts 250ms. Walking in all directions use the same pattern, just different servos doing the same job.</p>
+<h3>Stand and lie down</h3>
+<p>Each servo moves a little at a time (20µs/20ms, about 90 degrees per second). Without the speed control the robot just slam into position and might draw too much current at once to cause jittery movements. We weren’t 100% sure if the frequent jittery bugs are introduced by current, but it never showed up again after we smoothed the movements.</p>
+<h3>Dance and slap</h3>
+<p>These are switching back and forth between two poses a couple of times, then going back to standing. The slap move also wakes up the follower if it’s asleep.</p>
+<h3>Fun moves (scissor legs, drag walk…)</h3>
+<p>For these, the servos slide smoothly from one pose to the next over a set of time, similarly to how we controlled the speed for stand/lie down.</p>
+</section><section id="servo_safety"><h2>Servo safety and serial testing</h2>
+<ul>
+<li>The servos get no signal when the Pico turns on, so no move til a command is given.</li>
+<li>When servos do turn on, they turn on one at a time, 150ms apart. We wanted to prevent drawing too much current at the same moment.</li>
+<li>Over USB serial, we can turn off the signal to one servo or all of them, mainly for testing purposes.</li>
+<li>We also added serial commands to move one servo at a time, and a status command that shows every servo’s pin, limits, and current pulse.</li>
+</ul>
+</section><section id="bluetooth">
+<h2>Bluetooth and controller input</h2>
+<p>This project uses two robots, one follower and one leader. When first powered, the leader will connect to a controller and the follower will sleep: lay flat on the floor doing nothing. The leader can then use a knock movement to wake the follower up, and then the follower will mimic what the movements of the leader. So the bluetooth connection happens twice: when the leader connects to the controller, and when the follower hears from the leader.</p>
+<h3>Connection to the controller</h3>
+<p>For the controller, we used the Bluepad32 library, it is capable of pairing a Pico W to a game controller. It reads the controller actions such as joystick movement and button presses, and passes them to our code, and then be transferred to corresponding actions on the robot. We used an Xbox controller and a PS5 DualSense controller.</p>
+<p>The left joystick controls walking with respect to the robot’s orientation. Pushing it up moves the robot forward in the direction its head is facing, while down, left, and right move it backward, left, and right, respectively. We set a dead zone of 20% around the center of the joystick so minor jitter of it won’t trigger any reaction. Only when it is pushed with intention will the robot move accordingly. The buttons trigger other moves like lying down, dancing, and slapping. Each button press only counts once, so holding a button doesn’t repeat the movement. Pressing a button in the middle of an action will immediately cancel the action in progress and start the new action.</p>
+<p>We added a few safety rules:</p>
+<ul>
+<li>When a controller first connects, the robot will not move until the joystick is centered at least once after connection. This allows a peace wake up period for the robot.</li>
+<li>The Circle button (B on Xbox) stops the robot right away. It remains powered and will respond once the joystick returns to the center.</li>
+<li>The Pico’s onboard LED will reflect whether the board is actively connected to a controller or not. The board immediately starts looking for connection once disconnected.</li>
+</ul>
+</section><section id="follower">
+<h2>Leader–follower communication</h2>
+<p>Instead of a pairing connection, we used a broadcasting mechanism for the leader to talk to the follower. The leader broadcasts a small Bluetooth Low Energy (BLE) ad every 100ms. There are a lot of other devices that also use the same kind of handshake message to announce their presence. We distinguish the leader’s message by attaching a 2-letter tag “SZ” and a version number. After the follower hears a wakeup message, which is the slap action from the leader, it will then also react to other messages from the leader. It’ll then mimic the leader’s current movement: stand, lie, dance, walk forward/back/left/right, stop, slap, scissor leg, drag-walk, snow angel, crab rave, or “go to sleep” message for followers.</p>
+<p>The leader only changes messages when its move changes, so the Pico’s Bluetooth radio—the hardware that wirelessly transmits and receives messages—isn’t adding too much work. The interpreter code that packs and unpacks this message is in sesame_link.h, both robots have the same code embedded so they understand each other. The follower listens to every BLE ad in the environment but throws out anything without the tag. When it hears the leader, it only reads the signal strength (RSSI). The reason is that a stronger/weaker signal can roughly work as a distance sensor. We tried to implement it such that the follower only wakes up when the leader is very close by, but again the estimate is very rough. We also had to average multiple signal strength over several messages to mitigate the noise in a single message.</p>
+<p>Specifics on what the follower does, it has two main modes:</p>
+<ul>
+<li><strong>Asleep</strong> — The follower starts asleep, lying flat with its legs spread out. To wake up, the leader has to come close (signal stronger than -60dBm) and do its slap move. If the leader slaps from too far away, nothing would happen. After a close enough slap happens, the follower waits 3 seconds then stands up and switches to the following mode.</li>
+<li><strong>Following</strong> — The follower copies each of the leader’s moves after 0.5 second delay, so it looks like it is trying to learn and mimic the movement after it happened. The exact movements are mentioned in previous paragraphs. The follower will return to the Asleep mode if it doesn’t hear from the leader for 7 seconds, or the leader’s controller clicks the right joystick (“go to sleep” message). It can wake up again by slapping it once more.</li>
+</ul>
+<p>We also attempted a third mode, where the follower gains its independence when someone connects to it with another controller. The code is written but we haven’t figured out the finite state diagram for how that intertwines with the other states so we didn’t use it to prevent the introduction of bugs. We would’ve added it if we had more time to run thorough testing.</p>
+</section><section id="debugging">
+<h2>Difficulties and fixes</h2>
+<ul>
+<li>The follower kept on missing the leader’s messages. Bluepad32 usually spends about 3.8 seconds out of every 5 seconds searching for a controller connection as when trying to implement the third mode. During that time the radio would likely miss the BLE messages, so the follower makes the judgement that it is disconnected from the leader after not hearing from it for 7 seconds. We fixed it by turning the classic Bluetooth off completely and focusing on only BLE messages.</li>
+<li>The leader had the similar problem above, but with broadcasting messages. It was defaulted to search for more controllers while connected, during which the broadcast message got crowded out. Now the leader stops searching when connected to one controller and focuses on broadcasting. Only when disconnected would it go back to searching for new controllers.</li>
+<li>Bluepad32 has its own BLE service that overwrote our broadcast data, and that causes the broadcast to be very unstable in performance. So we turned that service off.</li>
+</ul>
+</section><section id="materials"><h2>Hardware materials</h2><div class="table-scroll"><table><thead><tr><th scope="col">Component</th><th scope="col">Part</th><th scope="col">Details</th></tr></thead><tbody><tr><td>Buck converter</td><td>LM2596 DC-to-DC step-down module</td><td>3.0–40 V input, 1.5–35 V output. Adjusted to 5 V for the robot.</td></tr><tr><td>Battery</td><td>2S lithium-ion RC battery</td><td>7.4 V, 800 mAh, SM-2P plug, supplied with a 1-to-2 USB charger.</td></tr><tr><td>OLED display</td><td>UCTRONICS 0.96-inch SSD1306 module</td><td>128 × 64 pixels, yellow/blue, I²C interface.</td></tr><tr><td>Protoboard</td><td>Adafruit protoboard</td><td>Shared ground and 5 V power distribution.</td></tr><tr><td>Microcontroller</td><td>Raspberry Pi Pico 2 W</td><td>Main controller.</td></tr><tr><td>Switches and button</td><td>Power switches and boot-select access button</td><td>Two switches control battery-to-converter and converter-to-5 V rail power.</td></tr><tr><td>Servo motors</td><td>MG90S 9G metal-gear micro servos</td><td>Eight per robot, two per leg.</td></tr></tbody></table></div></section><section id="power"><h2>Power system and wiring</h2><p>For the power system we used an Adafruit protoboard as the base of the power system. We took the negative rail of the protoboard as the shared ground across the Pi Pico 2 W, the servos, the battery, and the buck converter. The positive rail of the protoboard was used to power the 8 servos with 5 volts, and power the Pico with 5 volts through the VSYS pin. We started with a 7.4 volt Lithium ion RC car battery as the starting point. We used a buck converter to turn the 7.4 volts into 5 volts which we tuned using a screw driver and a power supply and multimeter in the lab. We added switches, one between the buck converter and the battery and then another one between the buck converter and the five volt power rail on the protoboard. This way we could easily switch off the 5 volt power or we could disconnect the buck converter completely. We attached male header pins to the protoboard for the switches and for the servo and Pi power and ground rails in order to create more secure moveable connections using jumper wires. This helped us move wiring around or do more testing if needed. Regarding the servos, each servo needed to be calibrated correctly. After calibrations a servo horn would be attached and the leg would be screwed to the servo. The grounds for the servos, buck converter and Pico 2 W’s were connected to ensure that they all shared a common ground.</p><figure class="cj-figure"><a href="./assets/report/wiring_diagram.png"><img src="./assets/report/wiring_diagram.png" alt="Power system and component wiring schematic" loading="lazy"></a><figcaption>Figure 3. Power system and wiring diagram, supplied in the repository.</figcaption></figure><figure class="cj-figure"><a href="./assets/report/wiring_detail.jpeg"><img src="./assets/report/wiring_detail.jpeg" alt="Robot assembly and internal wiring" loading="lazy"></a><figcaption>Figure 4. Robot assembly and internal wiring</figcaption></figure><figure class="cj-figure"><a href="./assets/report/wiring_detail_two.jpeg"><img src="./assets/report/wiring_detail_two.jpeg" alt="Internal wiring and mounted components" loading="lazy"></a><figcaption>Figure 5. Internal wiring and mounted components</figcaption></figure></section><section id="ai"><h2>AI usage documentation</h2>
+<h2 id="ai-discussion-title">AI Discussion</h2>
+<p>We used AI to help code together the servo movements, OLED screen animations, and bluetooth controls.</p>
+<h3>Prompt Log</h3>
+<p><strong>AI Tool:</strong> OpenAI Codex<br>
+<strong>Purpose:</strong> Explain, generate, modify, and verify C/C++ firmware for Sesame leader and follower robots using Raspberry Pi Pico 2 W, Bluetooth controllers, servo movements, wireless following, and OLED face animations.</p>
+<p><strong>Words Exchanged / Prompt Log</strong><br>
+<em>November 29–December 16, 2026. Related requests are grouped for brevity.</em></p>
+<div class="table-scroll">
+<table>
+<thead><tr><th scope="col">Student prompt/request</th><th scope="col">AI response/action</th></tr></thead>
+<tbody>
+<tr><td>Read the Week 3 code and explain walking and servo commands.</td><td>Reviewed the firmware and explained servo control, walking, and serial commands.</td></tr>
+<tr><td>Add forward, backward, left, right, and stop controls.</td><td>Implemented directional movement and stopping.</td></tr>
+<tr><td>Correct sideways walking, increase speed, and raise the standing position.</td><td>Adjusted gait direction, timing, and standing angles.</td></tr>
+<tr><td>Use the official Sesame servo sequences.</td><td>Updated walking using the supplied movement reference.</td></tr>
+<tr><td>Explain battery power, flashing, and Xbox controller pairing.</td><td>Explained external power connections, firmware flashing, and Bluetooth pairing.</td></tr>
+<tr><td>Add Xbox controller support.</td><td>Integrated Bluetooth joystick and button controls.</td></tr>
+<tr><td>Diagnose Bluetooth failure when powered by battery.</td><td>Investigated startup and power-related causes.</td></tr>
+<tr><td>Stagger servo initialization.</td><td>Added sequential servo startup and explained its startup tradeoffs.</td></tr>
+<tr><td>Stand when the joystick is centered and toggle lying down with X.</td><td>Added idle standing and lie/stand controls.</td></tr>
+<tr><td>Remove the delay before movement starts.</td><td>Improved controller responsiveness and motion scheduling.</td></tr>
+<tr><td>Add blinking and more expressive OLED animations.</td><td>Added and updated animated facial expressions.</td></tr>
+<tr><td>Check compilation after dance, dab, and animation changes.</td><td>Reviewed integrations and ran build checks.</td></tr>
+<tr><td>Check Pico compatibility and memory usage.</td><td>Assessed board compatibility and firmware memory requirements.</td></tr>
+<tr><td>Support both Xbox and Sony controllers on the leader.</td><td>Updated controller handling and explained pairing.</td></tr>
+<tr><td>Diagnose the follower’s blank OLED.</td><td>Reviewed display configuration and possible wiring causes.</td></tr>
+<tr><td>Add scissor, drag-walk, and snow-angel motions.</td><td>Implemented custom motions and removed follower debug overlays.</td></tr>
+<tr><td>Add a Crab Rave dance.</td><td>Added alternating side leans and bounces using the existing motion framework.</td></tr>
+<tr><td>Give the follower the leader’s motions.</td><td>Added matching follower movements and wireless motion handling.</td></tr>
+<tr><td>Fix incorrect follower poses and default-dance transitions.</td><td>Corrected motion synchronization and reviewed pose consistency.</td></tr>
+<tr><td>Confirm individual serial servo commands.</td><td>Checked support for commands such as <code>l1 90</code>.</td></tr>
+<tr><td>Swap the scissor leg pairs and vary expressions.</td><td>Updated the moving/supporting legs and assigned different faces to motions.</td></tr>
+<tr><td>Add a controller button to put the follower to sleep.</td><td>Added remote follower sleep control.</td></tr>
+<tr><td>Connect the renamed face-animation file and update expression mappings.</td><td>Updated animation references and mapped satisfied, drooling, sad, and sleeping expressions.</td></tr>
+<tr><td>Label AI-generated code according to course policy.</td><td>Added AI-generated code markers in both firmware folders and checked builds and tests.</td></tr>
+<tr><td>Generate a project prompt log.</td><td>Created a detailed 43-message log with recorded timestamps and available change evidence.</td></tr>
+</tbody>
+</table>
+</div>
+<h3>Code Change Counts</h3>
+<p>These counts group related implementation requests into major features. Repeated refinements are included within their feature group.</p>
+<div class="table-scroll">
+<table>
+<thead><tr><th scope="col">Implementation group</th><th scope="col">Requested</th><th scope="col">Reported applied</th></tr></thead>
+<tbody>
+<tr><td>Walking, turning, stopping, gait corrections, and standing height</td><td>1</td><td>1</td></tr>
+<tr><td>Xbox and Sony Bluetooth controller support</td><td>1</td><td>1</td></tr>
+<tr><td>Staggered servo initialization</td><td>1</td><td>1</td></tr>
+<tr><td>Joystick idle behavior, lie/stand controls, and responsiveness</td><td>1</td><td>1</td></tr>
+<tr><td>OLED blinking, facial expressions, and animation integration</td><td>1</td><td>1</td></tr>
+<tr><td>Custom motions, including scissor, drag walk, snow angels, and Crab Rave</td><td>1</td><td>1</td></tr>
+<tr><td>Follower motion support and synchronization corrections</td><td>1</td><td>1</td></tr>
+<tr><td>Remote follower sleep control</td><td>1</td><td>1</td></tr>
+<tr><td>AI-generated code labels</td><td>1</td><td>1</td></tr>
+<tr><td>Prompt-log documentation</td><td>1</td><td>1</td></tr>
+</tbody>
+<tfoot><tr><th scope="row">Total major implementation groups</th><td><strong>10</strong></td><td><strong>10</strong></td></tr></tfoot>
+</table>
+</div>
+<p>“Reported applied” means the conversation records the work as implemented. These are <strong>feature-group counts</strong>, not individual insertion, deletion, acceptance, or line counts. Hardware behavior was not independently verified.</p>
+<p>The conversation history does not contain complete suggestion or acceptance counts. Changes applied and compiled are documented in the detailed log, but exact totals—and total added, deleted, or modified lines—cannot be reliably reconstructed.</p>
+<h3>Website development</h3>
+<p>We used AI Codex to develop the static HTML, CSS, and JavaScript website, refine its styling, organize the website, place report figures, and format tables and lists.</p>
+</section></article></main>
+<footer class="shell"><a href="./index.html">CJ</a><span>Cornell ECE 4760 / 5730 · Microcontrollers</span></footer>
+</body>
+</html>

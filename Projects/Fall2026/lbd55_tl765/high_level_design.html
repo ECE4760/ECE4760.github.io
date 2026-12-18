@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>High-Level Design | Capo-Mounted Guitar Tuner</title>
+<style>
+  body { font-family: Georgia, "Times New Roman", serif; line-height: 1.6; color: #222; background: #fafafa; margin: 0; }
+  main { max-width: 900px; margin: 0 auto; padding: 24px 28px 60px; background: #fff; }
+  header { text-align: center; border-bottom: 2px solid #335; padding-bottom: 16px; margin-bottom: 8px; }
+  header h1 { margin: 0 0 4px; font-size: 2.2em; }
+  header p { margin: 2px 0; color: #555; }
+  nav { font-family: Helvetica, Arial, sans-serif; font-size: 0.9em; text-align: center; margin: 12px 0 24px; }
+  nav a { color: #335; margin: 0 6px; text-decoration: none; }
+  nav a:hover { text-decoration: underline; }
+  nav a.current { font-weight: bold; text-decoration: underline; }
+  .pager { display: flex; justify-content: space-between; margin-top: 48px; padding-top: 12px; border-top: 1px solid #ccd; font-family: Helvetica, Arial, sans-serif; font-size: 0.9em; }
+  .pager a { color: #335; text-decoration: none; }
+  h2 { color: #223; border-bottom: 1px solid #ccd; padding-bottom: 4px; margin-top: 44px; }
+  h3 { color: #334; margin-top: 28px; }
+  figure { margin: 20px 0; text-align: center; }
+  figure img { max-width: 100%; border: 1px solid #ddd; }
+  figcaption { font-size: 0.9em; color: #555; font-style: italic; margin-top: 6px; }
+  table { border-collapse: collapse; width: 100%; margin: 14px 0; font-family: Helvetica, Arial, sans-serif; font-size: 0.9em; }
+  th, td { border: 1px solid #ccd; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #eef1f6; }
+  .eq { text-align: center; font-family: "Cambria Math", "Times New Roman", serif; font-size: 1.1em; margin: 14px 0; }
+  pre { background: #f6f7f9; border: 1px solid #dde; padding: 14px; overflow-x: auto; font-size: 0.8em; line-height: 1.4; }
+  .video { position: relative; padding-bottom: 56.25%; height: 0; }
+  .video iframe { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <h1>Capo-Mounted Guitar Tuner</h1>
+  <p>ECE 4760 Final Project, Fall 2026</p>
+  <p>Liam Deacon (lbd55) and Theo Lobo (tl765)</p>
+</header>
+
+<nav>
+  <a href="index.html">Introduction</a> |
+  <a href="high_level_design.html" class="current">High-Level Design</a> |
+  <a href="design.html">Program and Hardware Design</a> |
+  <a href="results.html">Results</a> |
+  <a href="conclusions.html">Conclusions</a> |
+  <a href="appendices.html">Appendices</a>
+</nav>
+
+<section id="highlevel">
+<h2>High-Level Design</h2>
+
+<h3>Rationale</h3>
+<p>Clip-on tuners that sense vibration through the headstock are common, and are less dependent on sound picked up from the room. A capo is clamped to the neck even more firmly than a clip-on tuner, so it should couple string vibration to a sensor just as well. Combining the two removes one piece of gear from a guitarist's case, and keeps the tuner on the instrument at whatever fret the capo is on.</p>
+
+<h3>Background math</h3>
+
+<p><b>Musical pitch.</b> We use the MIDI note numbering convention with A4 = 440 Hz. For a measured frequency <i>f</i>, the continuous note number is</p>
+<p class="eq"><i>n</i> = 69 + 12 log<sub>2</sub>(<i>f</i> / 440)</p>
+<p>The nearest note is round(<i>n</i>), and the tuning error in cents is 100&middot;(<i>n</i> &minus; round(<i>n</i>)), since one semitone is 100 cents. Positive values are sharp and negative values are flat.</p>
+
+<p><b>Autocorrelation pitch detection.</b> A plucked string is periodic but rich in harmonics, and the strongest FFT peak is often a harmonic rather than the fundamental. Autocorrelation helps with this problem by comparing the signal with a delayed copy of itself. The full waveform repeats at the fundamental period even when one of the harmonics has a larger amplitude. After removing the mean from each 1,024-sample frame <i>x</i>, we compute a normalized correlation for each lag <i>k</i>:</p>
+<p class="eq"><i>r</i>(<i>k</i>) = &Sigma; <i>x</i>[<i>i</i>]&middot;<i>x</i>[<i>i</i>+<i>k</i>] / &radic;( &Sigma; <i>x</i>[<i>i</i>]<sup>2</sup> &middot; &Sigma; <i>x</i>[<i>i</i>+<i>k</i>]<sup>2</sup> )</p>
+<p>where each sum runs over the same 823 samples for every lag. Normalizing makes <i>r</i>(<i>k</i>) range from &minus;1 to 1 regardless of how hard the string is picked, so we can use a fixed threshold (0.75) to reject weak correlations. The lag of the selected correlation peak estimates the period in samples, and the frequency is <i>f</i> = <i>F<sub>s</sub></i> / <i>k</i><sub>peak</sub>.</p>
+
+<p><b>Sub-sample interpolation.</b> At our 10 kHz sample rate, the low E string (82.4 Hz) has a period of about 121.4 samples, so an error of one whole sample is about 14 cents. The high E string (329.6 Hz) has a period of about 30.3 samples, where one sample is about 56 cents. Whole-sample lags are therefore far too coarse. We fit a parabola through the peak and its two neighbors (<i>L</i>, <i>C</i>, <i>R</i>) and take the vertex:</p>
+<p class="eq">&delta; = &frac12;(<i>L</i> &minus; <i>R</i>) / (<i>L</i> &minus; 2<i>C</i> + <i>R</i>), &nbsp;&nbsp; period = <i>k</i> + &delta;</p>
+
+<p><b>Reference tone synthesis.</b> The reference tone uses direct digital synthesis (DDS). A 32-bit phase accumulator advances by a fixed step every 50 &micro;s (20 kHz update rate), and its top 10 bits index a 1,024-entry sine table. The step for frequency <i>f</i> is</p>
+<p class="eq">step = round(<i>f</i> &middot; 2<sup>32</sup> &middot; 50 &micro;s)</p>
+<p>which gives a theoretical frequency step of about 5 &micro;Hz at an exact 20 kHz update rate.</p>
+
+<h3>Logical structure</h3>
+<figure>
+  <img src="block_diagram.png" alt="Block diagram of the tuner system">
+  <figcaption>Figure 2. System block diagram as built.</figcaption>
+</figure>
+<p>The system has two signal paths. In the sensing path, the piezo signal passes through an analog front end (DC bias, input protection, gain, and filtering) to ADC input 1 on GPIO 27. DMA streams 8-bit samples at 10 kHz into a buffer, and core 0 runs pitch detection, an FFT, and the VGA display. In the reference path, a rotary encoder selects the reference note in semitone steps. While the encoder's button is held, core 1 writes sine samples at that note's frequency to an MCP4822 DAC over SPI, which drives the lab speakers.</p>
+
+<h3>Hardware/software tradeoffs</h3>
+<ul>
+  <li><b>Piezo instead of microphone.</b> A contact sensor helps reduce room noise, but its output is small and has a very high source impedance, so it needs a high-impedance amplifier stage. The MCP6002 has a CMOS input and runs rail-to-rail from 3.3 V, so it suits this job.</li>
+  <li><b>Analog filtering before the ADC.</b> The second op-amp stage is a two-pole low-pass filter with a corner frequency of about 1.6 kHz. It attenuates high frequencies before sampling at 10 kHz. The lower sample rate reduces the amount of computation needed for autocorrelation.</li>
+  <li><b>Autocorrelation instead of FFT peak-picking.</b> With 1,024 samples at 10 kHz, FFT bins are 9.8 Hz wide, which is more than a semitone at the bottom of the guitar's range. Interpolating the autocorrelation peak gives us a finer estimate of the period. In our tests, we could distinguish inputs 1 Hz apart near A4. We still compute the FFT, but only to display the spectrum.</li>
+  <li><b>8-bit samples.</b> The ADC FIFO shifts samples to 8 bits, which halves DMA and memory traffic. We were able to identify all six guitar strings using these 8-bit samples.</li>
+  <li><b>Software DDS on core 1.</b> Writing DAC samples in a timed loop on the second core keeps the tone loop from having to wait for the display or pitch calculation on core 0.</li>
+</ul>
+
+<h3>Existing patents, copyrights, and trademarks</h3>
+<p>The idea of combining a tuner and capo already exists. U.S. Patent 7,968,778 B2, "Tuner with capo," filed in 2010 by James D'Addario and Richard Ned Steinberger, describes a capo with an integrated vibration-sensing tuner. D'Addario/Planet Waves also sold the NS Capo Tuner. For our project, we designed our own circuit and developed our pitch detection algorithm using normalized autocorrelation.</p>
+</section>
+
+<div class="pager"><a href="index.html">&larr; Introduction</a><a href="design.html">Program and Hardware Design &rarr;</a></div>
+</main>
+</body>
+</html>

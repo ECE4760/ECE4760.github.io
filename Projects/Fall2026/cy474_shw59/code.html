@@ -1,0 +1,1160 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Source Code — Motorized Guitar Tuner: ECE 4760 Final Project</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+  <header class="banner">
+    <div class="banner-inner">
+      <div class="banner-text">
+        <div class="banner-course">ECE 4760 Final Project</div>
+        <h1 class="banner-title">Motorized Automatic Guitar Tuner</h1>
+        <p class="banner-authors">Selena Wang (shw59) and Camille Yap (cy474)</p>
+      </div>
+    </div>
+  </header>
+
+  <div class="code-page">
+    <div class="code-topbar">
+      <a class="back-link" href="index.html#code">&larr; Back to Project Report</a>
+    </div>
+
+    <div class="code-tabs" role="tablist" aria-label="Source files">
+      <button type="button" class="code-tab active" role="tab" id="tab-yin-c" aria-selected="true"
+        aria-controls="panel-yin-c" data-target="yin-c">
+        <code>yin.c</code>
+      </button>
+      <button type="button" class="code-tab" role="tab" id="tab-yin-h" aria-selected="false"
+        aria-controls="panel-yin-h" data-target="yin-h" tabindex="-1">
+        <code>yin.h</code>
+      </button>
+      <button type="button" class="code-tab" role="tab" id="tab-tuner-c" aria-selected="false"
+        aria-controls="panel-tuner-c" data-target="tuner-c" tabindex="-1">
+        <code>tuner.c</code>
+      </button>
+    </div>
+
+    <!-- yin.c -->
+    <section class="code-panel active" id="panel-yin-c" role="tabpanel" aria-labelledby="tab-yin-c">
+      <div class="code-header">
+        <span class="code-filename"><code>yin.c</code></span>
+      </div>
+      <pre><code id="code-yin-c">// include standard libraries
+#include "stdlib.h"
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;math.h&gt;
+#include &lt;string.h&gt;
+
+#include "pico/stdlib.h"
+#include "pico/multicore.h"
+
+#include "hardware/pio.h"
+#include "hardware/dma.h"
+#include "hardware/sync.h"
+#include "hardware/spi.h"
+#include "hardware/clocks.h"
+
+#include "hardware/irq.h"
+#include "hardware/spi.h"
+#include "hardware/gpio.h"
+#include "hardware/timer.h"
+#include "hardware/adc.h"
+
+// ==========================================
+// === protothreads
+// ==========================================
+// protothreads header
+#include "yin.h"
+
+// Initializing pins
+#define LED_PIN 25
+#define ADC_PIN 26
+#define ADC_MUX 0
+
+// Low-level alarm infrastructure we'll be using
+#define ALARM_NUM 0
+#define ALARM_IRQ timer_hardware_alarm_get_irq_num(timer_hw, ALARM_NUM)
+
+// DDS parameters
+#define two32 4294967296.0 // 2^32
+#define DDS_Fs 50000
+#define DELAY 20 // 1/Fs (in microseconds)
+
+// YIN params
+#define YIN_FS 20000         // analysis sample rate (Hz)
+#define YIN_SAMPLE_SIZE 1024 // around 51.2 ms of audio
+
+// the DDS units:
+volatile unsigned int phase_accum_main;
+volatile unsigned int phase_incr_main = (800.0 * two32) / DDS_Fs;
+
+// Place ADC samples from DMA here
+uint8_t sample_array[YIN_SAMPLE_SIZE];
+// SPI data
+uint16_t DAC_data; // output value
+
+// DAC parameters
+//  A-channel, 1x, active
+#define DAC_config_chan_A 0b0011000000000000
+// B-channel, 1x, active
+#define DAC_config_chan_B 0b1011000000000000
+
+// SPI configurations
+#define PIN_MISO 4
+#define PIN_CS 5
+#define PIN_SCK 6
+#define PIN_MOSI 7
+#define SPI_PORT spi0
+
+// GPIO for timing the ISR
+#define ISR_GPIO 2
+
+// DDS sine table
+#define sine_table_size 256
+#define COMPOSE_SIZE 10
+
+volatile int sin_table[sine_table_size]; // sine table of 256 elements for all accumulator / phasor angle values
+
+// Alarm ISR
+static void alarm_irq(void)
+{
+    // Assert a GPIO when we enter the interrupt
+    gpio_put(ISR_GPIO, 1);
+
+    // Clear the alarm irq
+    hw_clear_bits(&amp;timer_hw-&gt;intr, 1u &lt;&lt; ALARM_NUM);
+
+    // Reset the alarm register
+    timer_hw-&gt;alarm[ALARM_NUM] = timer_hw-&gt;timerawl + DELAY;
+
+    // DDS phase and sine table lookup
+    phase_accum_main += phase_incr_main;
+    DAC_data = (DAC_config_chan_A | ((sin_table[phase_accum_main &gt;&gt; 24] + 2048) &amp; 0xffff));
+
+    // Perform an SPI transaction
+    spi_write16_blocking(SPI_PORT, &amp;DAC_data, 1);
+
+    // De-assert the GPIO when we leave the interrupt
+    gpio_put(ISR_GPIO, 0);
+}
+
+// Difference Function (Step 2 of the paper)
+void yin_diff(Yin *yin, int16_t *x)
+{
+    memset(yin-&gt;diff, 0, sizeof(float) * yin-&gt;W);
+    memset(yin-&gt;cmndf_diff, 0, sizeof(float) * yin-&gt;W);
+
+    float sum = 0.0f;
+    // equation 6
+    for (int tau = 0; tau &lt; yin-&gt;tau_max; tau++) // searching through values of lag (tau)
+    {
+        for (int j = 0; j &lt; yin-&gt;W; j++)
+        {
+            sum = x[j] - x[j + tau];
+            yin-&gt;diff[tau] += sum * sum;
+        }
+        yin-&gt;cmndf_diff[tau] = yin-&gt;diff[tau];
+    }
+}
+
+// Cumulative Mean Normalized Difference Function (Step 3)
+void yin_cmndf(Yin *yin)
+{
+    // replacing diff function with CMD function d'
+    float sum;
+    yin-&gt;cmndf_diff[0] = 1.0f;
+
+    for (int tau = 1; tau &lt; yin-&gt;tau_max; tau++)
+    {
+        sum += yin-&gt;cmndf_diff[tau];
+        yin-&gt;cmndf_diff[tau] = (sum &gt; 0.0f) ? yin-&gt;cmndf_diff[tau] * tau / sum : 1.0f;
+    }
+}
+
+// Absolute Threshold (step 4) set an abs threshold + choose smallest tau that gives min of d' deeper than threshold
+int16_t yin_threshold(Yin *yin)
+{
+    int tau;
+    for (tau = 0; tau &lt; yin-&gt;tau_max; tau++)
+    {
+        if (yin-&gt;cmndf_diff[tau] &lt; yin-&gt;abs_threshold)
+        { // smaller tau than abs threshold
+            while ((tau + 1 &lt; yin-&gt;tau_max) &amp;&amp; (yin-&gt;cmndf_diff[tau] &gt; yin-&gt;cmndf_diff[tau + 1]))
+            {
+                // keep going to find the local minimum of d' (will stop as soon as it starts increasing)
+                tau += 1;
+            }
+
+            // we break here as we found the
+            // "smallest value of tau that gives a minimum of d' deeper than"
+            // the abs threshold
+
+            /*
+                according to the paper:
+                "d'(T) is proportional to the aperiodic/total power ratio.
+                A candidate T is accepted in the set if this ratio
+                is below threshold."
+
+                this could be helpful for tuning as the threshold dictates
+                what is accepted or not.
+                low periodicity indicates not very stable note
+                high periodicity indicates stable note
+            */
+            yin-&gt;min_tau = tau;
+            yin-&gt;min_diff = yin-&gt;cmndf_diff[tau];
+            yin-&gt;periodicity = 1 - yin-&gt;cmndf_diff[tau];
+            break;
+        }
+    }
+
+    // if none is found, we pick global minimum
+    if (tau == yin-&gt;tau_max || yin-&gt;cmndf_diff[tau] &gt;= yin-&gt;abs_threshold)
+    {
+        yin-&gt;periodicity = 0;
+        // for now instead of finding global min (may keep this b/c maybe it's best to reject it)
+        tau = -1;
+        yin-&gt;min_tau = tau;
+        yin-&gt;min_diff = -1;
+        yin-&gt;periodicity = 1 - yin-&gt;cmndf_diff[tau];
+    }
+    return tau;
+}
+
+// Parabolic Interpolation: Step 5
+// Solves possible incremental error issue when period is not amultiple of the sampling period
+float yin_parabolic(Yin *yin, int16_t tau_est)
+{
+    // immediate neighors of tau_est
+    int16_t left_n = tau_est &lt; 1 ? tau_est : tau_est - 1;
+    int16_t right_n = (tau_est + 1 &gt;= yin-&gt;tau_max) ? tau_est : tau_est + 1;
+    float interpolated_tau;
+
+    // parabolical interpolation to find a better estimate of tau
+    if (left_n == tau_est) // not parabola
+        // pick the smallest raw d function value
+        interpolated_tau = (yin-&gt;diff[tau_est] &lt;= yin-&gt;diff[right_n]) ? tau_est : right_n;
+
+    else if (right_n == tau_est) // not parabola
+        // pick the smallest raw d function value
+        interpolated_tau = (yin-&gt;diff[tau_est] &lt;= yin-&gt;diff[left_n]) ? tau_est : left_n;
+    else // parabola
+    {
+        float l = yin-&gt;diff[left_n];
+        float m = yin-&gt;diff[tau_est];
+        float r = yin-&gt;diff[right_n];
+
+        /*
+        say l = -1; m = 0; r = 1. find a, b, and c from y = ax^2 + bx + c
+        using x in {left, mid, right}.
+        m = c
+        l = a - b + c
+        r = a + b + c
+
+        =&gt; l + r = 2a + 2c
+        =&gt; (l + r - 2m) / 2 = a
+        =&gt; (r - m - (l + r - m) / 2) = b
+        =&gt; (r - l) / 2 = b
+
+        find minimum so -b/2a
+        =&gt; (r - l) / (2 * (2 * m - r - l))
+        */
+        interpolated_tau = (r - l) / (4 * m - 2 * r - 2 * l) + tau_est;
+    }
+    return interpolated_tau;
+}
+
+// Initializes the YIN algorithm
+Yin yin_init(int16_t sample_size, int16_t W, float threshold, int16_t tau_max)
+{
+    Yin yin;
+
+    yin.sample_size = sample_size;
+    yin.W = W;
+    yin.tau_max = tau_max;
+    yin.abs_threshold = threshold;
+    yin.periodicity = 0.0;
+
+    yin.diff = (float *)malloc(sizeof(float) * W);
+    yin.cmndf_diff = (float *)malloc(sizeof(float) * W);
+
+    for (int i = 0; i &lt; W; i++) // instantiate all to 0
+    {
+        yin.diff[i] = 0;
+        yin.cmndf_diff[i] = 0;
+    }
+    return yin;
+}
+
+// Runs the YIN Algorithm
+YinOut yin_algorithm(Yin *yin, int16_t *samples)
+{
+    yin_diff(yin, samples);
+
+    yin_cmndf(yin);
+
+    int16_t tau_est = yin_threshold(yin);
+    float pitch = -1;
+    if (tau_est != -1) // if detected a viable shift
+    {
+        pitch = YIN_FS / yin_parabolic(yin, tau_est);
+    }
+    YinOut out;
+    out.periodicity = yin-&gt;periodicity;
+    out.pitch = pitch;
+    return out;
+}</code></pre>
+    </section>
+
+    <!-- yin.h -->
+    <section class="code-panel" id="panel-yin-h" role="tabpanel" aria-labelledby="tab-yin-h" hidden>
+      <div class="code-header">
+        <span class="code-filename"><code>yin.h</code></span>
+      </div>
+      <pre><code id="code-yin-h">#define YIN_TAU_MAX 286
+#define YIN_THRESHOLD 0.10f // paper's value
+
+typedef struct
+{
+  int16_t sample_size; // size of the audio buffer
+  int16_t W;           // integration window size
+  float *diff;         // d_t difference function
+  float *cmndf_diff;   // d'_t difference function
+  float abs_threshold; // absolute threshold (step 4 in paper)
+  float periodicity;   // how repeatable waveform is (confidence)
+  int16_t tau_max;     // max lag size
+  int16_t min_tau;
+  float min_diff;
+} Yin; // intermediate YIN output
+
+typedef struct
+{
+  float periodicity;
+  float pitch;
+} YinOut; // output of the YIN algorithm
+
+YinOut yin_algorithm(Yin *yin, int16_t *samples);
+
+Yin yin_init(int16_t sample_size, int16_t W, float threshold, int16_t tau_max);</code></pre>
+    </section>
+
+    <!-- tuner.c -->
+    <section class="code-panel" id="panel-tuner-c" role="tabpanel" aria-labelledby="tab-tuner-c" hidden>
+      <div class="code-header">
+        <span class="code-filename"><code>tuner.c</code></span>
+      </div>
+      <pre><code id="code-tuner-c">
+/**
+ * Camille Yap (cy474), Selena Wang (shw59)
+ *
+ * Motorized Guitar Tuner
+ *
+ * VGA CONNECTIONS
+ *  - GPIO 16 ---> VGA Hsync
+ *  - GPIO 17 ---> VGA Vsync
+ *  - GPIO 18 ---> 470 ohm resistor ---> VGA Green
+ *  - GPIO 19 ---> 330 ohm resistor ---> VGA Green
+ *  - GPIO 20 ---> 330 ohm resistor ---> VGA Blue
+ *  - GPIO 21 ---> 330 ohm resistor ---> VGA Red
+ *  - RP2040 GND ---> VGA GND
+ *
+ * MICROPHONE
+ *  - GPIO 28 ---> Mic output [0-3.3V] (ADC channel 2)
+ *
+ */
+
+// Include standard libraries
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;math.h&gt;
+#include &lt;string.h&gt;
+// Include PICO libraries
+#include "pico/stdlib.h"
+#include "pico/multicore.h"
+// Include hardware libraries
+#include "hardware/pio.h"
+#include "hardware/dma.h"
+#include "hardware/sync.h"
+#include "hardware/clocks.h"
+#include "hardware/pwm.h"
+#include "hardware/irq.h"
+#include "hardware/gpio.h"
+#include "hardware/timer.h"
+#include "hardware/adc.h"
+// Include custom libraries
+#include "VGA/vga16_graphics_v3.h"
+#include "YIN/yin.h"
+#include "pt_cornell_rp2040_v1_4.h"
+
+// ==========================================
+// === pins
+// ==========================================
+
+// PWM wrap value and clock divide value
+// For a CPU rate of 150 MHz, this gives
+// a PWM frequency of 1 kHz.
+#define WRAPVAL 6000
+#define CLKDIV 25.0f
+// GPIO we're using for PWM
+#define PWM_OUT 5
+
+// Variable to hold PWM slice number
+uint slice_num;
+uint chan;
+
+// microphone
+#define ADC_PIN 28
+#define ADC_MUX 2
+#define PWM_OUT 5
+// motor
+#define PUL_PIN 4
+#define DIR_PIN 3
+#define ENA_PIN 2
+
+// encoder
+#define ENCODER_A 6
+#define ENCODER_B 7
+#define SW 8
+
+// buttons
+#define GREEN_SQUARE 12  // E2
+#define BLACK_CIRCLE 27  // A2
+#define BLUE_SQUARE 26   // D3
+#define YELLOW_CIRCLE 13 // G3
+#define BLUE_CIRCLE 14   // B3
+#define GREEN_CIRCLE 15  // E4
+// #define STOP_BUTTON 8   // disable motor
+
+// LEDs
+#define LED_PIN 25
+#define E2_LED 0
+#define A2_LED 1
+#define D3_LED 9
+#define G3_LED 10
+#define B3_LED 11
+#define E4_LED 22
+// #define STOP_LED we don't have enough GPIOs rip
+int led_arr[6] = {E2_LED, A2_LED, D3_LED, G3_LED, B3_LED, E4_LED};
+
+// ==========================================
+// === sampling / plot parameters
+// ==========================================
+#define SAMPLE_RATE_HZ 20000
+#define SAMPLE_PERIOD_US (1000000 / SAMPLE_RATE_HZ)
+
+// Only every DECIMATION-th sample is stored for display
+// (like "threshold" in the PID code). Time shown on screen =
+// PLOT_WIDTH * DECIMATION / SAMPLE_RATE_HZ seconds.
+#define THRESHOLD 1
+
+// We will start drawing at column 81
+#define LEFT_EDGE 81
+// Place the plot
+#define PLOT_WIDTH 530
+#define PLOT_TOP 110
+#define PLOT_BOTTOM 430
+#define PLOT_HEIGHT (PLOT_BOTTOM - PLOT_TOP)
+
+// ==========================================
+// === motor parameters
+// ==========================================
+#define STEP_PHASE_DELAY 50 // 10kHz pulse frequency (us)
+#define DIR_SETUP_US 10     // delay after changing DIR before stepping
+#define PULSES_PER_CLICK 16 // microsteps per encoder click (tune this)
+
+// Software debouncing: edges closer together than this are ignored
+#define ENC_DEBOUNCE_US 2000     // encoder A (increase if you still see double counts)
+#define SW_DEBOUNCE_US 50000     // push button (50 ms)
+#define BUTTON_DEBOUNCE_US 50000 // push buttons
+
+// ==========================================
+// === shared data
+// ==========================================
+// motor variables
+volatile int32_t count = 0;         // encoder clicks (+ clockwise, - counter-clockwise)
+volatile int32_t dir = 0;           // tracks current dirction motor is set to rotate
+volatile int32_t target = 0;        // desired position in microsteps
+volatile bool motor_enabled = true; // toggled by the button
+static int32_t position = 0;        // tracks microsteps taken since program start
+
+// Circular display buffer (raw 12-bit ADC values)
+uint16_t mic_buf[PLOT_WIDTH];
+
+#define YIN_SAMPLES 1024
+int16_t yin_buf[YIN_SAMPLES];
+volatile int yin_idx = 0;
+volatile bool yin_ready = false;
+
+// Pointer to head of buffer (oldest sample)
+volatile int head = 0;
+
+// Decimation counter ("throttle" in the PID code)
+volatile int throttle = 0;
+
+// Most recent sample
+volatile uint16_t latest_sample = 0;
+
+// Pitch
+#define E2_PITCH 82.41 // low e
+#define A2_PITCH 110
+#define D3_PITCH 146.83
+#define G3_PITCH 196
+#define B3_PITCH 246.94
+#define E4_PITCH 329.63 // high e
+float pitch_arr[6] = {E2_PITCH, A2_PITCH, D3_PITCH, G3_PITCH, B3_PITCH, E4_PITCH};
+int string_idx = 4; // index for pitch array where 0 is E2 and 5 is E4
+const char *pitch_names[] = {"E2", "A2", "D3", "G3", "B3", "E4"};
+volatile float pitch = -1; // variable used for pitch heard
+
+typedef enum
+{
+  LISTEN,    // waiting for pitch
+  MOVE,      // moving motor
+  SETTLE,    // stop moving, will go to listen to check for pitch again, then go to move if not tuned and done if tuned
+  DONE       // finished tuning
+} TuneState; // state machine for tuner
+
+volatile TuneState state = LISTEN;
+const char *state_names[] = {"LISTEN", "MOVE", "SETTLE", "DONE"};
+
+#define IN_TUNE_CENTS 1.0f   // cent range to be considered in tune
+#define MAX_CORR_CENTS 50.0f // safety clamp per move
+volatile bool pitch_ready = 0;
+uint32_t settle_start;
+#define NUM_EST 5         // number of pitch estimates used to calculate median
+float estimates[NUM_EST]; // array of pitch estimates
+volatile int est_idx = 0; // index for estimates array
+
+#define MAX_RANGE 10.0f // max range of cents within the pitch estimates; set arbitrarily
+// Steps
+#define NOTCH 16.67 // CENTS PER NOTCH FROM THE TUNING APP
+#define E2_STEPS (20.0f / NOTCH)
+#define A2_STEPS (24.0f / NOTCH)
+#define D3_STEPS (24.0f / NOTCH)
+#define G3_STEPS (63.0f / NOTCH)
+#define B3_STEPS (42.0f / NOTCH)
+#define E4_STEPS (68.0f / NOTCH)
+float steps_arr[6] = {E2_STEPS, A2_STEPS, D3_STEPS, G3_STEPS, B3_STEPS, E4_STEPS}; // encoder steps to tune a notch
+
+// Periodicity
+volatile float periodicity = 0; // periodicity is how often waveform repeats itself (period) and used to find fundamental freq
+#define PROB_GATE 0.90f         // lower limit to help check whether pitch is stable (higher periodicity indicates more stability and consistency in period)
+
+// Cents
+volatile float err_cents = 0;
+
+// character array
+char screentext[40];
+
+static struct repeating_timer sample_timer;
+
+// Display gain: how many times to magnify the signal around the DC bias
+#define DISPLAY_GAIN 6
+#define ADC_MID 2048
+
+#define METER_CENTER 3150      // duty level where needle is centered (calibrate this)
+#define METER_SPAN 3000        // counts from center to each end of the scale
+#define METER_FULL_CENTS 50.0f // cents error that moves the needle to the end
+
+// Set needle on the voltmeter
+static void meter_set_cents(float cents)
+{
+  if (cents &gt; METER_FULL_CENTS)
+    cents = METER_FULL_CENTS;
+  if (cents &lt; -METER_FULL_CENTS)
+    cents = -METER_FULL_CENTS;
+  int level = METER_CENTER + (int)(cents * (METER_SPAN / METER_FULL_CENTS));
+
+  if (level &lt; 0)
+    level = 0;
+  if (level &gt; WRAPVAL)
+    level = WRAPVAL;
+
+  pwm_set_chan_level(slice_num, PWM_CHAN_B, level);
+}
+
+// Convert ADC value to a y-value for the VGA plot
+static inline int adc_to_y(uint16_t v)
+{
+  int centered = ((int)v - ADC_MID) * DISPLAY_GAIN; // zero-centered, magnified
+  int y = (PLOT_TOP + PLOT_HEIGHT / 2) - ((centered * PLOT_HEIGHT) &gt;&gt; 12);
+  if (y &lt; PLOT_TOP)
+    y = PLOT_TOP; // clamp to the plot area
+  if (y &gt; PLOT_BOTTOM)
+    y = PLOT_BOTTOM;
+  return y;
+}
+
+// ==========================================
+// === motor helper functions
+// ==========================================
+static void motor_set_enabled(bool on)
+{
+  gpio_put(ENA_PIN, (int)(!on));
+}
+
+static void motor_init(void)
+{
+  gpio_init(PUL_PIN);
+  gpio_set_dir(PUL_PIN, GPIO_OUT);
+  gpio_put(PUL_PIN, 0);
+
+  gpio_init(DIR_PIN);
+  gpio_set_dir(DIR_PIN, GPIO_OUT);
+  gpio_put(DIR_PIN, dir);
+
+  gpio_init(ENA_PIN);
+  gpio_set_dir(ENA_PIN, GPIO_OUT);
+  motor_set_enabled(true);
+}
+
+// One microstep in the given direction
+static void step_once(bool desired_dir)
+{
+  if ((int)desired_dir != dir)
+  {
+    gpio_put(DIR_PIN, desired_dir);
+    dir = desired_dir;
+    sleep_us(DIR_SETUP_US);
+  }
+  gpio_put(PUL_PIN, 1);
+  sleep_us(STEP_PHASE_DELAY);
+  gpio_put(PUL_PIN, 0);
+  sleep_us(STEP_PHASE_DELAY);
+}
+
+// ==========================================
+// === GPIO ISR (encoder A and button)
+// ==========================================
+void gpio_callback(uint gpio, uint32_t events)
+{
+  static uint32_t last_a_us = 0;
+  static uint32_t last_sw_us = 0;
+  static uint32_t last_button_us = 0;
+
+  uint32_t now = time_us_32();
+
+  if (gpio == ENCODER_A)
+  {
+    // debouncing: ignore edges that arrive too soon after the last one
+    if (now - last_a_us &lt; ENC_DEBOUNCE_US)
+      return;
+    last_a_us = now;
+
+    if (gpio_get(ENCODER_B))
+    { // turn motor clockwise
+      count += 1;
+      target += PULSES_PER_CLICK;
+    }
+    else
+    { // turn motor counter-clockwise
+      count -= 1;
+      target -= PULSES_PER_CLICK;
+    }
+  }
+  else if (gpio == SW) // E-stop mechanism
+  {
+    if (now - last_sw_us &lt; SW_DEBOUNCE_US)
+      return;
+    last_sw_us = now;
+
+    motor_enabled = !motor_enabled;
+    motor_set_enabled(motor_enabled);
+  }
+  else if (gpio == GREEN_SQUARE)
+  {
+    if (now - last_button_us &lt; BUTTON_DEBOUNCE_US)
+      return;
+    last_button_us = now;
+
+    string_idx = 0;
+  }
+  else if (gpio == BLACK_CIRCLE)
+  {
+    if (now - last_button_us &lt; BUTTON_DEBOUNCE_US)
+      return;
+    last_button_us = now;
+
+    string_idx = 1;
+  }
+  else if (gpio == BLUE_SQUARE)
+  {
+    if (now - last_button_us &lt; BUTTON_DEBOUNCE_US)
+      return;
+    last_button_us = now;
+
+    string_idx = 2;
+  }
+  else if (gpio == YELLOW_CIRCLE)
+  {
+    if (now - last_button_us &lt; BUTTON_DEBOUNCE_US)
+      return;
+    last_button_us = now;
+
+    string_idx = 3;
+  }
+  else if (gpio == BLUE_CIRCLE)
+  {
+    if (now - last_button_us &lt; BUTTON_DEBOUNCE_US)
+      return;
+    last_button_us = now;
+
+    string_idx = 4;
+  }
+  else if (gpio == GREEN_CIRCLE)
+  {
+    if (now - last_button_us &lt; BUTTON_DEBOUNCE_US)
+      return;
+    last_button_us = now;
+
+    string_idx = 5;
+  }
+
+  // if tuning button is pressed
+  if (gpio == GREEN_SQUARE || gpio == BLACK_CIRCLE || gpio == BLUE_SQUARE || gpio == YELLOW_CIRCLE || gpio == BLUE_CIRCLE || gpio == GREEN_CIRCLE)
+  {
+    state = LISTEN; // switch to listen state to check tune again
+    est_idx = 0;
+    gpio_put(led_arr[string_idx], 1);
+  }
+}
+
+// ==========================================
+// === sampling ISR (runs on core 0)
+// ==========================================
+bool sample_callback(struct repeating_timer *t)
+{
+  uint16_t val = adc_read();
+  if (!yin_ready)
+  {
+    yin_buf[yin_idx++] = (int16_t)val - ADC_MID; // center around 0
+    if (yin_idx &gt;= YIN_SAMPLES)
+    {
+      yin_ready = true; // freeze: ISR stops writing
+    }
+  }
+  latest_sample = val;
+
+  // Increment drawspeed controller
+  throttle += 1;
+  // Maintain a circular buffer for display
+  if (throttle &gt;= THRESHOLD)
+  {
+    // Zero drawspeed controller
+    throttle = 0;
+
+    // Replace oldest data in array with new sample
+    mic_buf[head] = val;
+
+    // Move the pointer to the oldest data
+    head = ((head + 1) == PLOT_WIDTH) ? 0 : (head + 1);
+  }
+  return true; // keep repeating
+}
+
+// ==========================================
+// === draw the static aspects of the display
+// ==========================================
+void drawAxes()
+{
+  setTextSize(1);
+  setTextColor(WHITE);
+
+  // Vertical axis and ticks (0, 2048, 4095)
+  drawVLine(LEFT_EDGE - 1, PLOT_TOP, PLOT_HEIGHT, CYAN);
+  drawHLine(LEFT_EDGE - 6, PLOT_BOTTOM, 5, CYAN);
+  drawHLine(LEFT_EDGE - 6, PLOT_TOP + PLOT_HEIGHT / 2, 5, CYAN);
+  drawHLine(LEFT_EDGE - 6, PLOT_TOP, 5, CYAN);
+
+  sprintf(screentext, "0");
+  setCursor(LEFT_EDGE - 30, PLOT_BOTTOM - 4);
+  writeString(screentext);
+  sprintf(screentext, "2048");
+  setCursor(LEFT_EDGE - 50, PLOT_TOP + PLOT_HEIGHT / 2 - 4);
+  writeString(screentext);
+  sprintf(screentext, "4095");
+  setCursor(LEFT_EDGE - 50, PLOT_TOP - 4);
+  writeString(screentext);
+}
+
+// ==========================================
+// === draw thread (runs on core 1)
+// ==========================================
+static PT_THREAD(protothread_draw(struct pt *pt))
+{
+  PT_BEGIN(pt);
+
+  static int start;
+  static int i;
+  char info_str[64];
+  char title_str[64];
+  char pitch_str[64];
+  char exp_pitch_str[64];
+  char pitch_status_str[64];
+
+  char status_str[32];
+  char count_str[48];
+  char cent_str[64];
+
+  // Draw axes
+  drawAxes();
+  // Copy to other buffer
+  copy_buffer_to_other();
+
+  while (1)
+  {
+    // Wait for a buffer swap
+    PT_YIELD_UNTIL(pt, draw_start_signal());
+
+    // Clear the buffer, draw the axes
+    clearLowFrame(0, BLACK);
+    drawAxes();
+
+    // Draw text
+    sprintf(exp_pitch_str, "Expected Pitch (%s): %f", pitch_names[string_idx], pitch_arr[string_idx]);
+    sprintf(pitch_str, "Actual Pitch: %f", pitch);
+    sprintf(pitch_status_str, "STATE: %s", state_names[state]);
+    sprintf(status_str, motor_enabled ? "Motor: ENABLED" : "Motor: DISABLED");
+    sprintf(count_str, "Encoder Step Count: %ld", (long)count);
+    sprintf(cent_str, "Error in Cents: %f", err_cents);
+
+    drawTextAscii(10, 10, exp_pitch_str, WHITE, BLACK);
+    drawTextAscii(10, 22, pitch_str, WHITE, BLACK);
+    drawTextAscii(10, 34, pitch_status_str, WHITE, BLACK);
+    drawTextAscii(10, 46, status_str, motor_enabled ? GREEN : RED, BLACK);
+    drawTextAscii(10, 58, count_str, WHITE, BLACK);
+    drawTextAscii(10, 70, cent_str, WHITE, BLACK);
+
+    // Plot data oldest--&gt;newest
+    start = head;
+    int y_prev = adc_to_y(mic_buf[start]);
+    for (i = 0; i &lt; PLOT_WIDTH; i++)
+    {
+      int y = adc_to_y(mic_buf[start]);
+      if (i &gt; 0)
+        drawLine(LEFT_EDGE + i - 1, y_prev, LEFT_EDGE + i, y, GREEN);
+      y_prev = y;
+      start = ((start + 1) == PLOT_WIDTH) ? 0 : (start + 1); // next value in the data array
+    }
+  }
+
+  PT_END(pt);
+}
+
+// Calculate and return the median of array arr with size n
+static float median(float *arr, int n)
+{
+  float lst[NUM_EST];
+  memcpy(lst, arr, n * sizeof(float));
+
+  // Insertion sort
+  for (int i = 1; i &lt; n; i++)
+  {
+    int j = i - 1;
+    float val = lst[i];
+
+    while (j &gt;= 0 &amp;&amp; lst[j] &gt; val)
+    {
+      lst[j + 1] = lst[j]; // swap places
+      j--;
+    }
+    lst[j + 1] = val;
+  }
+  return lst[n / 2]; // retrieve median of sorted list
+}
+
+// ==========================================
+// === core 0 thread: YIN algorithm frequency detection
+// ==========================================
+static PT_THREAD(protothread_core_0(struct pt *pt))
+{
+  PT_BEGIN(pt);
+  static Yin yin;
+  static bool yin_initialized = false;
+  if (!yin_initialized)
+  {
+    // yin = yin_init(YIN_SAMPLES, YIN_SAMPLES / 2, YIN_THRESHOLD, YIN_TAU_MAX);
+    yin = yin_init(YIN_SAMPLES, 737, YIN_THRESHOLD, YIN_TAU_MAX);
+    yin_initialized = true;
+  }
+
+  while (1)
+  {
+    PT_YIELD_UNTIL(pt, yin_ready);
+
+    YinOut out = yin_algorithm(&amp;yin, yin_buf);
+    yin_idx = 0;
+    yin_ready = false; // re-arm: ISR starts filling again
+
+    if (state == LISTEN &amp;&amp; out.pitch &gt; 0 &amp;&amp; out.periodicity &gt; PROB_GATE)
+    {
+      estimates[est_idx++] = out.pitch; // store pitch in estimates array
+
+      if (est_idx == NUM_EST) // once reach max number of estimates recorded
+      {
+        // check range
+        float low = estimates[0];  // find lowest estimate
+        float high = estimates[0]; // find highest estimate
+        for (int i = 1; i &lt; NUM_EST; i++)
+        {
+          low = fminf(low, estimates[i]);
+          high = fmaxf(high, estimates[i]);
+        }
+        float range_cents = 1200.0f * log2f(high / low); // number of cents between lowest vs highest estimae
+
+        if (range_cents &lt; MAX_RANGE) // if within the max number of cents in range, pitch is valid/stable enough to find viable median
+        {
+          pitch = median(estimates, NUM_EST);
+          err_cents = 1200.0f * log2f(pitch / pitch_arr[string_idx]); // error in cents comparing actual vs expected pitch
+          meter_set_cents(err_cents);
+
+          if (fabsf(err_cents) &lt; IN_TUNE_CENTS) // within the error range of being in tune
+          {
+            state = DONE; // done tuning
+          }
+          else // out of tune
+          {
+            float c = fminf(fmaxf(-err_cents, -MAX_CORR_CENTS), MAX_CORR_CENTS);          // [-max, max] for safety
+            int32_t correction = (int32_t)(c * steps_arr[string_idx] * PULSES_PER_CLICK); // * dir_sign[string_idx];
+            target = position + correction;                                               // relative move
+            state = MOVE;
+          }
+        }
+
+        est_idx = 0;
+      }
+    }
+    if (state == SETTLE &amp;&amp; (time_us_32() - settle_start &gt;= 300000)) // settle for 300 milliseconds
+    {
+      state = LISTEN; // switch to listen state to check tune again
+      est_idx = 0;
+    }
+  }
+
+  PT_END(pt);
+}
+
+// ==========================================
+// === motor thread (runs on core 0)
+// ==========================================
+static PT_THREAD(protothread_motor(struct pt *pt))
+{
+  PT_BEGIN(pt);
+
+  while (1)
+  {
+    // Wait until the motor is behind the target
+    PT_YIELD_UNTIL(pt, position != target);
+
+    if (!motor_enabled)
+    {
+      // Driver is released, so drop any pending steps
+      position = target;
+      if (state == MOVE)
+      {
+        state = SETTLE;
+        settle_start = time_us_32();
+      }
+    }
+    else
+    {
+      bool desired_dir = target &gt; position;
+      step_once(desired_dir);
+      position += desired_dir ? 1 : -1;
+
+      // if target reached
+      if (position == target &amp;&amp; state == MOVE)
+      {
+        state = SETTLE; // make the motor pause
+        settle_start = time_us_32();
+      }
+    }
+  }
+  PT_END(pt);
+}
+
+// ==========================================
+// === led thread (runs on core 0)
+// ==========================================
+static PT_THREAD(protothread_leds(struct pt *pt))
+{
+  PT_BEGIN(pt);
+  static uint32_t last_toggle = 0;
+  static bool led_on = false;
+  while (1)
+  {
+    if (state == DONE) // turn on led
+    {
+      gpio_put(led_arr[string_idx], 1);
+    }
+    else if (time_us_32() - last_toggle &gt;= 250000) // led blinking
+    {
+      last_toggle = time_us_32();
+      led_on = !led_on;
+      gpio_put(led_arr[string_idx], led_on); // blink
+    }
+    PT_YIELD(pt);
+  }
+  PT_END(pt);
+}
+
+// Entry point for core 1
+void core1_entry()
+{
+  pt_add_thread(protothread_draw);
+  pt_schedule_start;
+}
+
+int main()
+{
+  // Overclock
+  set_sys_clock_khz(150000, true);
+
+  // Initialize stdio
+  stdio_init_all();
+
+  // Initialize the VGA screen
+  initVGA();
+
+  // Setup the ADC
+  adc_init();
+  adc_gpio_init(ADC_PIN);
+  adc_select_input(ADC_MUX);
+
+  // Setup the motor pins
+  motor_init();
+
+  // Encoder pins (A is the interrupt, B is just read inside the ISR)
+  gpio_init(ENCODER_A);
+  gpio_set_dir(ENCODER_A, GPIO_IN);
+  gpio_pull_up(ENCODER_A);
+
+  gpio_init(ENCODER_B);
+  gpio_set_dir(ENCODER_B, GPIO_IN);
+  gpio_pull_up(ENCODER_B);
+
+  // Encoder button
+  gpio_init(SW);
+  gpio_set_dir(SW, GPIO_IN);
+  gpio_pull_up(SW);
+
+  // E2 Button - Green Square
+  gpio_init(GREEN_SQUARE);
+  gpio_set_dir(GREEN_SQUARE, GPIO_IN);
+  gpio_pull_up(GREEN_SQUARE);
+
+  // A2 Button - Yellow Square
+  gpio_init(BLACK_CIRCLE);
+  gpio_set_dir(BLACK_CIRCLE, GPIO_IN);
+  gpio_pull_up(BLACK_CIRCLE);
+
+  // D3 Button - Blue Square
+  gpio_init(BLUE_SQUARE);
+  gpio_set_dir(BLUE_SQUARE, GPIO_IN);
+  gpio_pull_up(BLUE_SQUARE);
+
+  // G3 Button - Yellow Circle
+  gpio_init(YELLOW_CIRCLE);
+  gpio_set_dir(YELLOW_CIRCLE, GPIO_IN);
+  gpio_pull_up(YELLOW_CIRCLE);
+
+  // B3 Button - Yellow Square
+  gpio_init(BLUE_CIRCLE);
+  gpio_set_dir(BLUE_CIRCLE, GPIO_IN);
+  gpio_pull_up(BLUE_CIRCLE);
+
+  // E4 Button - Yellow Square
+  gpio_init(GREEN_CIRCLE);
+  gpio_set_dir(GREEN_CIRCLE, GPIO_IN);
+  gpio_pull_up(GREEN_CIRCLE);
+
+  // One shared callback for both interrupts
+  gpio_set_irq_enabled_with_callback(ENCODER_A, GPIO_IRQ_EDGE_FALL, true, &amp;gpio_callback);
+  gpio_set_irq_enabled(SW, GPIO_IRQ_EDGE_FALL, true);
+  gpio_set_irq_enabled(GREEN_SQUARE, GPIO_IRQ_EDGE_FALL, true);
+  gpio_set_irq_enabled(BLACK_CIRCLE, GPIO_IRQ_EDGE_FALL, true);
+  gpio_set_irq_enabled(BLUE_SQUARE, GPIO_IRQ_EDGE_FALL, true);
+  gpio_set_irq_enabled(YELLOW_CIRCLE, GPIO_IRQ_EDGE_FALL, true);
+  gpio_set_irq_enabled(BLUE_CIRCLE, GPIO_IRQ_EDGE_FALL, true);
+  gpio_set_irq_enabled(GREEN_CIRCLE, GPIO_IRQ_EDGE_FALL, true);
+
+  // Map LED to GPIO port, make it low
+  gpio_init(LED_PIN);
+  gpio_set_dir(LED_PIN, GPIO_OUT);
+  gpio_put(LED_PIN, 0);
+
+  // Initialize LED indicators per string
+  gpio_init(E2_LED);
+  gpio_set_dir(E2_LED, GPIO_OUT);
+  gpio_put(E2_LED, 0);
+
+  gpio_init(A2_LED);
+  gpio_set_dir(A2_LED, GPIO_OUT);
+  gpio_put(A2_LED, 0);
+
+  gpio_init(D3_LED);
+  gpio_set_dir(D3_LED, GPIO_OUT);
+  gpio_put(D3_LED, 0);
+
+  gpio_init(G3_LED);
+  gpio_set_dir(G3_LED, GPIO_OUT);
+  gpio_put(G3_LED, 0);
+
+  gpio_init(B3_LED);
+  gpio_set_dir(B3_LED, GPIO_OUT);
+  gpio_put(B3_LED, 0);
+
+  gpio_init(E4_LED);
+  gpio_set_dir(E4_LED, GPIO_OUT);
+  gpio_put(E4_LED, 0);
+
+  // Start the display buffer at mid-scale (flat line)
+  for (int k = 0; k &lt; PLOT_WIDTH; k++)
+  {
+    mic_buf[k] = 2048;
+  }
+
+  // Start the sampling ISR on core 0
+  add_repeating_timer_us(-SAMPLE_PERIOD_US, sample_callback, NULL, &amp;sample_timer);
+
+  // start core 1
+  multicore_reset_core1();
+  multicore_launch_core1(core1_entry);
+  // PWM
+  // Tell GPIO PWM_OUT that it is allocated to the PWM
+  gpio_set_function(PWM_OUT, GPIO_FUNC_PWM);
+
+  // Find out which PWM slice is connected to GPIO PWM_OUT (it's slice 2)
+  slice_num = pwm_gpio_to_slice_num(PWM_OUT);
+  chan = pwm_gpio_to_channel(PWM_OUT); // add
+
+  // This section configures the period of the PWM signals
+  pwm_set_wrap(slice_num, WRAPVAL);
+  pwm_set_clkdiv(slice_num, CLKDIV);
+
+  // This sets duty cycle
+  pwm_set_chan_level(slice_num, chan, METER_CENTER);
+  // Start the channel
+  pwm_set_mask_enabled((1u &lt;&lt; slice_num));
+
+  // Add core 0 threads
+  pt_add_thread(protothread_core_0);
+  pt_add_thread(protothread_motor);
+  pt_add_thread(protothread_leds);
+
+  // Start scheduling core 0 threads
+  pt_schedule_start;
+}</code></pre>
+    </section>
+  </div>
+
+  <script src="app.js" defer></script>
+</body>
+
+</html>
