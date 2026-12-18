@@ -1,0 +1,2400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pat Pat ground station</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;600&display=swap">
+<style>
+  /* System 7, the same look as ninadrummond.com and the project web page (website/assets/mac.css): black 1px
+     lines, hard shadows, striped title bars, Pixelify Sans titles, Geneva text. On the satellite's own Wi-Fi there's
+     no internet, so the title font falls back to Chicago or the system font. The variable names are the ones the
+     charts read. */
+  :root {
+    --green: #5fb14a; --yellow: #f2b632; --orange: #ee7d2a; --red: #d9403f; --purple: #8f4a9b; --blue: #2a9bd6;
+    --label: var(--orange);
+    --paper: #fff; --grey-3: #e6e6e6; --ink: #000; --muted: #555; --faint: #666; --rule: #c8c8c8;
+    --data-1: #3f8f2e; --data-2: #2a9bd6; --data-3: #ee7d2a; --data-4: #000; --data-7: #9a9a9a; --data-8: #d9403f;
+    --stripes: repeating-linear-gradient(to bottom, #000 0 1px, #fff 1px 2px);
+    --desk: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect width='1' height='1' fill='%23ffffff'/><rect x='1' y='1' width='1' height='1' fill='%23ffffff'/><rect x='1' width='1' height='1' fill='%23a9a9a9'/><rect y='1' width='1' height='1' fill='%23a9a9a9'/></svg>");
+    --title: "Pixelify Sans", "Chicago", system-ui, sans-serif;
+    --sans: Geneva, Verdana, "DejaVu Sans", Tahoma, sans-serif;
+    --serif: var(--sans);
+    --mono: Monaco, Menlo, Consolas, "Liberation Mono", monospace;
+    --shadow: 2px 2px 0 #000;
+  }
+  * { box-sizing: border-box; }
+  html { font-variant-numeric: tabular-nums; background: var(--desk) #bdbdbd; }
+  body { margin: 0; color: #111; font: 400 15px/1.5 var(--sans); }
+  button, input, select { font: inherit; color: inherit; }
+  ::selection { background: #000; color: #fff; }
+
+  /* shell: a menu bar across the top, a sidebar window, the desk */
+  .menubar { position: sticky; top: 0; z-index: 10; height: 28px; background: #fff; border-bottom: 1px solid #000;
+             display: flex; align-items: center; gap: 18px; padding: 0 14px; font: 17px/28px var(--title); }
+  .menubar .rainbow { display: inline-block; width: 14px; vertical-align: -3px; }
+  .menubar .rainbow i { display: block; height: 3px; }
+  .menubar .rainbow i:nth-child(1) { background: var(--green); border-radius: 3px 3px 0 0; } .menubar .rainbow i:nth-child(2) { background: var(--yellow); }
+  .menubar .rainbow i:nth-child(3) { background: var(--orange); } .menubar .rainbow i:nth-child(4) { background: var(--red); }
+  .menubar .rainbow i:nth-child(5) { background: var(--purple); } .menubar .rainbow i:nth-child(6) { background: var(--blue); border-radius: 0 0 3px 3px; }
+  .menubar .clock { margin-left: auto; font: 12px var(--mono); }
+  .shell { display: grid; grid-template-columns: 260px 1fr; gap: 20px; padding: 20px; align-items: start; }
+  aside { background: #fff; border: 1px solid #000; box-shadow: var(--shadow); padding: 0 14px 14px; display: flex;
+          flex-direction: column; gap: 18px; position: sticky; top: 48px; max-height: calc(100vh - 68px); overflow-y: auto; }
+  main { max-width: 1240px; width: 100%; }
+  @media (max-width: 900px) {
+    .shell { grid-template-columns: 1fr; padding: 12px; }
+    aside { position: static; max-height: none; }
+  }
+
+  /* window title bars: stripes, a close box, a zoom box, the title on white */
+  .brand, .card h3, .card.stat > .label { position: relative; height: 22px; margin: 0 -14px 12px; background: var(--stripes);
+          border-bottom: 1px solid #000; box-shadow: inset 0 -5px 0 0 transparent; display: flex; justify-content: center;
+          align-items: center; text-transform: none; letter-spacing: 0; color: #000; }
+  .brand::before, .card h3::before, .card.stat > .label::before,
+  .brand::after, .card h3::after, .card.stat > .label::after {
+          content: ""; position: absolute; top: 4px; width: 12px; height: 12px; border: 1px solid #000; background: #fff;
+          box-shadow: 0 0 0 2px #fff; }
+  .brand::before, .card h3::before, .card.stat > .label::before { left: 8px; }
+  .brand::after, .card h3::after, .card.stat > .label::after { right: 8px; }
+  .brand span, .card h3 span, .card.stat > .label span { background: #fff; padding: 0 8px; font: 17px/22px var(--title); }
+  .card.stat > .label span { font-size: 15px; }
+  .brand + *, .card h3 + * { margin-top: 0; }
+  .card h3 { margin-bottom: 0; border-bottom: 0; }
+  .card h3 + * { border-top: 5px solid var(--label); box-shadow: 0 -1px 0 #000; margin: 0 -14px 14px; padding: 14px 14px 0; }
+  .brand { margin-bottom: 0; }
+
+  .label { font: 15px/1.3 var(--title); color: #000; margin: 0 0 6px; padding-bottom: 3px; border-bottom: 1px solid #000; }
+  .caption { font: 12px/1.4 var(--sans); color: var(--muted); margin: 8px 0 0; }
+
+  /* badges: small sticker-like tags */
+  .badge { display: inline-flex; align-items: center; padding: 0 6px; border: 1px solid #000; border-radius: 0;
+           font: 11px/1.6 var(--mono); white-space: nowrap; background: #fff; color: #000; }
+  .badge.ok { background: var(--green); }
+  .badge.warn { background: var(--yellow); }
+  .badge.crit { background: #000; color: #fff; }
+  .badge.info { background: var(--grey-3); }
+  .facts { list-style: none; margin: 0; padding: 0; font: 13px/1.45 var(--sans); }
+  .facts li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 0; border-top: 1px dotted #999; }
+  .facts li:first-child { border-top: 0; }
+  .facts .k { color: #000; }
+  .dot { display: inline-block; width: 9px; height: 9px; border: 1px solid #000; background: #fff; margin-right: 8px; }
+  .dot.on { background: var(--green); }
+  .dot.off { background: #000; }
+  aside .foot { margin-top: auto; }
+  /* the OLED, pixel for pixel, in a little bezel like the web page's */
+  #eyes { width: 100%; height: auto; aspect-ratio: 2 / 1; image-rendering: pixelated; background: #000; display: block;
+          border: 8px solid #111; border-radius: 6px; box-shadow: var(--shadow); }
+  select.field { width: 100%; }
+
+  /* page head: the answer in words, as a dialog-like window */
+  .head { margin: 0 0 20px; background: #fff; border: 1px solid #000; box-shadow: var(--shadow); padding: 16px 20px;
+          border-left: 8px solid var(--label); }
+  .head .label { border: 0; padding: 0; color: var(--muted); font-size: 13px; }
+  .head h1 { font: 600 30px/1.15 var(--title); margin: 0 0 6px; }
+  .head p { font: 15px/1.5 var(--sans); color: #111; margin: 0; }
+
+  /* 12-column grid of windows */
+  .grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 20px; margin-bottom: 20px; }
+  .c3 { grid-column: span 3; } .c4 { grid-column: span 4; } .c6 { grid-column: span 6; } .c8 { grid-column: span 8; } .c12 { grid-column: span 12; }
+  .c6.mid { grid-column: 4 / span 6; } /* a half-width window alone on its row: centred, same width */
+  @media (max-width: 1250px) { .c3 { grid-column: span 6; } .c8, .c4, .c6, .c6.mid { grid-column: span 12; } }
+  @media (max-width: 600px) { .c3 { grid-column: span 12; } }
+  .card { background: #fff; border: 1px solid #000; box-shadow: var(--shadow); padding: 0 14px 14px; min-width: 0; }
+
+  .stat .num { font: 600 32px/1 var(--title); }
+  .stat .num.small { font-size: 22px; }
+  .stat .unit { font: 12px/1.4 var(--mono); color: var(--muted); margin-left: 4px; }
+
+  /* controls: rounded System 7 buttons; the default one gets the thick ring */
+  .btn { height: 30px; padding: 0 14px; border-radius: 8px; border: 1px solid #000; background: #fff; color: #000;
+         font: 13px/1 var(--sans); cursor: pointer; }
+  .btn:hover, .btn:active { background: #000; color: #fff; }
+  .btn.primary { box-shadow: 0 0 0 1px #fff, 0 0 0 3px #000; margin: 3px; font-weight: 700; }
+  .btn.danger { background: var(--red); color: #fff; font-weight: 700; }
+  .btn.danger:hover { background: #000; }
+  .btn:focus-visible, input:focus-visible, select:focus-visible { outline: 1px dotted #000; outline-offset: 2px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+  .field { height: 30px; padding: 0 8px; border-radius: 0; border: 1px solid #000; background: #fff;
+           box-shadow: inset 1px 1px 0 #000; font: 13px/1 var(--sans); }
+  .field.num { width: 88px; }
+  .slider { display: grid; grid-template-columns: 80px 1fr 40px auto; gap: 8px; align-items: center;
+            font: 13px/1.45 var(--sans); margin-bottom: 10px; }
+  input[type=range] { accent-color: #000; width: 100%; }
+  .divider { border: 0; border-top: 1px dotted #000; margin: 12px 0; }
+
+  /* charts */
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 700px) { .charts { grid-template-columns: 1fr; } }
+  .charts > div { border: 1px solid #000; padding: 6px 8px; box-shadow: inset 1px 1px 0 #000; }
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; font: 11px/1.4 var(--mono); color: #000; margin-bottom: 6px; }
+  .legend i { display: inline-block; width: 12px; height: 3px; vertical-align: middle; margin-right: 4px; }
+  canvas { width: 100%; height: 140px; display: block; }
+
+  /* tests: a list view */
+  table { width: 100%; border-collapse: collapse; font: 13px/1.45 var(--sans); }
+  th { text-align: left; font: 12px/1.3 var(--sans); color: #000; padding: 4px 8px; border-bottom: 1px solid #000; background: var(--grey-3); }
+  td { padding: 6px 8px; border-bottom: 1px dotted #bbb; vertical-align: top; }
+  tr:hover td { background: var(--grey-3); }
+  td.n { white-space: nowrap; font-family: var(--mono); font-size: 12px; }
+  .summary { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; min-height: 22px; font: 12px/1.4 var(--sans);
+             color: var(--muted); align-items: center; }
+  .empty { color: var(--muted); margin: 8px 0 0; }
+  /* tests page: a button and what it checks, per line */
+  .tlist { display: grid; grid-template-columns: max-content 1fr; gap: 8px 12px; align-items: center; font: 13px/1.4 var(--sans); }
+  .tlist .btn { min-width: 150px; }
+  .tlist .btn[hidden], .tlist [hidden] + span { display: none; }
+  .twarn { margin: 0 0 12px; padding: 6px 8px; border: 1px solid #000; border-left: 6px solid var(--red); background: #fde3e2;
+           font: 13px/1.45 var(--sans); }
+  tr.run td { background: var(--grey-3); font: 600 12px/1.4 var(--sans); border-bottom: 1px solid #000; }
+
+  /* console: black screen, like the OLED */
+  #console { height: 320px; overflow-y: auto; background: #111; color: #e8e8e8; border: 1px solid #000; box-shadow: var(--shadow);
+             padding: 10px; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; }
+  #console .sent { color: #9fd58e; }
+  #console .info { color: #999; }
+  #console .bad { color: #ff8a80; }
+
+  /* pages: tabs in the menu bar */
+  .menubar nav { display: flex; gap: 2px; margin-left: 10px; }
+  .menubar nav a { color: #000; text-decoration: none; padding: 0 10px; font: 15px/28px var(--title); }
+  .menubar nav a:hover { background: #000; color: #fff; }
+  .menubar nav a.on { background: #000; color: #fff; }
+  .menubar nav a .n { display: inline-block; min-width: 16px; margin-left: 4px; padding: 0 4px; font: 11px/16px var(--mono);
+                      background: var(--red); color: #fff; border: 1px solid #000; vertical-align: 1px; }
+  section[hidden] { display: none; }
+  .hidden { display: none !important; }
+
+  /* controller */
+  .ctl-toggle { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+  .switch { width: 64px; height: 30px; border: 1px solid #000; border-radius: 15px; background: #fff; position: relative;
+            cursor: pointer; box-shadow: inset 1px 1px 0 #000; padding: 0; }
+  .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%;
+                   border: 1px solid #000; background: #fff; transition: left .12s; }
+  .switch[aria-checked=true] { background: var(--green); }
+  .switch[aria-checked=true]::after { left: 37px; }
+  .sunwrap { display: grid; grid-template-columns: 560px 1fr; gap: 20px; align-items: start; }
+  @media (max-width: 1100px) { .sunwrap { grid-template-columns: 1fr; } }
+  #dashArc { width: 100%; max-width: 760px; height: auto; display: block; margin: 0 auto; background: #fff; }
+  #sunArc { width: 100%; max-width: 560px; height: auto; border: 1px solid #000; cursor: crosshair; background: #fff; }
+  .steps { padding-left: 18px; } .steps li { margin-bottom: 8px; }
+  .partsw { display: flex; gap: 14px; justify-content: flex-end; margin: 6px 0 -2px; font: 12px var(--sans); }
+  .partsw label { display: flex; align-items: center; gap: 6px; }
+  .switch.small { width: 40px; height: 20px; border-radius: 10px; }
+  .switch.small::after { top: 2px; left: 2px; width: 14px; height: 14px; }
+  .switch.small[aria-checked=true]::after { left: 22px; }
+  .dir { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+  .dir .btn { height: 64px; font-size: 15px; border-radius: 10px; }
+  .dir .btn.sel { background: #000; color: #fff; }
+  .dir .btn:disabled, .ctl .btn:disabled { opacity: .4; cursor: not-allowed; }
+  .speed { display: grid; grid-template-columns: auto 1fr 90px; gap: 10px; align-items: center; margin-bottom: 14px; font: 14px var(--sans); }
+  .speed output { font: 600 22px/1 var(--title); text-align: right; }
+  .bigstop { width: 100%; height: 70px; font-size: 22px !important; border-radius: 12px !important; }
+  .readouts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  @media (max-width: 900px) { .readouts { grid-template-columns: repeat(2, 1fr); } }
+  .readouts div { border: 1px solid #000; padding: 8px 10px; box-shadow: inset 1px 1px 0 #000; }
+  .readouts b { display: block; font: 600 26px/1.1 var(--title); }
+  .readouts span { font: 12px var(--sans); color: var(--muted); }
+  #ctlChart { height: 200px; }
+  #angChart { height: 240px; width: 100%; display: block; }
+  /* go to an angle: the dial on the left, the heading chart on the right; stacked on a narrow window */
+  .angwrap { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 20px; align-items: start; margin-top: 14px; }
+  .angwrap > div { min-width: 0; }
+  @media (max-width: 800px) { .angwrap { grid-template-columns: minmax(0, 1fr); } }
+  #angDial { width: 100%; max-width: 280px; height: auto; display: block; margin: 0 auto; touch-action: none; user-select: none;
+             -webkit-user-select: none; cursor: pointer; }
+  #angDial text { font: 13px var(--sans); fill: #000; }
+  #angDial .lbl { cursor: pointer; }
+  #angDial #dialVal { font: 600 30px var(--title); }
+  #angDial #dialSub { font: 11px var(--mono); fill: var(--muted); }
+  #angDial #dialDot { cursor: grab; }
+  .angbig { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 4px 0 12px; }
+  @media (max-width: 600px) { .angbig { grid-template-columns: 1fr; } }
+  .btn.follow.on { background: var(--yellow); color: #000; animation: followflash 1s steps(1, end) infinite; }
+  .btn.follow.on:hover { background: var(--yellow); color: #000; }
+  @keyframes followflash { 0% { background: var(--yellow); } 50% { background: #fff; } }
+  @media (prefers-reduced-motion: reduce) { .btn.follow.on { animation: none; } }
+  .kbd { font: 11px var(--mono); border: 1px solid #000; padding: 0 4px; border-radius: 3px; background: var(--grey-3); }
+  .ctlsay { font: 13px/1.5 var(--mono); background: #111; color: #e8e8e8; padding: 8px 10px; min-height: 2.6em; margin-top: 12px; }
+
+  /* health: one window per part, red when it's wrong */
+  .hgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 20px; margin-bottom: 20px; }
+  .part { background: #fff; border: 1px solid #000; box-shadow: var(--shadow); padding: 0 14px 12px; min-width: 0; }
+  .part h3 { position: relative; height: 22px; margin: 0 -14px 0; background: var(--stripes); border-bottom: 1px solid #000;
+             display: flex; justify-content: center; align-items: center; }
+  .part h3 span { background: #fff; padding: 0 8px; font: 16px/22px var(--title); }
+  .part .strip { margin: 0 -14px 10px; padding: 6px 14px; border-bottom: 1px solid #000; display: flex; gap: 10px;
+                 align-items: center; justify-content: space-between; font: 600 14px/1.3 var(--sans); }
+  .part .strip small { font: 11px var(--mono); font-weight: 400; color: inherit; opacity: .85; }
+  .part.ok .strip { background: var(--green); }
+  .part.warn .strip { background: var(--yellow); }
+  .part.bad { border: 3px solid var(--red); box-shadow: 3px 3px 0 #000; }
+  .part.bad .strip { background: var(--red); color: #fff; }
+  .part.off .strip, .part.nodata .strip { background: var(--grey-3); color: #333; }
+  .part .where { font: 11px/1.4 var(--mono); color: var(--muted); margin: 0 0 8px; }
+  .part dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0 0 8px; font: 13px/1.45 var(--sans); }
+  .part dt { color: var(--muted); }
+  .part dd { margin: 0; font-family: var(--mono); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
+  .issue { border: 1px solid #000; padding: 6px 8px; margin: 0 0 8px; font: 13px/1.45 var(--sans); }
+  .issue.bad { background: #fde3e2; border-left: 6px solid var(--red); }
+  .issue.warn { background: #fff4d6; border-left: 6px solid var(--yellow); }
+  .issue.info { background: #f2f2f2; border-left: 6px solid #999; }
+  .issue b { display: block; }
+  .issue .fix { color: #333; margin-top: 2px; }
+  .issue .fix::before { content: "Fix: "; font-weight: 700; }
+  .part .tests { font: 12px/1.45 var(--sans); margin: 0 0 6px; padding: 0; list-style: none; }
+  .part .tests li { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; border-top: 1px dotted #bbb; }
+  .part .tests li span:last-child { color: #333; }
+  .part details { font: 12px/1.45 var(--sans); color: var(--muted); }
+  .part details summary { cursor: pointer; color: #000; }
+  .part details ul { margin: 4px 0 0; padding-left: 18px; }
+</style>
+<style>
+  .menubar nav a[data-page=health], .menubar nav a[data-page=tests], .menubar nav a[data-page=cal] { display: none; }
+  button[onclick="flash()"] { display: none; }
+  .shell > aside { display: none !important; }
+  .shell { grid-template-columns: minmax(0, 1fr) !important; }
+  .simnote { font: 12px/1.4 Monaco, Menlo, monospace; background: #fff6c4; border: 1px solid #000; padding: 4px 8px; margin: 0 0 12px; box-shadow: 2px 2px 0 #000; }
+</style>
+</head>
+<body>
+<header class="menubar"><span class="rainbow" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span><b>Pat Pat ground station</b>
+  <nav aria-label="Pages"><a href="#" data-page="dash">Dashboard</a><a href="#controller" data-page="ctl">Controller</a><a href="#health" data-page="health">Health<span class="n hidden" id="navBad"></span></a><a href="#tests" data-page="tests">Tests</a><a href="#calibration" data-page="cal">Calibration</a></nav>
+  <span class="clock" id="clock"></span></header>
+<div class="shell">
+  <aside>
+    <div class="brand"><span>Pat Pat</span></div>
+
+    <div>
+      <p class="label">Link</p>
+      <ul class="facts">
+        <li><span class="k">Satellite</span><span id="conn" class="badge crit">Not connected</span></li>
+        <li><span class="k">Doing</span><span id="sMode">–</span></li>
+        <li><span class="k">Motor</span><span id="sMotor">–</span></li>
+        <li><span class="k">Battery</span><span id="sBatt">–</span></li>
+      </ul>
+    </div>
+
+    <div>
+      <p class="label">Screen</p>
+      <canvas id="eyes" width="128" height="64" aria-label="What the satellite's screen shows"></canvas>
+      <div class="row" style="margin:8px 0 0">
+        <button class="btn" id="eyesBtn" onclick="toggleEyes()">Show the screen</button>
+        <select id="mood" class="field" aria-label="Mood" onchange="cmd('mood ' + this.value)">
+          <option value="auto">Mood: automatic</option>
+          <option value="idle">Idle</option><option value="search">Searching</option><option value="turn">Turning</option>
+          <option value="happy">Happy</option><option value="worried">Worried</option><option value="startled">Startled</option>
+          <option value="tired">Tired</option><option value="fault">Fault</option>
+        </select>
+      </div>
+      <select id="face" class="field" aria-label="Face" style="margin-top:8px" onchange="cmd('face ' + this.value)">
+        <option value="xinrong">Face: Xinrong's</option><option value="nina">Face: Nina's eyes</option>
+      </select>
+      <p class="caption" id="moodNow">Mood –</p>
+    </div>
+
+    <div>
+      <p class="label">Parts answering</p>
+      <ul class="facts" id="dots"><li><span class="k">Waiting for the satellite</span></li></ul>
+    </div>
+
+    <div class="foot">
+      <p class="caption" id="via">Join the PatPat-Sat Wi-Fi, password patpatsat.</p>
+      <p class="caption">Each session is saved in ground/logs.</p>
+    </div>
+  </aside>
+
+  <main>
+  <p class="simnote">SIMULATED: this is our ground station page, unchanged, talking to the flight firmware running in your browser instead of the satellite. Move the lamp and pat Pat Pat above.</p>
+  <section id="pgDash">
+    <div class="head">
+      <p class="label">Ground station</p>
+      <h1 id="title">Looking for the satellite.</h1>
+      <p id="lead">Join the PatPat-Sat Wi-Fi (password patpatsat). The station keeps trying every few seconds.</p>
+    </div>
+
+    <div class="grid">
+      <div class="card c12"><h3><span>Where the light is, seen from above</span></h3>
+        <canvas id="dashArc" width="760" height="330" aria-label="The satellite from above, with the light's angle on an arc"></canvas>
+        <p class="caption" id="dashArcNote">&nbsp;</p></div>
+      <div class="card stat c3"><p class="label"><span>Sun error</span></p><span class="num" id="cSun">–</span><span class="unit">°</span>
+        <p class="caption">What the satellite steers on: the flashlight calibration once saved, else about ±45° at most</p></div>
+      <div class="card stat c3"><p class="label"><span>Light angle</span></p><span class="num" id="cLight">–</span><span class="unit" id="cLightUnit">°</span>
+        <p class="caption" id="cLightNote">From the flashlight calibration</p></div>
+      <div class="card stat c3"><p class="label"><span>Wheel</span></p><span class="num" id="cWheel">–</span><span class="unit">rpm</span>
+        <p class="caption" id="cCmd">Asked for –</p></div>
+      <div class="card stat c3"><p class="label"><span>Battery</span></p><span class="num" id="cBatt">–</span><span class="unit">V</span>
+        <p class="caption" id="cBattNote">&nbsp;</p></div>
+      <div class="card stat c3"><p class="label"><span>Turning</span></p><span class="num small" id="cGyro">–</span><span class="unit">°/s</span>
+        <p class="caption">From the gyro</p></div>
+      <div class="card stat c3"><p class="label"><span>Light</span></p><span class="num small" id="cLux">–</span><span class="unit">lux</span>
+        <p class="caption">Front left · front right</p></div>
+      <div class="card stat c3"><p class="label"><span>Wing cells</span></p><span class="num small" id="cWing">–</span><span class="unit">mV</span>
+        <p class="caption" id="cWingNote">Right · left</p></div>
+      <div class="card stat c3"><p class="label"><span>Wing angles</span></p><span class="num small" id="cWdeg">–</span><span class="unit">°</span>
+        <p class="caption" id="cWstate">Right · left</p></div>
+    </div>
+
+    <div class="grid">
+      <div class="card c12">
+        <h3><span>The last minute</span></h3>
+        <div class="charts">
+          <div><div class="legend" id="l0"></div><canvas id="ch0"></canvas></div>
+          <div><div class="legend" id="l1"></div><canvas id="ch1"></canvas></div>
+          <div><div class="legend" id="l2"></div><canvas id="ch2"></canvas></div>
+          <div><div class="legend" id="l3"></div><canvas id="ch3"></canvas></div>
+          <div><div class="legend" id="l4"></div><canvas id="ch4"></canvas></div>
+          <div><div class="legend" id="l5"></div><canvas id="ch5"></canvas></div>
+          <div><div class="legend" id="l6"></div><canvas id="ch6"></canvas></div>
+          <div><div class="legend" id="l7"></div><canvas id="ch7"></canvas></div>
+        </div>
+        <p class="caption">Saved as CSV in ground/logs, for plots in the report.</p>
+      </div>
+
+      <div class="card c4" hidden style="display:none">
+        <h3><span>Tell it what to do</span></h3>
+        <div class="row">
+          <button class="btn primary" onclick="cmd('point')">Face the light</button>
+          <button class="btn danger" onclick="cmd('stop')">Stop</button>
+        </div>
+        <div class="row">
+          <input id="rpm" class="field num" type="number" value="300" step="50" aria-label="Wheel rpm">
+          <button class="btn" onclick="cmd('wheel ' + val('rpm'))">Spin wheel (rpm)</button>
+        </div>
+        <hr class="divider">
+        <div class="row">
+          <button class="btn" onclick="cmd('wings on')">Wings follow the light</button>
+          <button class="btn" onclick="cmd('wings off')">Wings limp</button>
+        </div>
+        <div class="row">
+          <button class="btn" id="solarBtn" onclick="cmd(lastTele && lastTele.solar ? 'solar off' : 'solar on')">Read the solar panels</button>
+          <span class="caption" id="solarNote" style="margin:0">Right and left wing</span>
+        </div>
+        <div class="slider">Right wing <input id="wr" type="range" min="-85" max="85" value="0"
+          oninput="wrv.textContent=this.value + '°'"><span id="wrv">0°</span>
+          <button class="btn" onclick="cmd('wing r ' + val('wr'))">Set</button></div>
+        <div class="slider">Left wing <input id="wl" type="range" min="-85" max="85" value="0"
+          oninput="wlv.textContent=this.value + '°'"><span id="wlv">0°</span>
+          <button class="btn" onclick="cmd('wing l ' + val('wl'))">Set</button></div>
+        <hr class="divider">
+        <div class="row">
+          <button class="btn" onclick="cmd('calgyro')">Calibrate gyro</button>
+          <button class="btn" onclick="cmd('clear')">Clear fault</button>
+          <button class="btn" onclick="cmd('status')">Status</button>
+        </div>
+        <p class="caption">The wheel and facing the light need the battery. Stop cuts the motor and the wheel coasts.</p>
+        <hr class="divider">
+        <div class="row">
+          <button class="btn" onclick="flash()">Send the latest build over Wi-Fi</button>
+        </div>
+        <p class="caption">Sends satellite_combined/build/satellite.bin (run build.sh first). The motor is stopped first;
+          the satellite restarts on the new build and keeps it once it is back on Wi-Fi.</p>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card c12">
+        <h3><span>Console</span></h3>
+        <div id="console"></div>
+        <div class="row" style="margin-top:12px">
+          <input id="line" class="field" type="text" style="flex:1" placeholder="Any command: status, test imu, set kp_angle 2"
+            onkeydown="if(event.key==='Enter'){cmd(this.value);this.value=''}">
+          <button class="btn" onclick="cmd(val('line'));line.value=''">Send</button>
+        </div>
+        <p class="caption">Type help for the full list.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="pgCtl" hidden>
+    <div class="head">
+      <p class="label">Controller</p>
+      <h1 id="ctlTitle">Controller mode is off.</h1>
+      <p id="ctlLead">Switch it on, pick a direction and a speed. The satellite turns its body at that rate using the wheel.</p>
+    </div>
+    <div class="grid ctl">
+      <div class="card c6 mid">
+        <h3><span>Turn the body</span></h3>
+        <div class="ctl-toggle">
+          <button class="switch" id="ctlSwitch" role="switch" aria-checked="false" aria-label="Controller mode" onclick="ctlSet(!ctl.on)"></button>
+          <b id="ctlState">Controller mode off</b>
+        </div>
+        <div class="dir">
+          <button class="btn" id="dirL" onclick="ctlDir(1)">← Left<br><small>anticlockwise</small></button>
+          <button class="btn sel" id="dir0" onclick="ctlDir(0)">Hold still</button>
+          <button class="btn" id="dirR" onclick="ctlDir(-1)">Right →<br><small>clockwise</small></button>
+        </div>
+        <div class="speed">
+          <label for="ctlSpeed">Speed</label>
+          <input id="ctlSpeed" type="range" min="1" max="30" step="1" value="10" oninput="ctlSpeed(+this.value)">
+          <output id="ctlSpeedOut">10 °/s</output>
+        </div>
+        <button class="btn danger bigstop" onclick="ctlStop()">STOP</button>
+        <p class="caption">Seen from above. While controller mode is on the page repeats the command twice a second; if it
+          stops arriving for 1.5 s (page closed, Wi-Fi lost) the satellite holds still, unloads the wheel and turns the
+          motor off. Keys: <span class="kbd">←</span> <span class="kbd">→</span> direction,
+          <span class="kbd">↑</span> <span class="kbd">↓</span> speed, <span class="kbd">space</span> hold still,
+          <span class="kbd">Esc</span> stop.</p>
+        <div class="ctlsay" id="ctlSay">–</div>
+      </div>
+      <div class="card c6 mid">
+        <h3><span>Solar panels</span></h3>
+        <div class="ctl-toggle">
+          <button class="switch" id="panSwitch" role="switch" aria-checked="false" aria-label="Solar panels move" onclick="panSet(!pan.on)"></button>
+          <b id="panState">Panels don't move</b>
+        </div>
+        <div class="readouts">
+          <div><b id="panR">–</b><span>right: angle °, cell mV (+ above the room)</span></div>
+          <div><b id="panL">–</b><span>left: angle °, cell mV (+ above the room)</span></div>
+        </div>
+        <p class="caption">On: each panel sweeps its whole range, then tilts to whichever angle its cell reads the most
+          light above the room at (Calibration tab, Solar panels: room light), and sweeps again if the light moves away.
+          While tracking, only the light moves the panels: the face's flaps and leans are off. Off: the panels go limp and stay off, even in Follow the light, until you switch
+          them on again.</p>
+      </div>
+      <div class="card c12">
+        <h3><span>Go to an angle (gyro)</span></h3>
+        <p class="caption" style="margin-top:0">The satellite turns to a heading and holds it, steering on the gyro alone: the same
+          controller that later steers on the light sensors. <b>Zero here</b> makes where it points now 0°. + is to the
+          left (anticlockwise). Turn controller mode off above first: its repeats take over. Calibrate the gyro first
+          (Calibration tab) or the heading drifts.</p>
+        <div class="ctl-row" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px">
+          <button class="btn" onclick="angZero()">Zero here</button>
+          <input id="angTo" type="number" min="-180" max="180" step="1" value="30" style="width:5em" aria-label="Angle to go to, degrees">
+          <button class="btn primary" onclick="angGo(+$('angTo').value)">Go</button>
+          <span class="caption" style="margin:0">or drag the orange dot on the dial below</span>
+        </div>
+        <div class="angbig">
+          <button class="btn danger bigstop" onclick="cmd('stop')">STOP</button>
+          <button class="btn bigstop follow" id="angFollowBtn" onclick="angFollow()" title="Zero the heading here, then turn to follow the light (point mode)">Follow the light</button>
+        </div>
+        <p class="caption"><b>Follow the light</b> zeroes the heading where it points now, then steers on the two front
+          light sensors: swing a flashlight slowly back and forth in front of it and it turns after it. The orange line
+          is then where it thinks the light is. If the light slips out of view it keeps turning the way the light went for
+          a moment (<code>set lost_hold</code>), then searches. Needs the light calibration (Calibration tab).</p>
+        <div class="readouts">
+          <div><b id="angHead">–</b><span>heading now, °</span></div>
+          <div><b id="angTarget">–</b><span id="angTargetLbl">target, °</span></div>
+          <div><b id="angErr">–</b><span>off by, °</span></div>
+          <div><b id="angState">–</b><span>doing</span></div>
+        </div>
+        <div class="angwrap">
+          <div>
+            <svg id="angDial" viewBox="-150 -150 300 300" role="slider" aria-label="Heading to go to, degrees (+ anticlockwise)"
+                 aria-valuemin="-180" aria-valuemax="180" tabindex="0">
+              <circle r="110" fill="#fff" stroke="#000" stroke-width="1"></circle>
+              <circle id="dialRing" r="110" fill="none" stroke="transparent" stroke-width="44"></circle>
+              <g id="dialTicks"></g>
+              <line id="dialNeedle" x1="0" y1="0" x2="0" y2="-92" stroke="var(--data-4)" stroke-width="3" stroke-linecap="round"></line>
+              <circle r="5" fill="var(--data-4)"></circle>
+              <g id="dialSun" style="display:none"><circle r="9" fill="var(--yellow)" stroke="#000"></circle>
+                <path d="M0 -15V-11M0 11V15M-15 0H-11M11 0H15M-10.6 -10.6L-7.8 -7.8M7.8 7.8L10.6 10.6M-10.6 10.6L-7.8 7.8M7.8 -7.8L10.6 -10.6" stroke="#000" stroke-width="1.5"></path></g>
+              <circle id="dialDot" r="10" fill="var(--data-3)" stroke="#000" stroke-width="1.5" style="display:none"></circle>
+              <text id="dialVal" x="0" y="34" text-anchor="middle">–</text>
+              <text id="dialSub" x="0" y="52" text-anchor="middle">heading</text>
+            </svg>
+            <p class="caption" style="text-align:center">Seen from above, front up: + is to the left. Drag the orange dot or click the
+              ring (5° steps, hold Shift for 1°). Black: the heading now.</p>
+          </div>
+          <div>
+            <div class="legend"><span><i style="background:var(--data-3)"></i>Angle sent, or where the light is when following °</span><span><i style="background:var(--data-4)"></i>Heading from the MPU-6050 gyro °</span></div>
+            <canvas id="angChart"></canvas>
+            <p class="caption">The last 60 s. The heading is the gyro added up since <b>Zero here</b>.</p>
+          </div>
+        </div>
+      </div>
+      <div class="card c6 mid">
+        <h3><span>What it's doing</span></h3>
+        <div class="readouts">
+          <div><b id="rAsk">–</b><span>asked, °/s</span></div>
+          <div><b id="rGyro">–</b><span>turning, °/s (gyro)</span></div>
+          <div><b id="rWheel">–</b><span>wheel, rpm</span></div>
+          <div><b id="rMotor">–</b><span>motor</span></div>
+        </div>
+        <div class="legend" style="margin-top:12px"><span><i style="background:var(--data-7)"></i>Asked °/s</span><span><i style="background:var(--data-4)"></i>Turning °/s</span></div>
+        <canvas id="ctlChart"></canvas>
+        <p class="caption">+ is anticlockwise (left), − clockwise (right). The wheel spins the other way, much faster:
+          it stores the turn. It tops out at <span id="wheelMax">2000</span> rpm; past that the body can't speed up any more.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="pgHealth" hidden>
+    <div class="head">
+      <p class="label">Health</p>
+      <h1 id="hTitle">Waiting for the satellite.</h1>
+      <p id="hLead">Each part below is judged from what the satellite reports every second, and from the last checks run.</p>
+    </div>
+    <div class="row">
+      <button class="btn primary" onclick="cmd('test all')">Run every check (nothing moves)</button>
+      <button class="btn" onclick="location.hash = '#tests'">Results and single checks</button>
+      <button class="btn" onclick="cmd('status')">Status to the console</button>
+      <span class="summary" id="hSummary" style="margin:0"></span>
+    </div>
+    <div class="hgrid" id="parts"></div>
+    <p class="caption">Green: working. Yellow: works, but look at it. Red: broken or about to stop something. Grey: switched
+      off in this build, or no numbers yet. Every second's readings are saved in ground/logs/health-*.jsonl.</p>
+  </section>
+  <section id="pgTests" hidden>
+    <div class="head">
+      <p class="label">Tests</p>
+      <h1 id="tTitle">Check each part.</h1>
+      <p id="tLead">The satellite runs each check itself and says what it saw. The Health page uses the last result of each.</p>
+    </div>
+    <div class="grid">
+      <div class="card c6">
+        <h3><span>Nothing moves</span></h3>
+        <div class="tlist">
+          <button class="btn primary" onclick="testRun('all')">Check everything</button><span>Every check on this card, one after another. Safe at any time the motor is stopped.</span>
+          <button class="btn" onclick="testRun('i2c')">I2C bus</button><span>Gyro (0x68) and screen (0x3C) answer on I2C0, and nothing unexpected does</span>
+          <button class="btn" onclick="testRun('imu')">Gyro</button><span>MPU-6050: its ID, drift and noise held still, the INT wire to GP15</span>
+          <button class="btn" onclick="testRun('adc')">Battery and wings</button><span>Battery divider on GP26 and both wing cells (GP27, GP28)</span>
+          <button class="btn" onclick="testRun('light')">Light sensors</button><span>Both front BH1750s answer and read lux</span>
+          <button class="btn" id="btnEnc" onclick="testRun('enc')">Wheel encoder</button><span id="btnEncNote">AS5600: magnet seen, not too weak or too strong</span>
+          <button class="btn" onclick="testRun('driver')">Motor driver</button><span>Fault line (nFT / nFAULT) and the motor core's timing</span>
+          <button class="btn" onclick="testRun('oled')">Screen</button><span>Goes all white, then a fine checkerboard: watch it</span>
+          <button class="btn" onclick="testRun('wifi')">Wi-Fi and Bluetooth</button><span>Radio up, ground station connected</span>
+        </div>
+      </div>
+      <div class="card c6">
+        <h3><span>These move</span></h3>
+        <p class="twarn">These move parts of the satellite. Clear the space around it, keep fingers away, and have the pack on.</p>
+        <div class="tlist">
+          <button class="btn" onclick="testMove('servos')">Wings</button><span>Each wing flat, cells up 30°, down 30°, flat. Watch the direction.</span>
+          <button class="btn" onclick="testMove('wheel')">Wheel</button><span>Spins the wheel at 300 rpm for 1.5 s, then stops. Hold the satellite or let it turn freely.</span>
+          <button class="btn" id="btnPhases" onclick="testMove('phases')">Motor phases</button><span id="btnPhasesNote">Steps the field round one turn; a weak phase shows as short steps</span>
+        </div>
+      </div>
+      <div class="card c12">
+        <h3><span>Results</span></h3>
+        <div class="row">
+          <span class="summary" id="summary" style="margin:0;flex:1"></span>
+          <button class="btn" id="tRerun" onclick="testRerunFailed()" disabled>Run failed again</button>
+          <button class="btn" onclick="testsClear()">Clear</button>
+        </div>
+        <table>
+          <thead><tr><th>Time</th><th>Part</th><th>Result</th><th>What it saw</th></tr></thead>
+          <tbody id="testRows"></tbody>
+        </table>
+        <p class="empty" id="noTests">No checks run yet.</p>
+        <p class="caption">Newest run at the top. Passed: works. Check: works, but look at the number. Failed: broken. Look: the
+          satellite can't tell, so watch. Off: not in this build.</p>
+      </div>
+    </div>
+  </section>
+  <section id="pgCal" hidden>
+    <div class="head">
+      <p class="label">Calibration</p>
+      <h1>Calibrate the sensors.</h1>
+      <p>Each step measures, shows what it found, and only changes the satellite when you press Save. Saved values go to
+        ground/calibration.json and are sent back each time the station connects (the satellite forgets them at power-off).
+        Stop the motor first: these refuse while it runs.</p>
+    </div>
+    <div class="grid">
+      <div class="card c12">
+        <h3><span>Where is the light? Front sensors, calibrated with a flashlight</span></h3>
+        <div class="sunwrap">
+          <div>
+            <canvas id="sunArc" width="560" height="330" aria-label="Arc: what each front sensor can see and where the light is"></canvas>
+            <div class="legend" style="margin-top:6px">
+              <span><i style="background:var(--data-1)"></i>Front left sees</span><span><i style="background:var(--data-3)"></i>Front right sees</span>
+              <span><i style="background:#000"></i>Light, fitted angle</span><span><i style="background:var(--data-7)"></i>Firmware's sun error</span>
+              <span><i style="background:var(--data-8)"></i>Recorded points</span>
+            </div>
+          </div>
+          <div>
+            <p class="caption" style="margin-top:0">Seen from above, front up; + is to the left (anticlockwise). How it works: with
+              the room subtracted, (left − right) / (left + right) depends only on where the light is, not how bright or far
+              it is. Flashlight readings at known angles give the ratio at each angle (the median of the readings there, so
+              near and far ones even out); a smooth curve through them turns any reading back into an angle. Past the
+              last recorded angle, a fitted model of each sensor's tilt and cone carries on.</p>
+            <ol class="caption steps">
+              <li><b>Room:</b> flashlight off, hold still. <button class="btn" id="sunRoomGo" onclick="sunRoom()">Measure the room (2 s)</button>
+                <span id="sunRoomSay"></span></li>
+              <li><b>Flashlight:</b> point it at the satellite from a known angle (any distance, same height as the
+                sensors). <b>Click the arc</b> where it is, or type it: <input id="sunAng" class="field" type="number" step="5" value="0" style="width:70px"> °
+                <button class="btn primary" id="sunPtGo" onclick="sunPoint()">Add a reading (1.5 s)</button>
+                <button class="btn" onclick="sunUndo()">Undo last</button></li>
+              <li>At each angle add 2–4 readings: close, far and in between. Then the next angle, every 15° from −60 to
+                +60 (both sides). The spread column shows how much distance still moves the reading. Then <button class="btn" onclick="sunSave()">Save the fit</button>
+                <button class="btn" onclick="sunClear()">Start over</button></li>
+            </ol>
+            <p class="caption" id="sunSatSay">Saving also sends the fit to the satellite, so it steers on these angles.</p>
+            <div class="readouts">
+              <div><b id="sunNow">–</b><span>light now, ° (fitted)</span></div>
+              <div><b id="sunFw">–</b><span>firmware sun error, °</span></div>
+              <div><b id="sunRange">–</b><span>both see it, from … to °</span></div>
+              <div><b id="sunFitErr">–</b><span>readings off, ° RMS</span></div>
+            </div>
+            <div class="ctlsay" id="sunSay">Measure the room first.</div>
+            <table style="margin-top:8px"><thead><tr><th>Angle</th><th>Readings</th><th>L+R over room</th><th>Ratio (median)</th><th>Reads back as</th><th>Near/far spread</th><th></th></tr></thead>
+              <tbody id="sunPts"></tbody></table>
+          </div>
+        </div>
+      </div>
+      <div class="card c12">
+        <h3><span>Spin calibration: flashlight still, turn the satellite</span></h3>
+        <p class="caption" style="margin-top:0">Quicker than placing the flashlight at each angle. The flashlight stays put and the
+          gyro measures how far the satellite has turned, so every reading on the way round becomes a point at its
+          angle. The points go into the card above (same table, same fit). Turn slowly: the light sensors lag the gyro
+          by about 0.15 s.</p>
+        <ol class="caption steps">
+          <li>Flashlight off: <b>Measure the room</b> in the card above (if you haven't).</li>
+          <li>Point the flashlight at the satellite's <b>front</b> (0°), at sensor height, and hold it still.
+            <button class="btn primary" id="spinGo" onclick="spinStart()">Start (front is 0° now)</button></li>
+          <li>Turn the satellite slowly by hand, about 10°/s: to one side until only one sensor sees the light, back
+            through the front, and on to the other side. Go round two or three times for more points.
+            <button class="btn" id="spinStop" onclick="spinStop()" disabled>Stop and add the points</button>
+            <button class="btn" onclick="spinCancel()">Cancel</button></li>
+        </ol>
+        <div class="readouts">
+          <div><b id="spinAng">–</b><span>light is at, ° (from the gyro)</span></div>
+          <div><b id="spinN">–</b><span>readings so far</span></div>
+          <div><b id="spinCov">–</b><span>angles covered, every 5°</span></div>
+          <div><b id="spinRate">–</b><span>turning, °/s</span></div>
+        </div>
+        <canvas id="spinBins" width="740" height="46" aria-label="Which angles have readings" style="width:100%;max-width:740px;height:auto;display:block;margin-top:8px"></canvas>
+        <div class="ctlsay" id="spinSay">Measure the room, point the flashlight at the front, then Start.</div>
+      </div>
+      <div class="card c6">
+        <h3><span>Light sensors: make both read alike</span></h3>
+        <p class="caption" style="margin-top:0">Put the same light on both: a sheet of white paper laid over them under a
+          lamp, or both facing the same bright sky. Hold still, then Measure. Each sensor gets a gain so it reads the average
+          of the two. The pointing compares front left with front right.</p>
+        <table>
+          <thead><tr><th>Sensor</th><th>Raw lux</th><th>Gain now</th><th>Reads</th><th>New gain</th></tr></thead>
+          <tbody id="calLightRows"></tbody>
+        </table>
+        <div class="row" style="margin-top:12px">
+          <button class="btn primary" id="calLightGo" onclick="calLightMeasure()">Measure for 3 s</button>
+          <button class="btn" id="calLightSave" onclick="calLightSave()" disabled>Save these gains</button>
+          <button class="btn" onclick="calSave({gain_left: 1, gain_right: 1})">Reset to 1</button>
+        </div>
+        <div class="ctlsay" id="calLightSay">–</div>
+      </div>
+
+      <div class="card c6">
+        <h3><span>Solar panels: room light</span></h3>
+        <p class="caption" style="margin-top:0">Each panel's cell reads quite a lot from the room alone, and that part
+          doesn't change with the panel's angle. Take it off and the panels steer on just the light you shine at them.
+          Turn the flashlight off (or point it away), leave the room as it will be, hold still, then Measure. Below
+          <code>wing_dark</code> (40 mV) above the room the panels hold still: nothing to aim at.</p>
+        <table>
+          <thead><tr><th>Panel</th><th>Reads now, mV</th><th>Room (saved), mV</th><th>Above the room, mV</th><th>New room, mV</th></tr></thead>
+          <tbody id="calAmbRows"></tbody>
+        </table>
+        <div class="row" style="margin-top:12px">
+          <button class="btn primary" id="calAmbGo" onclick="calAmbMeasure()">Measure room light for 3 s</button>
+          <button class="btn" id="calAmbSave" onclick="calAmbSave()" disabled>Save room light</button>
+          <button class="btn" onclick="calSave({wing_amb_r: 0, wing_amb_l: 0}); $('calAmbSay').textContent = 'Cleared: the panels steer on the whole reading again.'">Clear (0)</button>
+        </div>
+        <div class="ctlsay" id="calAmbSay">–</div>
+      </div>
+
+      <div class="card c12">
+        <h3><span>Solar panels: facing the flashlight</span></h3>
+        <p class="caption" style="margin-top:0">Do <b>room light</b> first. Then point the flashlight at the panels and keep
+          it there, about the same distance away the whole time (a stand or a pile of books helps). <b>Sweep</b> tilts both
+          panels together from −85° to +85° in 5° steps (about 35 s) and plots what each cell reads. The highest point is
+          where that panel faces the light; that reading is saved as the panel's full light. The tracker then knows how
+          big a real change is: under 10 % of the way from room to full light counts as nothing to aim at, and under
+          1.5 % as no change. Clear the space around the panels first.</p>
+        <canvas id="calFullCv" width="900" height="240" style="width:100%;height:auto;border:1px solid #000;background:#fff"></canvas>
+        <table style="margin-top:8px">
+          <thead><tr><th>Panel</th><th>Room, mV</th><th>Best angle</th><th>Full light, mV</th><th>Above the room, mV</th><th>Saved full, mV</th></tr></thead>
+          <tbody id="calFullRows"></tbody>
+        </table>
+        <div class="row" style="margin-top:12px">
+          <button class="btn primary" id="calFullGo" onclick="calFullRun()">Sweep both panels</button>
+          <button class="btn" id="calFullSave" onclick="calFullSave()" disabled>Save full light</button>
+          <button class="btn" onclick="calSave({wing_full_r: 0, wing_full_l: 0}); $('calFullSay').textContent = 'Cleared: the tracker goes back to the fixed 40 mV and 5 mV.'">Clear (0)</button>
+        </div>
+        <div class="ctlsay" id="calFullSay">–</div>
+      </div>
+
+      <div class="card c6">
+        <h3><span>Gyro: zero (bias)</span></h3>
+        <p class="caption" style="margin-top:0">Set the satellite down so it can't move, then Zero. It averages the gyro for
+          about a second and takes that as "not turning". It also does this by itself at power-on.</p>
+        <div class="readouts">
+          <div><b id="calGyroNow">–</b><span>turning now, °/s</span></div>
+          <div><b id="calGyroBias">–</b><span>bias taken off, °/s</span></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn primary" onclick="cmd('calgyro')">Zero the gyro (keep it still)</button>
+        </div>
+        <div class="ctlsay" id="calBiasSay">Still, it should read within ±0.2 °/s of 0.</div>
+      </div>
+
+      <div class="card c6">
+        <h3><span>Gyro: scale (full turns by hand)</span></h3>
+        <p class="caption" style="margin-top:0">Mark where it points (tape on the stand). Press Start, turn the body by hand
+          the number of whole turns below, at a steady pace, back to the mark exactly, then press Done. The gyro's total is
+          compared with the turns really made.</p>
+        <div class="row">
+          <label for="calTurns">Turns</label>
+          <select id="calTurns" class="field" style="width:auto"><option>1</option><option selected>2</option><option>3</option><option>5</option></select>
+          <button class="btn primary" id="calTurnGo" onclick="calTurnStart()">Start</button>
+          <button class="btn" id="calTurnDone" onclick="cmd('turncal done')" disabled>Done</button>
+          <button class="btn" onclick="cmd('turncal stop'); calTurnUi(false)">Cancel</button>
+        </div>
+        <div class="readouts" style="margin-top:12px">
+          <div><b id="calTurnDeg">–</b><span>turned so far, ° (gyro)</span></div>
+          <div><b id="calScaleNow">–</b><span>gyro_scale now</span></div>
+          <div><b id="calScaleNew">–</b><span>gyro_scale measured</span></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn" id="calScaleSave" onclick="calSave({gyro_scale: calTurn.scale})" disabled>Save this scale</button>
+        </div>
+        <div class="ctlsay" id="calTurnSay">–</div>
+      </div>
+
+      <div class="card c6">
+        <h3><span>Direction checks</span></h3>
+        <p class="caption" style="margin-top:0">These are fixed in the firmware (config.h). If one is wrong, flip the sign there
+          and send a new build.</p>
+        <div class="readouts">
+          <div><b id="calSignGyro">–</b><span>gyro, °/s</span></div>
+          <div><b id="calSignSun">–</b><span>sun error, °</span></div>
+          <div><b id="calLuxL">–</b><span>front left, lux</span></div>
+          <div><b id="calLuxR">–</b><span>front right, lux</span></div>
+        </div>
+        <ul class="caption" style="margin-top:12px; padding-left:18px">
+          <li><b>Gyro:</b> turn the body anticlockwise (seen from above). It should read <b>+</b>. If it reads −, flip
+            <code>GYRO_SIGN</code>.</li>
+          <li><b>Sun:</b> shine a torch on the <b>front left</b> sensor only. Front left should rise and the sun error go
+            <b>+</b>. If it goes −, flip <code>SUN_SIGN</code>. If front right rises instead, the two sensors are swapped.</li>
+        </ul>
+        <div class="ctlsay" id="calSignSay">–</div>
+      </div>
+
+      <div class="card c12">
+        <h3><span>Wing servos: flat, travel and direction</span></h3>
+        <p class="caption" style="margin-top:0">Pick a wing. <b>Flat:</b> send it to 0° and trim the centre until the wing lies
+          flat. <b>Travel:</b> send it to +45° and check with a protractor (or the 45° corner of a set square); adjust the
+          µs per degree until it is 45°. <b>Direction:</b> + should turn the cells up; Flip if it goes down. Every change
+          moves the servo at once; Save keeps it. Clear the space around the wing first.</p>
+        <div class="row">
+          <label><input type="radio" name="calWing" value="r" checked onchange="calServoShow()"> Right wing (GP12)</label>
+          <label><input type="radio" name="calWing" value="l" onchange="calServoShow()"> Left wing (GP13)</label>
+          <span style="flex:1"></span>
+          <button class="btn" onclick="calServoGo(-45)">−45°</button>
+          <button class="btn primary" onclick="calServoGo(0)">0° (flat)</button>
+          <button class="btn" onclick="calServoGo(45)">+45°</button>
+          <button class="btn" onclick="cmd('wings off')">Limp</button>
+        </div>
+        <div class="readouts" style="margin-top:12px">
+          <div><b id="calSvAngle">–</b><span>angle asked, °</span></div>
+          <div><b id="calSvPulse">–</b><span>pulse now, µs</span></div>
+          <div><b id="calSvCenter">–</b><span>centre (flat), µs</span></div>
+          <div><b id="calSvScale">–</b><span>µs per degree</span></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <span class="caption" style="margin:0;min-width:110px">Centre</span>
+          <button class="btn" onclick="calServoNudge('center', -10)">−10 µs</button><button class="btn" onclick="calServoNudge('center', -1)">−1</button>
+          <button class="btn" onclick="calServoNudge('center', 1)">+1</button><button class="btn" onclick="calServoNudge('center', 10)">+10 µs</button>
+        </div>
+        <div class="row">
+          <span class="caption" style="margin:0;min-width:110px">µs per degree</span>
+          <button class="btn" onclick="calServoNudge('scale', -0.5)">−0.5</button><button class="btn" onclick="calServoNudge('scale', -0.1)">−0.1</button>
+          <button class="btn" onclick="calServoNudge('scale', 0.1)">+0.1</button><button class="btn" onclick="calServoNudge('scale', 0.5)">+0.5</button>
+        </div>
+        <div class="row">
+          <span class="caption" style="margin:0;min-width:110px">Direction: <b id="calSvSign">–</b></span>
+          <button class="btn" onclick="calServoFlip()">Flip</button>
+          <span style="flex:1"></span>
+          <button class="btn primary" onclick="calServoSave()">Save this wing</button>
+          <button class="btn" onclick="calServoReset()">Back to config.h (1500 µs, 10 µs/°)</button>
+        </div>
+        <div class="ctlsay" id="calSvSay">–</div>
+      </div>
+    </div>
+  </section>
+  </main>
+</div>
+
+<script src="station_sim.js?v=1797239335"></script>
+<script>
+const $ = id => document.getElementById(id);
+setInterval(() => { $('clock').textContent = new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}); }, 1000);
+const val = id => $(id).value;
+function cmd(c, quiet) {
+  c = (c || '').trim(); if (!c) return;
+  fetch('/cmd', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({cmd: c, quiet: !!quiet})});
+}
+function flash() {
+  if (!confirm('Send satellite_combined/build/satellite.bin to the satellite over Wi-Fi? The motor stops first and it restarts on the new build.')) return;
+  fetch('/flash', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+}
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+// --- console
+function out(text, cls) {
+  const el = $('console'), d = document.createElement('div');
+  if (cls) d.className = cls;
+  d.textContent = text;
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  el.appendChild(d);
+  while (el.childNodes.length > 800) el.removeChild(el.firstChild);
+  if (atBottom) el.scrollTop = el.scrollHeight;
+}
+
+// --- charts: the last 60 s, colours from the data tokens
+const WINDOW = 60000;
+const charts = [
+  {series: [['Light angle ° (calibrated)', '--data-4', t => t.light == null ? NaN : t.light],
+      ['Tracked sun error ° (satellite)', '--data-2', t => t.aim == null || t.point === 'search' ? NaN : t.aim], ['Sun error °', '--data-1', t => t.sun], ['Turning °/s', '--data-8', t => t.gyro * 57.2958]]},
+  {series: [['Wheel rpm', '--data-4', t => t.wheel], ['Asked rpm', '--data-7', t => t.cmd]]},
+  {series: [['Front left lux', '--data-1', t => t.lux[0]], ['Front right lux', '--data-3', t => t.lux[1]]]},
+  {series: [['Right wing mV', '--data-8', t => t.wing_mv[0]], ['Left wing mV', '--data-2', t => t.wing_mv[1]]]},
+  // the whole IMU (MPU-6050), read at 10 Hz: gyro X Y with Z (the one the control uses), and the accelerometer
+  {series: [['Gyro X °/s', '--data-8', t => t.gxy && t.gxy[0]], ['Gyro Y °/s', '--data-3', t => t.gxy && t.gxy[1]], ['Gyro Z °/s', '--data-2', t => t.gyro * 57.2958]]},
+  {series: [['Accel X g', '--data-8', t => t.acc && t.acc[0]], ['Accel Y g', '--data-3', t => t.acc && t.acc[1]], ['Accel Z g', '--data-2', t => t.acc && t.acc[2]]]},
+  {series: [['Right wing °', '--data-8', t => t.servo_us && t.servo_us[0] ? t.wing_deg[0] : NaN], ['Left wing °', '--data-2', t => t.servo_us && t.servo_us[1] ? t.wing_deg[1] : NaN]],
+   empty: 'Both servos limp (gaps: limp)'},
+  {series: [['Touch pad (1 = touched)', '--data-1', t => t.touch], ['IMU temp °C ÷ 10', '--data-7', t => t.imu_c == null ? NaN : t.imu_c / 10]]},
+];
+const hist = [];
+charts.forEach((c, i) => {
+  $('l' + i).innerHTML = c.series.map(s => `<span><i style="background:var(${s[1]})"></i>${s[0]}</span>`).join('');
+});
+function draw() {
+  const now = Date.now();
+  while (hist.length && now - hist[0].at > WINDOW) hist.shift();
+  const rule = css('--rule'), faint = css('--faint'), sans = css('--sans');
+  charts.forEach((c, i) => {
+    const cv = $('ch' + i), dpr = window.devicePixelRatio || 1;
+    const w = cv.clientWidth, h = cv.clientHeight;
+    if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+    const g = cv.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    let lo = Infinity, hi = -Infinity;
+    for (const p of hist) for (const s of c.series) { const v = s[2](p.t); if (isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
+    if (!isFinite(lo)) {
+      g.fillStyle = faint; g.font = '13px ' + sans;
+      g.fillText(hist.length && c.empty ? c.empty : 'No numbers yet', 8, h / 2);
+      return;
+    }
+    if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
+    const pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
+    const X = at => 40 + (w - 44) * (1 - (now - at) / WINDOW), Y = v => 6 + (h - 14) * (1 - (v - lo) / (hi - lo));
+    g.strokeStyle = rule; g.fillStyle = faint; g.lineWidth = 1; g.font = '11px ' + sans;
+    for (const v of [lo + pad, (lo + hi) / 2, hi - pad]) {
+      g.beginPath(); g.moveTo(40, Y(v)); g.lineTo(w, Y(v)); g.stroke();
+      g.fillText(Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1), 0, Y(v) + 4);
+    }
+    for (const s of c.series) {
+      g.strokeStyle = css(s[1]); g.lineWidth = 2; g.lineJoin = 'round'; g.beginPath();
+      let first = true;
+      for (const p of hist) { const v = s[2](p.t); if (!isFinite(v)) { first = true; continue; } first ? g.moveTo(X(p.at), Y(v)) : g.lineTo(X(p.at), Y(v)); first = false; }
+      g.stroke();
+    }
+  });
+}
+setInterval(draw, 200);
+
+// --- the page's sentence
+let connected = false, lastTele = null, linkKind = 'wifi';
+const HOW = {
+  wifi: 'Join the PatPat-Sat Wi-Fi (password patpatsat). The station keeps trying every few seconds.',
+  ble: 'Looking over Bluetooth for "PatPat". Keep the satellite within about 10 m, with Bluetooth on.',
+  usb: 'Plug the Pico into this Mac with its USB cable.',
+};
+const f = (v, d = 0) => (v === undefined || v === null || !isFinite(v)) ? '–' : Number(v).toFixed(d);
+function headline() {
+  let title, lead;
+  const t = lastTele;
+  if (!connected) {
+    title = 'Looking for the satellite.';
+    lead = HOW[linkKind];
+  } else if (!t) {
+    title = 'Connected. Waiting for the first numbers.';
+    lead = 'They should arrive within a second.';
+  } else if (t.fault && t.fault !== 'none') {
+    title = `The motor stopped: ${t.fault}.`;
+    lead = 'Fix the cause, then press Clear fault. Check each part to find it.';
+  } else if (t.mode === 'point') {
+    title = t.point === 'locked' ? 'Pat Pat is facing the light.' :
+            t.point === 'unloading' ? 'Pat Pat is slowing its wheel down.' :
+            t.point === 'search' ? 'Pat Pat is looking for the light.' : 'Pat Pat is turning toward the light.';
+    lead = `It is ${f(Math.abs(t.sun), 1)}° off, with the wheel at ${f(t.wheel)} rpm.`;
+  } else if (t.mode === 'turn') {
+    title = t.turn ? `Turning ${Math.abs(t.turn).toFixed(0)}°/s ${t.turn > 0 ? 'left (anticlockwise)' : 'right (clockwise)'}.` : 'Holding still on command.';
+    lead = `From the Controller page. Turning ${f(t.gyro * 57.2958, 1)}°/s, wheel at ${f(t.wheel)} rpm.`;
+  } else if (t.mode === 'wheel') {
+    title = `The wheel is spinning at ${f(t.wheel)} rpm.`;
+    lead = `Asked for ${f(t.cmd)} rpm. Press Stop to let it coast.`;
+  } else {
+    title = 'Pat Pat is connected and resting.';
+    lead = 'Check everything on the Tests page tests each part without moving anything.';
+  }
+  if (t && t.low_battery) lead = 'The battery is low: charge it before running the wheel. ' + lead;
+  $('title').textContent = title;
+  $('lead').textContent = lead;
+}
+
+function badge(el, text, cls) { el.textContent = text; el.className = 'badge' + (cls ? ' ' + cls : ''); }
+function tele(t) {
+  lastTele = t;
+  hist.push({at: Date.now(), t});
+  $('cSun').textContent = f(t.sun, 1);
+  $('cWheel').textContent = f(t.wheel);
+  $('cCmd').textContent = 'Asked for ' + f(t.cmd) + ' rpm';
+  const unread = t.vbat_sense === 0 || t.vbat === null || t.vbat === undefined;
+  const usb = !unread && t.vbat < 5;
+  $('cBatt').textContent = unread || usb ? '–' : f(t.vbat, 2);
+  $('cBattNote').textContent = unread ? `Not measured (no divider): read the DROK display. Tired ${f(t.tired)}%`
+    : usb ? 'No battery: running on USB' : t.low_battery ? 'Low: charge it' : 'Fine';
+  $('cWingNote').textContent = t.solar === 0 ? 'Solar reading switched off' : 'Right · left';
+  $('solarBtn').textContent = t.solar ? 'Stop reading the solar panels' : 'Read the solar panels';
+  $('solarNote').textContent = t.solar ? 'Reading both wings' : 'Off: press to read them';
+  if (t.face && document.activeElement !== $('face')) $('face').value = t.face;
+  $('cGyro').textContent = f(t.gyro * 57.2958, 2);
+  $('cLux').textContent = t.lux.map(v => f(v)).join(' · ');
+  $('cWing').textContent = t.solar === 0 ? 'off' : t.wing_mv.map(v => f(v)).join(' · ');
+  $('cWdeg').textContent = t.wing_deg.map(v => f(v)).join(' · ');
+  $('cWstate').textContent = 'Right ' + t.wing_state[0] + ' · left ' + t.wing_state[1];
+
+  if (t.mood) $('moodNow').textContent = 'Mood now: ' + t.mood;
+  $('sMode').textContent = {idle: 'Resting', wheel: 'Spinning the wheel', point: 'Facing the light', turn: 'Turning on command'}[t.mode] || t.mode;
+  if (t.motor === 'fault') badge($('sMotor'), 'Stopped', 'crit');
+  else badge($('sMotor'), t.motor === 'running' ? 'Running' : t.motor === 'aligning' ? 'Lining up' : 'Off', t.motor === 'running' ? 'ok' : '');
+  if (unread) badge($('sBatt'), 'Not measured', 'info');
+  else if (usb) badge($('sBatt'), 'On USB', 'warn');
+  else badge($('sBatt'), f(t.vbat, 2) + ' V', t.low_battery ? 'crit' : 'ok');
+
+  const names = [['gyro', 'Gyro'], ['left', 'Front left light'], ['right', 'Front right light'], ['oled', 'Screen']];
+  names.push(['adc', 'Wing ADC']);
+  const wheelOk = !(t.fault === 'no encoder' || t.fault === 'no magnet');
+  const item = (ok, n) => `<li><span><span class="dot ${ok ? 'on' : 'off'}"></span>${n}</span><span class="k">${ok ? 'Yes' : 'No'}</span></li>`;
+  $('dots').innerHTML = names.map(([k, n]) => item(t.seen[k], n)).join('') + (isN20() ? '' : item(wheelOk, 'Wheel encoder'));
+  $('btnEnc').hidden = isN20(); // the N20 build has no encoder: its enc test only says so
+  $('btnPhases').hidden = isN20(); // nor phases to sweep
+  $('wheelMax').textContent = wheelMax();
+  headline();
+  ctlTele(t); angTele(t);
+  healthSoon();
+}
+
+// --- the screen
+let eyesOn = false;
+function toggleEyes() {
+  eyesOn = !eyesOn;
+  cmd(eyesOn ? 'screen on ' + (linkKind === 'ble' ? 2 : 6) : 'screen off');
+  $('eyesBtn').textContent = eyesOn ? 'Stop showing' : 'Show the screen';
+}
+function drawEyes(b64) {
+  const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  const g = $('eyes').getContext('2d'), img = g.createImageData(128, 64);
+  for (let y = 0; y < 64; y++) for (let x = 0; x < 128; x++) {
+    const on = (bytes[x + (y >> 3) * 128] >> (y & 7)) & 1, i = (y * 128 + x) * 4;
+    const c = on ? [248, 244, 238] : [37, 28, 22];
+    img.data[i] = c[0]; img.data[i + 1] = c[1]; img.data[i + 2] = c[2]; img.data[i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+}
+
+// --- tests (#tests): runs newest first, each result with the time it came in
+const VERDICT = {PASS: ['Passed', 'ok'], WARN: ['Check', 'warn'], FAIL: ['Failed', 'crit'], LOOK: ['Look', 'info'], SKIP: ['Off', '']};
+const T = {runs: [], queue: [], waitTimer: null};
+// which `test` command produces a result name (selftest.c), so failed ones can be run again
+const TEST_OF = [[/^i2c0\./, 'i2c'], [/^imu\./, 'imu'], [/^adc/, 'adc'], [/^light\./, 'light'], [/^enc\./, 'enc'],
+  [/^driver/, 'driver'], [/^(wifi|bluetooth)$/, 'wifi'], [/^oled$/, 'oled'], [/^servo/, 'servos'], [/^wheel/, 'wheel'], [/^phases/, 'phases']];
+const MOVING = {servos: 'The wings will move. Is the space around them clear?',
+  wheel: 'The wheel will spin at 300 rpm. Is the satellite held or free to turn?',
+  phases: 'The motor will step round one turn. Is the wheel free?'};
+const hhmmss = at => new Date(at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+function testRun(which) { cmd('test ' + which); }
+function testMove(which) { if (confirm(MOVING[which])) cmd('test ' + which); }
+function testBegin(which) { T.runs.unshift({which, at: Date.now(), results: [], summary: null}); if (T.runs.length > 30) T.runs.pop(); testsShow(); }
+function testRow(r) {
+  noteTest(r);
+  if (!T.runs.length) T.runs.unshift({which: 'earlier', at: Date.now(), results: [], summary: null});
+  T.runs[0].results.push({...r, at: r.at || Date.now()});
+  testsShow();
+}
+function testEnd(d) {
+  if (T.runs.length) T.runs[0].summary = d;
+  testsShow();
+  testNext();
+}
+function testsClear() { T.runs = []; testsShow(); }
+function testCounts(run) {
+  const c = {PASS: 0, FAIL: 0, WARN: 0, LOOK: 0, SKIP: 0};
+  for (const r of run.results) if (r.verdict in c) c[r.verdict]++;
+  return c;
+}
+function countLine(c) {
+  return [['PASS', 'passed'], ['FAIL', 'failed'], ['WARN', 'to check'], ['LOOK', 'to look at'], ['SKIP', 'off']]
+    .filter(([k]) => c[k]).map(([k, w]) => c[k] + ' ' + w).join(' · ') || 'no results';
+}
+// the tests whose newest result failed
+function testsFailed() {
+  const seen = new Set(), want = new Set();
+  for (const run of T.runs) for (const r of [...run.results].reverse()) {
+    if (seen.has(r.name)) continue;
+    seen.add(r.name);
+    if (r.verdict !== 'FAIL') continue;
+    const m = TEST_OF.find(([re]) => re.test(r.name));
+    if (m) want.add(m[1]);
+  }
+  return [...want];
+}
+function testsShow() {
+  const esc = v => String(v).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+  $('noTests').style.display = T.runs.some(r => r.results.length) ? 'none' : '';
+  $('testRows').innerHTML = T.runs.map(run => {
+    const c = testCounts(run);
+    const head = `<tr class="run"><td class="n">${hhmmss(run.at)}</td><td colspan="3">test ${esc(run.which)}${run.summary ? '' : run.results.length ? ' · running…' : ' · starting…'} · ${countLine(c)}</td></tr>`;
+    return head + run.results.map(r => { const [word, cls] = VERDICT[r.verdict] || [r.verdict, ''];
+      return `<tr><td class="n">${hhmmss(r.at)}</td><td class="n">${esc(r.name)}</td><td><span class="badge ${cls}">${esc(word)}</span></td><td>${esc(r.detail)}</td></tr>`; }).join('');
+  }).join('');
+  const last = T.runs[0];
+  if (!last) $('summary').innerHTML = '';
+  else {
+    const c = testCounts(last);
+    // a zero count stays neutral, so the solid red only shows when something really failed
+    $('summary').innerHTML = `<b style="color:#000">test ${esc(last.which)}:</b> ` + [['PASS', 'passed', 'ok'], ['FAIL', 'failed', 'crit'], ['WARN', 'to check', 'warn'], ['LOOK', 'to look at', 'info']]
+      .map(([k, w, cl]) => `<span class="badge ${c[k] ? cl : ''}">${c[k]} ${w}</span>`).join('') + (last.summary ? '' : ' running…');
+  }
+  const failed = testsFailed();
+  $('tRerun').disabled = !failed.length;
+  $('tRerun').textContent = failed.length ? `Run failed again (${failed.join(', ')})` : 'Run failed again';
+  $('tTitle').textContent = !last ? 'Check each part.' : !last.summary ? `Running test ${last.which}…`
+    : testCounts(last).FAIL ? `${countLine(testCounts(last))}.` : `Test ${last.which}: nothing failed.`;
+}
+// One test command at a time: the satellite runs them in turn, so send the next when the last one ends
+function testRerunFailed() {
+  const list = testsFailed().filter(w => !MOVING[w] || confirm(MOVING[w]));
+  T.queue.push(...list);
+  if (!T.waitTimer) testNext();
+}
+function testNext() {
+  clearTimeout(T.waitTimer); T.waitTimer = null;
+  const w = T.queue.shift(); if (!w) return;
+  cmd('test ' + w);
+  T.waitTimer = setTimeout(testNext, 20000); // no TEST END (link dropped): go on anyway
+}
+
+// --- events from the station
+function setConnected(c, via) {
+  connected = c;
+  badge($('conn'), c ? 'Connected' : 'Not connected', c ? 'ok' : 'crit');
+  $('via').textContent = c ? 'Over ' + via + '.' : HOW[linkKind];
+  if (!c) { lastTele = null; angFollowUi(false); }
+  if (!c && ctl.on) ctlSet(false, true);
+  headline();
+}
+function start() {
+  const es = new EventSource('/events');
+  es.onmessage = e => {
+    const m = JSON.parse(e.data), d = m.data;
+    switch (m.kind) {
+      case 'state': linkKind = d.link || 'wifi'; setConnected(d.connected, d.via); if (d.eyes) drawEyes(d.eyes); if (d.tele) { tele(d.tele); calTele(d.tele); }
+        if (d.health) { health(d.health); calHealth(d.health); }
+        if (!T.runs.length && d.tests && d.tests.length) { testBegin('(before this page opened)'); d.tests.forEach(testRow); if (d.test_summary) testEnd(d.test_summary); } break;
+      case 'health': health(d); calHealth(d); break;
+      case 'status': setConnected(d.connected, d.via); break;
+      case 'tele': tele(d); calTele(d); break;
+      case 'eyes': drawEyes(d); break;
+      case 'line': if (!d.startsWith('TEST ')) { out(d); ctlLine(d); calLine(d); } break;
+      case 'sent': out('> ' + d, 'sent'); break;
+      case 'info': out(d, 'info'); break;
+      case 'test_begin': testBegin(d); break;
+      case 'test': testRow(d); if (d.verdict === 'FAIL') out(`${d.name} failed: ${d.detail}`, 'bad'); break;
+      case 'test_end': testEnd(d); break;
+    }
+  };
+  es.onerror = () => { setConnected(false, ''); healthSoon(); };
+}
+// --- pages: #controller, #health, #tests, #calibration (also /controller, /health, /tests, /calibration)
+const PAGES = {dash: 'pgDash', ctl: 'pgCtl', health: 'pgHealth', tests: 'pgTests', cal: 'pgCal'};
+function route() {
+  const h = location.hash.replace('#', '');
+  const page = h === 'controller' ? 'ctl' : h === 'health' ? 'health' : h === 'tests' ? 'tests' : h === 'calibration' ? 'cal' : 'dash';
+  for (const [k, id] of Object.entries(PAGES)) $(id).hidden = k !== page;
+  document.querySelectorAll('.menubar nav a').forEach(a => a.classList.toggle('on', a.dataset.page === page));
+  if (page !== 'ctl' && ctl.on) ctlSet(false); // leaving the controller lets go of the satellite
+  if (page === 'health') renderHealth();
+  if (page === 'tests') testsShow();
+  if (page === 'cal') sunDraw();
+  window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', route);
+
+
+// --- calibration (#calibration): light gains, gyro bias, gyro scale (`turncal`), direction checks
+const CAL_SENSORS = [['left', 'Front left', 'gain_left'], ['right', 'Front right', 'gain_right']];
+const cal = {gain: [1, 1], scale: null, light: null, newGain: null};
+const calTurn = {on: false, turns: 2, scale: null};
+function calSave(values) {
+  fetch('/cal', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(values)})
+    .then(r => r.json()).then(r => { if (!r.saved) out('calibration: not sent (not connected?)', 'bad'); });
+}
+function calHealth(h) {
+  if (!h || !h.cal) return;
+  cal.gain = h.cal.gain; cal.scale = h.cal.gyro_scale; if (h.cal.servo) { calSv.servo = h.cal.servo; calServoShow(); }
+  if (h.cal.wing_amb) { calAmb.saved = h.cal.wing_amb; pan.amb = h.cal.wing_amb; calAmbRows(); }
+  if (h.cal.wing_full) { calFull.saved = h.cal.wing_full; calFullRows(); if (!calFull.run) calFullDraw(); }
+  $('calScaleNow').textContent = cal.scale.toFixed(4);
+  $('calGyroBias').textContent = h.gyro ? h.gyro.bias.toFixed(3) : '–';
+  if (h.cal.turncal) $('calTurnDeg').textContent = h.cal.turn_deg.toFixed(1);
+  if (!!h.cal.turncal !== calTurn.on) calTurnUi(!!h.cal.turncal);
+  calLightRows();
+}
+function calTele(t) {
+  if (!t) return;
+  const dps = t.gyro * 57.2958;
+  $('calGyroNow').textContent = f(dps, 2);
+  $('calSignGyro').textContent = (dps >= 0 ? '+' : '') + f(dps, 1);
+  $('calSignSun').textContent = (t.sun >= 0 ? '+' : '') + f(t.sun, 1);
+  $('calLuxL').textContent = f(t.lux[0]); $('calLuxR').textContent = f(t.lux[1]);
+  $('calSignSay').textContent = Math.abs(dps) > 5 ? (dps > 0 ? 'Gyro reads + (anticlockwise if you are turning it that way).' : 'Gyro reads − (clockwise if you are turning it that way).')
+    : t.lux[0] > 3 * Math.max(t.lux[1], 20) ? `Front left is brightest: sun error ${t.sun >= 0 ? '+ (right)' : '− (flip SUN_SIGN)'}.`
+    : t.lux[1] > 3 * Math.max(t.lux[0], 20) ? 'Front right is brightest: for this check shine on front left.' : 'Turn it, or shine a torch on front left.';
+  calServoShow(); sunTele(t);
+  if (cal.light) cal.light.samples.push(t.lux.slice());
+  cal.lastLux = t.lux; cal.seen = t.seen;
+  calLightRows();
+}
+function calLightRows() {
+  const lux = cal.lastLux || [null, null];
+  $('calLightRows').innerHTML = CAL_SENSORS.map(([k, n], i) => {
+    const g = cal.gain[i] || 1, seen = !cal.seen || cal.seen[k];
+    const raw = lux[i] == null ? '–' : f(lux[i] / g);
+    const ng = cal.newGain && cal.newGain[i] != null ? cal.newGain[i].toFixed(3) : '–';
+    return `<tr><td>${n}${seen ? '' : ' <span class="badge crit">not answering</span>'}</td><td>${raw}</td><td>${g.toFixed(3)}</td><td>${lux[i] == null ? '–' : f(lux[i])}</td><td>${ng}</td></tr>`;
+  }).join('');
+}
+function calLightMeasure() {
+  if (!connected) { $('calLightSay').textContent = 'Not connected.'; return; }
+  cal.light = {samples: [], gain: cal.gain.slice()}; cal.newGain = null; $('calLightSave').disabled = true;
+  $('calLightGo').disabled = true; $('calLightSay').textContent = 'Measuring… hold still.';
+  setTimeout(() => {
+    const L = cal.light; cal.light = null; $('calLightGo').disabled = false;
+    if (L.samples.length < 5) { $('calLightSay').textContent = 'Too few readings came in: is it connected?'; return; }
+    const raw = [0, 1].map(i => mean(L.samples.map(s => s[i])) / (L.gain[i] || 1));
+    const spread = [0, 1].map(i => sd(L.samples.map(s => s[i])) / Math.max(1, mean(L.samples.map(s => s[i]))));
+    const use = [0, 1].filter(i => (!cal.seen || cal.seen[CAL_SENSORS[i][0]]) && raw[i] >= 20);
+    if (use.length < 2) { $('calLightSay').textContent = 'Need both sensors reading 20 lux or more: more light.'; return; }
+    if (use.some(i => spread[i] > 0.1)) { $('calLightSay').textContent = 'The light changed while measuring (over 10 %): hold still and try again.'; return; }
+    const ref = mean(use.map(i => raw[i]));
+    cal.newGain = [0, 1].map(i => use.includes(i) ? ref / raw[i] : null);
+    const bad = use.filter(i => cal.newGain[i] < 0.2 || cal.newGain[i] > 5);
+    if (bad.length) { $('calLightSay').textContent = 'A gain came out past 0.2–5: the light was not the same on both.'; cal.newGain = null; calLightRows(); return; }
+    const skipped = [0, 1].filter(i => !use.includes(i)).map(i => CAL_SENSORS[i][1]);
+    $('calLightSay').textContent = `Average ${f(ref)} lux. Biggest change ${f(Math.max(...use.map(i => Math.abs(cal.newGain[i] - 1))) * 100)} %.` +
+      (skipped.length ? ` Left alone: ${skipped.join(', ')} (not answering or under 20 lux).` : '') + ' Save to use them.';
+    $('calLightSave').disabled = false; calLightRows();
+  }, 3000);
+}
+function calLightSave() {
+  if (!cal.newGain) return;
+  const v = {}; CAL_SENSORS.forEach(([, , name], i) => { if (cal.newGain[i] != null) v[name] = +cal.newGain[i].toFixed(4); });
+  calSave(v); $('calLightSave').disabled = true; $('calLightSay').textContent = 'Saved.';
+}
+function calTurnUi(on) {
+  calTurn.on = on; $('calTurnGo').disabled = on; $('calTurnDone').disabled = !on;
+  if (on) $('calTurnSay').textContent = `Turn it ${calTurn.turns} whole turn${calTurn.turns > 1 ? 's' : ''}, back to the mark, then Done.`;
+}
+function calTurnStart() {
+  calTurn.turns = +val('calTurns'); calTurn.scale = null; $('calScaleNew').textContent = '–'; $('calScaleSave').disabled = true;
+  $('calTurnDeg').textContent = '0'; cmd('turncal start'); calTurnUi(true);
+}
+function calLine(d) {
+  if (d.startsWith('refused: stop first, then turn')) { calTurnUi(false); $('calTurnSay').textContent = 'Refused: stop the motor first.'; return; }
+  if (d.startsWith('refused: stop first, this takes')) { $('calBiasSay').textContent = 'Refused: stop the motor first.'; return; }
+  if (d.startsWith('gyro bias ')) { $('calBiasSay').textContent = 'Zeroed. Now it should read within ±0.2 °/s of 0 while still.'; return; }
+  if (!d.startsWith('TURNCAL ')) return;
+  const [deg, secs, used] = d.split(' ').slice(1).map(Number);
+  calTurnUi(false);
+  const want = 360 * calTurn.turns, got = Math.abs(deg);
+  $('calTurnDeg').textContent = deg.toFixed(1);
+  if (got < 90) { $('calTurnSay').textContent = `Only ${got.toFixed(0)}° seen: was it turning? Try again.`; return; }
+  const scale = used * want / got, off = got / want - 1;
+  if (scale < 0.5 || scale > 2 || Math.abs(off) > 0.3) {
+    $('calTurnSay').textContent = `Read ${got.toFixed(0)}° for ${want}°: ${(off * 100).toFixed(0)} % off. That is more than a scale error: check the number of turns and try again.`;
+    return;
+  }
+  calTurn.scale = +scale.toFixed(5);
+  $('calScaleNew').textContent = calTurn.scale.toFixed(4); $('calScaleSave').disabled = false;
+  $('calTurnSay').textContent = `Read ${got.toFixed(1)}° for ${want}° in ${secs.toFixed(0)} s (${deg >= 0 ? 'anticlockwise' : 'clockwise'}): the gyro reads ${Math.abs(off * 100).toFixed(1)} % ${off < 0 ? 'low' : 'high'}. Save to correct it.`;
+}
+
+// solar panels' room light: average wing_mv for 3 s, save as wing_amb_r / wing_amb_l
+const calAmb = {saved: null, sum: null, n: 0, until: 0, fresh: null};
+function calAmbRows() {
+  const t = lastTele, mv = t && t.wing_mv, rows = [['Right (GP27)', 0], ['Left (GP28)', 1]];
+  $('calAmbRows').innerHTML = rows.map(([name, i]) => {
+    const now = mv ? mv[i] : null, room = calAmb.saved ? calAmb.saved[i] : null;
+    return `<tr><td>${name}</td><td>${now == null ? '–' : f(now, 0)}</td><td>${room == null ? '–' : f(room, 0)}</td>` +
+      `<td>${now == null || room == null ? '–' : f(Math.max(0, now - room), 0)}</td><td>${calAmb.fresh ? f(calAmb.fresh[i], 0) : '–'}</td></tr>`;
+  }).join('');
+}
+function calAmbTele(t) {
+  if (calAmb.until && t.wing_mv) {
+    calAmb.sum[0] += t.wing_mv[0]; calAmb.sum[1] += t.wing_mv[1]; calAmb.n++;
+    if (Date.now() > calAmb.until) {
+      calAmb.until = 0; $('calAmbGo').disabled = false;
+      if (calAmb.n < 5) { $('calAmbSay').textContent = 'Too few readings: is the satellite connected and solar reading on?'; return; }
+      calAmb.fresh = calAmb.sum.map(s => +(s / calAmb.n).toFixed(1)); $('calAmbSave').disabled = false;
+      $('calAmbSay').textContent = `Room light: right ${f(calAmb.fresh[0], 0)} mV, left ${f(calAmb.fresh[1], 0)} mV (${calAmb.n} readings). Save to use it.`;
+    }
+  }
+  calAmbRows();
+}
+function calAmbMeasure() {
+  calAmb.sum = [0, 0]; calAmb.n = 0; calAmb.until = Date.now() + 3000; calAmb.fresh = null;
+  $('calAmbGo').disabled = true; $('calAmbSave').disabled = true; $('calAmbSay').textContent = 'Measuring: flashlight off, hold still…';
+}
+function calAmbSave() {
+  if (!calAmb.fresh) return;
+  calSave({wing_amb_r: calAmb.fresh[0], wing_amb_l: calAmb.fresh[1]});
+  $('calAmbSay').textContent = `Saved: right ${f(calAmb.fresh[0], 0)} mV, left ${f(calAmb.fresh[1], 0)} mV of room light are taken off.`;
+}
+
+// solar panels facing the flashlight: sweep both, mV against angle, save each panel's peak as wing_full_r / _l
+const calFull = {run: false, stop: false, buf: null, pts: [[], []], best: null, saved: null};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function calFullTele(t) { if (calFull.buf && t.wing_mv) calFull.buf.push(t.wing_mv); }
+function calFullBest(pts) { // peak of a 3-point running mean, so one noisy step doesn't win
+  let best = null;
+  pts.forEach((p, i) => {
+    const near = pts.slice(Math.max(0, i - 1), i + 2), m = near.reduce((a, q) => a + q[1], 0) / near.length;
+    if (!best || m > best[1]) best = [p[0], m];
+  });
+  return best;
+}
+function calFullDraw() {
+  const cv = $('calFullCv'), g = cv.getContext('2d'), W = cv.width, H = cv.height, L = 56, R = 16, T = 14, B = 30;
+  g.clearRect(0, 0, W, H);
+  const amb = calAmb.saved || [0, 0], all = calFull.pts.flat().map(p => p[1]).concat(amb.filter(v => v > 0));
+  let lo = all.length ? Math.min(...all) : 0, hi = all.length ? Math.max(...all) : 3300;
+  if (hi - lo < 50) { lo -= 25; hi += 25; }
+  const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+  const X = a => L + (a + 90) / 180 * (W - L - R), Y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  g.font = '12px Geneva, Verdana, sans-serif'; g.fillStyle = '#555'; g.strokeStyle = '#c8c8c8'; g.lineWidth = 1;
+  for (let a = -90; a <= 90; a += 30) { g.beginPath(); g.moveTo(X(a), T); g.lineTo(X(a), H - B); g.stroke(); g.fillText((a > 0 ? '+' : '') + a + '°', X(a) - 12, H - 10); }
+  for (let k = 0; k <= 4; k++) { const v = lo + (hi - lo) * k / 4; g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(W - R, Y(v)); g.stroke(); g.fillText(v.toFixed(0), 6, Y(v) + 4); }
+  const col = ['#2a9bd6', '#ee7d2a'];
+  [0, 1].forEach(i => {
+    if (amb[i] > 0) { g.setLineDash([5, 4]); g.strokeStyle = col[i]; g.beginPath(); g.moveTo(L, Y(amb[i])); g.lineTo(W - R, Y(amb[i])); g.stroke(); g.setLineDash([]); }
+    const pts = calFull.pts[i]; if (!pts.length) return;
+    g.strokeStyle = col[i]; g.lineWidth = 2.5; g.beginPath();
+    pts.forEach((p, k) => k ? g.lineTo(X(p[0]), Y(p[1])) : g.moveTo(X(p[0]), Y(p[1]))); g.stroke(); g.lineWidth = 1;
+    const b = calFull.best && calFull.best[i];
+    if (b) { g.fillStyle = col[i]; g.beginPath(); g.arc(X(b[0]), Y(b[1]), 6, 0, 2 * Math.PI); g.fill(); }
+  });
+  g.fillStyle = '#000'; g.fillText('— right panel (GP27)   — left panel (GP28)   - - room light   ● best', L + 6, T + 12);
+  g.fillStyle = col[0]; g.fillRect(L + 6, T + 6, 12, 3); g.fillStyle = col[1]; g.fillRect(L + 152, T + 6, 12, 3);
+}
+function calFullRows() {
+  const amb = calAmb.saved, b = calFull.best, sv = calFull.saved;
+  $('calFullRows').innerHTML = [['Right (GP27)', 0], ['Left (GP28)', 1]].map(([n, i]) => `<tr><td>${n}</td>` +
+    `<td>${amb ? f(amb[i], 0) : '–'}</td><td>${b ? (b[i][0] > 0 ? '+' : '') + b[i][0] + '°' : '–'}</td>` +
+    `<td>${b ? f(b[i][1], 0) : '–'}</td><td>${b && amb ? f(b[i][1] - amb[i], 0) : '–'}</td><td>${sv ? f(sv[i], 0) : '–'}</td></tr>`).join('');
+}
+async function calFullRun() {
+  if (calFull.run) { calFull.stop = true; return; }
+  if (!connected) { $('calFullSay').textContent = 'Not connected.'; return; }
+  calFull.run = true; calFull.stop = false; calFull.pts = [[], []]; calFull.best = null;
+  $('calFullGo').textContent = 'Stop the sweep'; $('calFullSave').disabled = true;
+  cmd('part wings on'); await sleep(300);
+  let ok = true;
+  for (let a = -85; a <= 85 && !calFull.stop; a += 5) {
+    cmd(`wing r ${a}`); await sleep(60); cmd(`wing l ${a}`);
+    await sleep(a === -85 ? 1400 : 450); // the first trip can be the whole range
+    calFull.buf = []; await sleep(700);
+    const got = calFull.buf; calFull.buf = null;
+    if (!got.length) { ok = false; $('calFullSay').textContent = 'No readings from the satellite: stopped.'; break; }
+    [0, 1].forEach(i => calFull.pts[i].push([a, got.reduce((s, v) => s + v[i], 0) / got.length]));
+    $('calFullSay').textContent = `At ${a > 0 ? '+' : ''}${a}°: right ${f(calFull.pts[0].at(-1)[1], 0)} mV, left ${f(calFull.pts[1].at(-1)[1], 0)} mV. Keep the light still.`;
+    calFullDraw();
+  }
+  cmd('wing r 0'); await sleep(60); cmd('wing l 0');
+  calFull.run = false; $('calFullGo').textContent = 'Sweep both panels';
+  if (!ok || calFull.pts[0].length < 5) { calFullDraw(); calFullRows(); return; }
+  calFull.best = [0, 1].map(i => calFullBest(calFull.pts[i]));
+  calFullDraw(); calFullRows();
+  const amb = calAmb.saved || [0, 0], warn = [];
+  [0, 1].forEach(i => {
+    const [ang, mv] = calFull.best[i], name = i ? 'left' : 'right';
+    if (amb[i] > 0 && mv - amb[i] < 40) warn.push(`the ${name} panel barely saw the light (${f(mv - amb[i], 0)} mV above the room): bring it closer`);
+    else if (Math.abs(ang) >= 80) warn.push(`the ${name} panel's best is at the end of its travel (${ang}°): the light may be past its range`);
+  });
+  $('calFullSave').disabled = !!warn.length && warn.some(w => w.includes('barely'));
+  $('calFullSay').textContent = calFull.stop ? 'Stopped early: the best is only over the angles swept.' :
+    warn.length ? 'Check: ' + warn.join('; ') + '.' : `Right is best at ${calFull.best[0][0]}°, left at ${calFull.best[1][0]}°. Save to use these as full light.`;
+  if (calFull.stop) $('calFullSave').disabled = false;
+}
+function calFullSave() {
+  const b = calFull.best; if (!b) return;
+  calSave({wing_full_r: +b[0][1].toFixed(1), wing_full_l: +b[1][1].toFixed(1)});
+  $('calFullSay').textContent = `Saved full light: right ${f(b[0][1], 0)} mV, left ${f(b[1][1], 0)} mV.`;
+}
+
+// wing servos: `wing r|l <deg>` to move, `set servo_r_center ...` to trim live, /cal to keep
+const calSv = {servo: null};
+const svSide = () => document.querySelector('input[name=calWing]:checked').value;
+function calServoShow() {
+  const i = svSide() === 'l' ? 1 : 0, sv = calSv.servo && calSv.servo[i], t = lastTele;
+  $('calSvCenter').textContent = sv ? sv[0].toFixed(0) : '–';
+  $('calSvScale').textContent = sv ? sv[1].toFixed(2) : '–';
+  $('calSvSign').textContent = sv ? (sv[2] > 0 ? '+1' : '−1') : '–';
+  $('calSvAngle').textContent = t && t.servo_us && t.servo_us[i] ? f(t.wing_deg[i], 0) : 'limp';
+  $('calSvPulse').textContent = t && t.servo_us ? (t.servo_us[i] ? f(t.servo_us[i]) : 'off') : '–';
+}
+function calServoGo(deg) { cmd(`wing ${svSide()} ${deg}`); $('calSvSay').textContent = deg === 0 ? 'At 0°: the wing should lie flat. Trim the centre if not.' : `At ${deg > 0 ? '+' : ''}${deg}°: ${deg > 0 ? 'cells up' : 'cells down'}, ${Math.abs(deg)}° from flat.`; }
+function calServoNudge(what, d) {
+  const i = svSide() === 'l' ? 1 : 0, sv = calSv.servo && calSv.servo[i];
+  if (!sv) { $('calSvSay').textContent = 'No numbers from the satellite yet.'; return; }
+  const v = what === 'center' ? Math.round(sv[0] + d) : Math.round((sv[1] + d) * 100) / 100;
+  cmd(`set servo_${svSide()}_${what} ${v}`);
+  sv[what === 'center' ? 0 : 1] = v; calServoShow();
+  $('calSvSay').textContent = 'Changed on the satellite, not saved yet.';
+}
+function calServoFlip() {
+  const i = svSide() === 'l' ? 1 : 0, sv = calSv.servo && calSv.servo[i]; if (!sv) return;
+  sv[2] = -sv[2]; cmd(`set servo_${svSide()}_sign ${sv[2]}`); calServoShow();
+  $('calSvSay').textContent = 'Flipped, not saved yet. Send it to +45° again: the cells should go up.';
+}
+function calServoSave() {
+  const i = svSide() === 'l' ? 1 : 0, sv = calSv.servo && calSv.servo[i], k = svSide(); if (!sv) return;
+  calSave({[`servo_${k}_center`]: sv[0], [`servo_${k}_scale`]: sv[1], [`servo_${k}_sign`]: sv[2]});
+  $('calSvSay').textContent = `Saved the ${k === 'l' ? 'left' : 'right'} wing: centre ${sv[0].toFixed(0)} µs, ${sv[1].toFixed(2)} µs/°, sign ${sv[2] > 0 ? '+1' : '−1'}.`;
+}
+function calServoReset() {
+  const k = svSide();
+  calSave({[`servo_${k}_center`]: 1500, [`servo_${k}_scale`]: 10, [`servo_${k}_sign`]: k === 'l' ? -1 : 1});
+  $('calSvSay').textContent = 'Back to the config.h numbers, and saved.';
+}
+
+// --- where is the light: two canted front sensors, ratio method, fitted with flashlight points
+// Model: each sensor reads room + gain * max(0, cos(angle to its normal))^n. Normals at phi0 +/- alpha
+// (+ = left). With the room taken off, rho = (L - R) / (L + R) depends only on the light's angle.
+const DEG = Math.PI / 180;
+const sun = {room: null, pts: [], model: null, curve: null, sm: null, samples: null, lastRaw: null};
+function sunRaw(t) { // lux before the light gains, front left and right
+  const g = cal.gain || [1, 1];
+  return [t.lux[0] / (g[0] || 1), t.lux[1] / (g[1] || 1)];
+}
+function sunPredict(phi, m) { // phi in degrees -> rho, or NaN when neither sees it
+  const a = Math.max(0, Math.cos((phi - m.phi0 - m.alpha) * DEG)) ** m.n;
+  const b = m.k * Math.max(0, Math.cos((phi - m.phi0 + m.alpha) * DEG)) ** m.n;
+  return a + b > 1e-9 ? (a - b) / (a + b) : NaN;
+}
+function median(a) { const s = [...a].sort((x, y) => x - y), n = s.length; return n ? (n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2) : NaN; }
+function sunModelAngle(rho, m) { // the cos model turned around: the angle whose ratio is nearest
+  let best = 0, bestE = Infinity;
+  for (let phi = -90; phi <= 90; phi += 0.25) { const e = Math.abs(sunPredict(phi, m) - rho); if (e < bestE - 1e-9) { bestE = e; best = phi; } }
+  return best;
+}
+function sunPast(rho, m) { // beyond the edge where one sensor sees nothing: only "that far or further" is known
+  const e = sunEdge(m), hi = sunPredict(e.hi - 1, m), lo = sunPredict(e.lo + 1, m);
+  return rho >= hi ? e.hi : rho <= lo ? e.lo : null;
+}
+function sunEdge(m) { // where one sensor goes dark: both see the light between lo and hi
+  return {lo: Math.max(-90, m.phi0 + m.alpha - 90), hi: Math.min(90, m.phi0 - m.alpha + 90)};
+}
+function sunRho(l, r) { const s = l + r; return s > 1e-6 ? (l - r) / s : NaN; }
+function sunGroups() { // the readings at each angle together, with their median ratio
+  const G = new Map();
+  for (const p of sun.pts) if (isFinite(p.rho)) { if (!G.has(p.ang)) G.set(p.ang, []); G.get(p.ang).push(p); }
+  return [...G.entries()].sort((a, b) => a[0] - b[0]).map(([ang, list]) => ({ang, list, rho: median(list.map(p => p.rho))}));
+}
+// The calibration curve: through the median ratio at every recorded angle, smooth in between. The ratio has to
+// rise with the angle; where noise says otherwise neighbours are pooled (isotonic regression). Then a monotone
+// cubic (Fritsch-Carlson) gives angle from ratio, so the reading slides smoothly instead of jumping between points.
+function sunBuildCurve(G) {
+  const S = [];
+  for (const g of G) {
+    S.push({rho: g.rho, ang: g.ang, w: g.list.length});
+    while (S.length > 1 && S[S.length - 2].rho >= S[S.length - 1].rho - 1e-4) {
+      const b = S.pop(), a = S.pop(), w = a.w + b.w;
+      S.push({rho: (a.rho * a.w + b.rho * b.w) / w, ang: (a.ang * a.w + b.ang * b.w) / w, w});
+    }
+  }
+  if (S.length < 2) return null;
+  const x = S.map(s => s.rho), y = S.map(s => s.ang), n = x.length, d = [], t = new Array(n);
+  for (let i = 0; i < n - 1; i++) d.push((y[i + 1] - y[i]) / (x[i + 1] - x[i]));
+  t[0] = d[0]; t[n - 1] = d[n - 2];
+  for (let i = 1; i < n - 1; i++) t[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
+  for (let i = 0; i < n - 1; i++) {
+    if (d[i] === 0) { t[i] = t[i + 1] = 0; continue; }
+    const a = t[i] / d[i], b = t[i + 1] / d[i], s = a * a + b * b;
+    if (s > 9) { const k = 3 / Math.sqrt(s); t[i] = k * a * d[i]; t[i + 1] = k * b * d[i]; }
+  }
+  return {x, y, t};
+}
+function sunCurveAt(c, rho) {
+  let i = 0; while (i < c.x.length - 2 && rho > c.x[i + 1]) i++;
+  const h = c.x[i + 1] - c.x[i], s = (rho - c.x[i]) / h, s2 = s * s, s3 = s2 * s;
+  return (2 * s3 - 3 * s2 + 1) * c.y[i] + (s3 - 2 * s2 + s) * h * c.t[i] + (-2 * s3 + 3 * s2) * c.y[i + 1] + (s3 - s2) * h * c.t[i + 1];
+}
+const SUN_DARK = 0.99; // |ratio| this close to 1: one sensor reads only the room
+function sunAngle(rho) { // -> {phi, past} or null when nothing is calibrated
+  const c = sun.curve, m = sun.model;
+  if (!isFinite(rho)) return null;
+  if (!c) return m ? {phi: sunModelAngle(rho, m), past: sunPast(rho, m)} : null;
+  const n = c.x.length;
+  // one sensor sees nothing: the light is at least as far out as the last angle where both still saw it
+  if (Math.abs(rho) >= SUN_DARK) {
+    const seen = c.x.map((x, i) => [x, c.y[i]]).filter(([x]) => Math.abs(x) < SUN_DARK && Math.sign(x) === Math.sign(rho));
+    const p = seen.length ? (rho > 0 ? seen[seen.length - 1][1] : seen[0][1]) : (rho > 0 ? c.y[n - 1] : c.y[0]);
+    return {phi: p, past: p};
+  }
+  if (rho >= c.x[0] && rho <= c.x[n - 1]) return {phi: sunCurveAt(c, rho), past: null};
+  // past the outermost recorded angle: the model carries on from there, shifted to meet the curve
+  const end = rho > c.x[n - 1] ? n - 1 : 0, dir = end ? 1 : -1;
+  if (!m) return {phi: c.y[end], past: c.y[end]};
+  const past = sunPast(rho, m);
+  if (past != null) { const p = dir > 0 ? Math.max(past, c.y[end]) : Math.min(past, c.y[end]); return {phi: p, past: p}; }
+  const phi = c.y[end] + sunModelAngle(rho, m) - sunModelAngle(c.x[end], m);
+  return {phi: Math.max(-90, Math.min(90, dir > 0 ? Math.max(phi, c.y[end]) : Math.min(phi, c.y[end]))), past: null};
+}
+function sunFitModel(P) { // the cos model, on one median ratio per angle: gives the sensor views and edges
+  const full = P.length >= 4;
+  let best = null;
+  const err = m => { let e = 0; for (const p of P) { const r = sunPredict(p.ang, m); e += isFinite(r) ? (r - p.rho) ** 2 : 4; } return e; };
+  const alphas = []; for (let a = 5; a <= 85; a += 2.5) alphas.push(a);
+  const ns = full ? [0.6, 0.8, 1, 1.2, 1.5, 2, 2.5, 3] : [1];
+  const ks = []; for (let i = 0; i <= 30; i++) ks.push(Math.exp(Math.log(0.25) + i / 30 * Math.log(16)));
+  const phis = full ? [-15, -12, -9, -6, -4, -2, 0, 2, 4, 6, 9, 12, 15] : [0];
+  for (const alpha of alphas) for (const n of ns) for (const k of ks) for (const phi0 of phis) {
+    const m = {alpha, n, k, phi0}, e = err(m);
+    if (!best || e < best.e) best = {e, m};
+  }
+  let m = best.m;
+  for (const step of [1, 0.4, 0.15]) for (let it = 0; it < 40; it++) {
+    let moved = false;
+    for (const [key, d] of [['alpha', step], ['k', step * 0.02], ['n', full ? step * 0.1 : 0], ['phi0', full ? step : 0]]) {
+      if (!d) continue;
+      for (const s of [-1, 1]) {
+        const t = {...m, [key]: m[key] + s * d};
+        if (t.alpha < 2 || t.alpha > 88 || t.k <= 0.05 || t.n <= 0.2) continue;
+        const e = err(t); if (e < best.e - 1e-12) { best = {e, m: t}; m = t; moved = true; }
+      }
+    }
+    if (!moved) break;
+  }
+  return m;
+}
+function sunFit() {
+  const G = sunGroups();
+  sun.model = G.length >= 2 ? sunFitModel(G.map(g => ({ang: g.ang, rho: g.rho}))) : null;
+  sun.curve = G.length >= 2 ? sunBuildCurve(G) : null;
+  // read every reading back through the curve: near and far readings at one angle show how much distance matters
+  let se = 0, n = 0;
+  for (const g of G) for (const p of g.list) {
+    const a = sunAngle(p.rho); p.fit = a ? a.phi : null; p.past = !!(a && a.past != null);
+    if (a && !p.past) { se += (a.phi - p.ang) ** 2; n++; }
+  }
+  sun.rms = n ? Math.sqrt(se / n) : NaN;
+}
+function sunRoom() {
+  if (!connected) { $('sunRoomSay').textContent = 'Not connected.'; return; }
+  sun.samples = []; $('sunRoomGo').disabled = true; $('sunRoomSay').textContent = 'Measuring…';
+  setTimeout(() => {
+    const S = sun.samples; sun.samples = null; $('sunRoomGo').disabled = false;
+    if (S.length < 4) { $('sunRoomSay').textContent = 'Too few readings: connected?'; return; }
+    sun.room = [median(S.map(s => s[0])), median(S.map(s => s[1]))];
+    $('sunRoomSay').textContent = `room ${f(sun.room[0])} / ${f(sun.room[1])} lux`;
+    $('sunSay').textContent = 'Now the flashlight: click the arc where it is, then Add a reading.';
+  }, 2000);
+}
+function sunPoint() {
+  if (!sun.room) { $('sunSay').textContent = 'Measure the room first (flashlight off).'; return; }
+  const ang = +val('sunAng');
+  if (!isFinite(ang) || Math.abs(ang) > 90) { $('sunSay').textContent = 'Angle from −90 to +90.'; return; }
+  sun.samples = []; $('sunPtGo').disabled = true; $('sunSay').textContent = `Recording at ${ang}°… hold it still.`;
+  setTimeout(() => {
+    const S = sun.samples; sun.samples = null; $('sunPtGo').disabled = false;
+    if (S.length < 3) { $('sunSay').textContent = 'Too few readings: connected?'; return; }
+    const l = Math.max(0, median(S.map(s => s[0])) - sun.room[0]), r = Math.max(0, median(S.map(s => s[1])) - sun.room[1]);
+    if (l + r < 10) { $('sunSay').textContent = `Hardly any flashlight seen (${f(l + r)} lux over the room): closer, or aim it at the sensors.`; return; }
+    sun.pts.push({ang, l, r, rho: sunRho(l, r)});
+    sunFit(); sunTable();
+    const k = sun.pts.filter(p => p.ang === ang).length, G = sunGroups().length;
+    $('sunSay').textContent = `${k} reading${k > 1 ? 's' : ''} at ${ang}°, ${G} angle${G > 1 ? 's' : ''} so far. ` +
+      (k < 3 ? 'Add another at this angle from a different distance.' : 'Enough here: move on to the next angle.');
+  }, 1500);
+}
+function sunDrop(ang) { sun.pts = sun.pts.filter(p => p.ang !== ang); sunFit(); sunTable(); }
+function sunUndo() { sun.pts.pop(); sunFit(); sunTable(); $('sunSay').textContent = 'Removed the last reading.'; }
+function sunTable() {
+  $('sunPts').innerHTML = sunGroups().map(g => {
+    const ok = g.list.filter(p => p.fit != null && !p.past).map(p => p.fit), bright = g.list.map(p => p.l + p.r);
+    const spread = ok.length > 1 ? Math.max(...ok) - Math.min(...ok) : null;
+    return `<tr><td>${g.ang}°</td><td>${g.list.length}</td><td>${f(Math.min(...bright))}–${f(Math.max(...bright))}</td><td>${f(g.rho, 3)}</td>
+      <td>${ok.length ? f(mean(ok), 1) + '°' : 'past edge'}</td><td>${spread == null ? '–' : '±' + f(spread / 2, 1) + '°'}</td>
+      <td><button class="btn" onclick="sunDrop(${g.ang})">×</button></td></tr>`;
+  }).join('');
+  const m = sun.model;
+  $('sunRange').textContent = m ? `${f(sunEdge(m).lo, 0)} … ${f(sunEdge(m).hi, 0)}` : '–';
+  $('sunFitErr').textContent = isFinite(sun.rms) ? f(sun.rms, 1) : '–';
+}
+// What the satellite steers on (pointing.h): the angle at 41 evenly spaced ratios, read back with straight lines.
+// Past the last angle both sensors saw, sunAngle holds the edge, so the table does too.
+const SUNCAL_N = 41, SUNCAL_MIN = 20; // lux over the room on both together: less is no light
+function sunTableFor() {
+  const ang = [];
+  for (let i = 0; i < SUNCAL_N; i++) { const a = sunAngle(-1 + 2 * i / (SUNCAL_N - 1)); ang.push(a && isFinite(a.phi) ? Math.max(-90, Math.min(90, a.phi)) : NaN); }
+  for (let i = 0; i < SUNCAL_N; i++) if (!isFinite(ang[i])) { // gaps take the nearest number
+    let j = 1; while (!isFinite(ang[i - j]) && !isFinite(ang[i + j]) && j < SUNCAL_N) j++;
+    ang[i] = isFinite(ang[i - j]) ? ang[i - j] : ang[i + j];
+  }
+  for (let i = 1; i < SUNCAL_N; i++) ang[i] = Math.max(ang[i], ang[i - 1]); // never backwards
+  return ang.every(isFinite) ? {room: sun.room.map(v => +v.toFixed(1)), min: SUNCAL_MIN, ang: ang.map(a => +a.toFixed(1))} : null;
+}
+function sunSave() {
+  if (!sun.curve) { $('sunSay').textContent = 'Nothing fitted yet: readings at two angles at least.'; return; }
+  if (!sun.room) { $('sunSay').textContent = 'Measure the room first (flashlight off).'; return; }
+  calSave({light_model: {...sun.model, room: sun.room, rms: sun.rms, table: sunTableFor(),
+    points: sun.pts.map(({ang, l, r}) => ({ang, l: +l.toFixed(1), r: +r.toFixed(1)}))}});
+  const m = sun.model;
+  $('sunSay').textContent = `Saved ${sun.pts.length} readings at ${sunGroups().length} angles. Sensors tilted ±${f(m.alpha, 1)}° (skew ${f(m.phi0, 1)}°), right/left gain ${f(m.k, 2)}.`;
+}
+function sunClear() { sun.pts = []; sun.model = null; sun.curve = null; sunTable(); $('sunSay').textContent = 'Cleared. Measure the room, then readings.'; }
+function sunLoad() { // the last saved readings, so the arc works straight away
+  fetch('/cal').then(r => r.json()).then(c => {
+    const m = c.light_model; if (!m || sun.pts.length) return;
+    sun.room = m.room || null;
+    sun.pts = (m.points || []).map(p => ({...p, rho: sunRho(p.l, p.r)}));
+    sunFit(); sunTable();
+    $('sunSay').textContent = `Using the saved calibration (${sun.pts.length} readings). The room may have changed: measure it again.`;
+    if (sun.room) $('sunRoomSay').textContent = `room ${f(sun.room[0])} / ${f(sun.room[1])} lux (saved)`;
+  }).catch(() => {});
+}
+const SUN_SMOOTH = 0.3; // of each new reading taken in, at 5 Hz: about 0.6 s to settle
+function sunDash(t) { // the Dashboard's Light angle card
+  const calibrated = sun.room && (sun.curve || sun.model);
+  $('cLight').textContent = !calibrated ? '–' : t.light == null ? 'none' : (sun.live.past != null ? '≥' : '') + f(Math.abs(t.light), 0);
+  $('cLightUnit').textContent = calibrated && t.light != null ? (t.light > 0 ? '° left' : t.light < 0 ? '° right' : '°') : '';
+  $('cLightNote').textContent = !calibrated ? 'Not calibrated: Calibration tab, flashlight card' : t.light == null ? 'No light above the room'
+    : sun.live.past != null ? 'Past where both front sensors see it' : 'From the flashlight calibration, −90 to +90';
+}
+function dashArc(t) { // the Dashboard picture: the satellite, green left and orange right, the sun on an arc
+  const cv = $('dashArc'); if (!cv || $('pgDash') && $('pgDash').hidden) return;
+  const g = cv.getContext('2d'), W = cv.width, Hh = cv.height, cx = W / 2, cy = Hh - 45, R = Math.min(W / 2 - 70, Hh - 100);
+  g.clearRect(0, 0, W, Hh);
+  // the arc, ticks every 15 degrees, labels every 30
+  g.strokeStyle = '#000'; g.lineWidth = 2; g.beginPath();
+  for (let p = -90; p <= 90; p += 1) { const [x, y] = sunXY(p, R, cx, cy); p === -90 ? g.moveTo(x, y) : g.lineTo(x, y); }
+  g.stroke();
+  g.fillStyle = '#000'; g.font = '13px ' + css('--sans'); g.textAlign = 'center';
+  for (let p = -90; p <= 90; p += 15) {
+    const big = p % 30 === 0, [x1, y1] = sunXY(p, R - (big ? 8 : 5), cx, cy), [x2, y2] = sunXY(p, R + (big ? 8 : 5), cx, cy);
+    g.lineWidth = big ? 2 : 1; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+    if (big) { const [tx, ty] = sunXY(p, R + 40, cx, cy); g.fillText((p > 0 ? '+' : '') + p + '°', tx, ty + 5); }
+  }
+  // the satellite: a square, front up, green on its left, orange on its right
+  const S = 70, x0 = cx - S / 2, y0 = cy - S / 2, band = 14;
+  g.fillStyle = '#fff'; g.fillRect(x0, y0, S, S);
+  g.fillStyle = css('--data-1'); g.fillRect(x0, y0, band, S);
+  g.fillStyle = css('--data-3'); g.fillRect(x0 + S - band, y0, band, S);
+  g.strokeStyle = '#000'; g.lineWidth = 2; g.strokeRect(x0, y0, S, S);
+  g.fillStyle = '#000'; g.font = '12px ' + css('--sans'); g.fillText('front', cx, y0 - 8);
+  g.fillStyle = css('--data-1'); g.textAlign = 'right'; g.fillText('left', x0 - 8, cy + 4);
+  g.fillStyle = css('--data-3'); g.textAlign = 'left'; g.fillText('right', x0 + S + 8, cy + 4); g.textAlign = 'center';
+  // which angle: the flashlight calibration if there is one, else the firmware's sun error
+  const calibrated = sun.room && (sun.curve || sun.model);
+  let ang = null, past = false, note;
+  if (calibrated) {
+    if (t.light != null) { ang = t.light; past = !!(sun.live && sun.live.past != null); }
+    note = ang == null ? 'No light above the room.' : past ? `Past ${f(Math.abs(ang), 0)}° ${ang > 0 ? 'left' : 'right'}: only one front sensor sees it.`
+      : `${f(Math.abs(ang), 0)}° ${ang > 0 ? 'left' : ang < 0 ? 'right' : ''}, from the flashlight calibration.`;
+  } else if (isFinite(t.sun) && t.lux && Math.max(t.lux[0], t.lux[1]) > 0) {
+    ang = t.sun;
+    note = `${f(Math.abs(ang), 0)}° ${ang > 0 ? 'left' : ang < 0 ? 'right' : ''}: the firmware's sun error, about ±45° at most. Calibrate with a flashlight (Calibration tab) for −90 to +90.`;
+  } else note = 'No reading yet.';
+  $('dashArcNote').textContent = note;
+  if (ang == null) return;
+  ang = Math.max(-90, Math.min(90, ang));
+  const [sx, sy] = sunXY(ang, R, cx, cy);
+  g.strokeStyle = '#000'; g.lineWidth = 1.5; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(...sunXY(ang, S * 0.75, cx, cy)); g.lineTo(...sunXY(ang, R - 30, cx, cy)); g.stroke(); g.setLineDash([]);
+  // the sun: rays, then a yellow disc; paler when it is only "that far or further"
+  g.globalAlpha = past ? 0.5 : 1;
+  g.strokeStyle = '#e0a800'; g.lineWidth = 3;
+  for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; g.beginPath(); g.moveTo(sx + 19 * Math.cos(a), sy + 19 * Math.sin(a)); g.lineTo(sx + 27 * Math.cos(a), sy + 27 * Math.sin(a)); g.stroke(); }
+  g.fillStyle = '#ffd400'; g.strokeStyle = '#000'; g.lineWidth = 1.5; g.beginPath(); g.arc(sx, sy, 15, 0, 7); g.fill(); g.stroke();
+  g.globalAlpha = 1;
+  g.fillStyle = '#000'; g.font = 'bold 13px ' + css('--sans');
+  const [lx, ly] = sunXY(ang, R - 46, cx, cy); g.fillText((past ? '≥' : '') + f(ang, 0) + '°', lx, ly + 4);
+}
+function sunTele(t) {
+  if (t.suncal != null) $('sunSatSay').textContent = t.suncal
+    ? 'The satellite steers on this calibration (sent when saved and on each connect).'
+    : 'The satellite steers on its own uncalibrated angle: Save the fit to send it this one.';
+  const raw = sunRaw(t); sun.lastRaw = raw;
+  if (sun.samples) sun.samples.push(raw);
+  if (sun.room) spinTele(t, raw); else if (t.yaw != null) { spin.lastYaw = t.yaw; spin.lastT = t.t; }
+  $('sunFw').textContent = f(t.sun, 1);
+  sun.fw = t.sun;
+  sun.live = null;
+  if (sun.room && (sun.curve || sun.model)) {
+    const l = Math.max(0, raw[0] - sun.room[0]), r = Math.max(0, raw[1] - sun.room[1]);
+    if (l + r < 10) { sun.sm = null; $('sunNow').textContent = 'none'; }
+    else {
+      // smooth the two brightnesses, then take the ratio: the estimate glides instead of flickering
+      sun.sm = sun.sm ? [sun.sm[0] + SUN_SMOOTH * (l - sun.sm[0]), sun.sm[1] + SUN_SMOOTH * (r - sun.sm[1])] : [l, r];
+      sun.live = sunAngle(sunRho(sun.sm[0], sun.sm[1]));
+      if (sun.live) t.light = sun.live.past != null ? sun.live.past : sun.live.phi; // the Dashboard's card and chart
+      $('sunNow').textContent = !sun.live ? '–' : sun.live.past != null ? `past ${f(sun.live.past, 0)}` : f(sun.live.phi, 1);
+    }
+  } else $('sunNow').textContent = '–';
+  sunDash(t);
+  dashArc(t);
+  sunDraw();
+}
+function sunXY(phi, rad, cx, cy) { return [cx - rad * Math.sin(phi * DEG), cy - rad * Math.cos(phi * DEG)]; }
+function sunDraw() {
+  const cv = $('sunArc'); if (!cv || $('pgCal').hidden) return;
+  const g = cv.getContext('2d'), W = cv.width, Hh = cv.height, cx = W / 2, cy = Hh - 40, R = Math.min(W / 2 - 30, Hh - 70);
+  g.clearRect(0, 0, W, Hh);
+  const m = sun.model || {alpha: 45, k: 1, n: 1, phi0: 0}; // before a fit: assume ±45°
+  // each sensor's view: the half of the circle in front of it, shaded, strongest along its normal
+  const sensors = [[m.phi0 + m.alpha, '--data-1'], [m.phi0 - m.alpha, '--data-3']];
+  for (const [c, col] of sensors) {
+    g.fillStyle = css(col); g.globalAlpha = 0.16;
+    g.beginPath(); g.moveTo(cx, cy);
+    for (let p = Math.max(-90, c - 90); p <= Math.min(90, c + 90); p += 1) g.lineTo(...sunXY(p, R, cx, cy));
+    g.closePath(); g.fill();
+    g.globalAlpha = 1; g.strokeStyle = css(col); g.lineWidth = 2; g.setLineDash([5, 4]);
+    g.beginPath(); g.moveTo(cx, cy); g.lineTo(...sunXY(c, R * 0.55, cx, cy)); g.stroke(); g.setLineDash([]);
+  }
+  // the arc, ticks every 15°
+  g.strokeStyle = '#000'; g.lineWidth = 1.5; g.beginPath();
+  for (let p = -90; p <= 90; p += 1) { const [x, y] = sunXY(p, R, cx, cy); p === -90 ? g.moveTo(x, y) : g.lineTo(x, y); }
+  g.stroke();
+  g.fillStyle = '#000'; g.font = '11px ' + css('--sans'); g.textAlign = 'center';
+  for (let p = -90; p <= 90; p += 15) {
+    const [x1, y1] = sunXY(p, R, cx, cy), [x2, y2] = sunXY(p, R + 6, cx, cy), [tx, ty] = sunXY(p, R + 18, cx, cy);
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); g.fillText((p > 0 ? '+' : '') + p + '°', tx, ty + 4);
+  }
+  g.fillText('left (+)', 34, cy + 24); g.fillText('right (−)', W - 38, cy + 24); g.fillText('front', cx, 14);
+  // where both see the light: the measurable range
+  const e = sunEdge(m);
+  g.strokeStyle = '#000'; g.lineWidth = 5; g.globalAlpha = 0.25; g.beginPath();
+  for (let p = e.lo; p <= e.hi; p += 1) { const [x, y] = sunXY(p, R - 10, cx, cy); p === e.lo ? g.moveTo(x, y) : g.lineTo(x, y); }
+  g.stroke(); g.globalAlpha = 1;
+  // the satellite
+  g.fillStyle = '#fff'; g.strokeStyle = '#000'; g.lineWidth = 1.5; g.fillRect(cx - 22, cy - 14, 44, 28); g.strokeRect(cx - 22, cy - 14, 44, 28);
+  for (const [c, col] of sensors) { const [x, y] = sunXY(c, 22, cx, cy); g.fillStyle = css(col); g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill(); }
+  // recorded points
+  for (const p of sun.pts) { const [x, y] = sunXY(p.ang, R, cx, cy); g.fillStyle = css('--data-8'); g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill(); }
+  // the angle typed for the next point
+  const ta = +val('sunAng'); if (isFinite(ta)) { const [x, y] = sunXY(ta, R + 2, cx, cy); g.strokeStyle = css('--data-8'); g.lineWidth = 2; g.beginPath(); g.arc(x, y, 9, 0, 7); g.stroke(); }
+  // firmware's sun error and the fitted angle
+  if (isFinite(sun.fw)) { g.strokeStyle = css('--data-7'); g.lineWidth = 2; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(cx, cy); g.lineTo(...sunXY(sun.fw, R * 0.8, cx, cy)); g.stroke(); g.setLineDash([]); }
+  if (sun.live) {
+    const phi = sun.live.past != null ? sun.live.past : sun.live.phi, [x, y] = sunXY(phi, R, cx, cy);
+    g.strokeStyle = '#000'; g.lineWidth = 3; g.beginPath(); g.moveTo(cx, cy); g.lineTo(x, y); g.stroke();
+    g.fillStyle = '#ffd400'; g.strokeStyle = '#000'; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 11, 0, 7); g.fill(); g.stroke();
+    if (sun.live.past != null) { g.fillStyle = '#000'; g.fillText('or further', x, y + 26); }
+  }
+}
+document.addEventListener('DOMContentLoaded', () => {});
+$('sunArc').addEventListener('click', ev => {
+  const cv = $('sunArc'), b = cv.getBoundingClientRect(), x = (ev.clientX - b.left) * cv.width / b.width, y = (ev.clientY - b.top) * cv.height / b.height;
+  const cx = cv.width / 2, cy = cv.height - 40;
+  let phi = Math.atan2(cx - x, cy - y) / DEG; phi = Math.max(-90, Math.min(90, Math.round(phi / 5) * 5));
+  $('sunAng').value = phi; sunDraw();
+});
+$('sunAng').addEventListener('input', sunDraw);
+sunLoad();
+
+// --- spin calibration: the flashlight stays put, the satellite turns, the gyro says where the light is.
+// TEL's yaw is the gyro added up at 100 Hz on the satellite, + anticlockwise from above. Turning the body
+// anticlockwise by y puts a fixed light at -y from the front (to the right), so light angle = -(yaw - yaw0).
+const SPIN_BIN = 5, SPIN_MAX_RATE = 40; // deg; deg/s faster than this is skipped (sensor lag smears it)
+const spin = {on: false, yaw0: 0, samples: [], lastYaw: null, lastT: null, rate: 0};
+function spinWrap(a) { a = ((a + 180) % 360 + 360) % 360 - 180; return a; }
+function spinStart() {
+  if (!connected) { $('spinSay').textContent = 'Not connected.'; return; }
+  if (!sun.room) { $('spinSay').textContent = 'Measure the room first (card above, flashlight off).'; return; }
+  if (!lastTele || lastTele.yaw == null) { $('spinSay').textContent = 'No yaw in the telemetry: the satellite needs the firmware from 2026-12-10 or later.'; return; }
+  Object.assign(spin, {on: true, yaw0: lastTele.yaw, samples: [], lastYaw: null, lastT: null, rate: 0});
+  $('spinGo').disabled = true; $('spinStop').disabled = false;
+  $('spinSay').textContent = 'Recording. Turn the satellite slowly; the flashlight stays where it is.';
+  spinShow();
+}
+function spinCancel() { spin.on = false; spin.samples = []; $('spinGo').disabled = false; $('spinStop').disabled = true; $('spinSay').textContent = 'Cancelled.'; spinShow(); }
+function spinTele(t, raw) {
+  if (t.yaw == null) return;
+  if (spin.lastYaw != null && t.t > spin.lastT) spin.rate = 0.6 * spin.rate + 0.4 * (t.yaw - spin.lastYaw) / ((t.t - spin.lastT) / 1000);
+  spin.lastYaw = t.yaw; spin.lastT = t.t;
+  if (!spin.on) return;
+  const ang = spinWrap(-(t.yaw - spin.yaw0));
+  spin.now = ang;
+  const l = Math.max(0, raw[0] - sun.room[0]), r = Math.max(0, raw[1] - sun.room[1]);
+  if (Math.abs(ang) <= 90 && Math.abs(spin.rate) <= SPIN_MAX_RATE && l + r >= 10) spin.samples.push({ang, l, r});
+  spinShow();
+}
+function spinShow() {
+  $('spinAng').textContent = spin.on && spin.now != null ? f(spin.now, 0) : '–';
+  $('spinN').textContent = spin.on || spin.samples.length ? spin.samples.length : '–';
+  $('spinRate').textContent = spin.lastYaw == null ? '–' : f(Math.abs(spin.rate), 0) + (Math.abs(spin.rate) > SPIN_MAX_RATE ? ' (too fast)' : '');
+  const bins = new Map();
+  for (const s of spin.samples) { const b = Math.round(s.ang / SPIN_BIN) * SPIN_BIN; bins.set(b, (bins.get(b) || 0) + 1); }
+  const total = 180 / SPIN_BIN + 1;
+  $('spinCov').textContent = spin.samples.length ? `${bins.size} of ${total}` : '–';
+  const cv = $('spinBins'); if (!cv) return;
+  const g = cv.getContext('2d'), W = cv.width, H = cv.height, bw = (W - 20) / total;
+  g.clearRect(0, 0, W, H); g.font = '11px ' + css('--sans'); g.textAlign = 'center';
+  for (let i = 0; i < total; i++) {
+    const b = 90 - i * SPIN_BIN, n = bins.get(b) || 0, x = 10 + i * bw; // left (+90) on the left, like the arc
+    g.fillStyle = n ? css('--data-1') : '#e6e6e6'; g.globalAlpha = n ? Math.min(1, 0.3 + n / 6) : 1;
+    g.fillRect(x + 1, 4, bw - 2, 22); g.globalAlpha = 1;
+    if (b % 30 === 0) { g.fillStyle = '#000'; g.fillText((b > 0 ? '+' : '') + b + '°', x + bw / 2, 40); }
+  }
+  if (spin.on && spin.now != null && Math.abs(spin.now) <= 90) {
+    const x = 10 + (90 - spin.now) / SPIN_BIN * bw + bw / 2;
+    g.strokeStyle = '#000'; g.lineWidth = 2; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, 30); g.stroke();
+  }
+}
+function spinStop() {
+  spin.on = false; $('spinGo').disabled = false; $('spinStop').disabled = true;
+  const S = spin.samples;
+  if (S.length < 10) { $('spinSay').textContent = `Only ${S.length} readings with the light seen: turn slower, or bring the flashlight closer.`; spinShow(); return; }
+  // Which way does the gyro count? Left brighter must mean + (left). If the readings say the opposite, flip them.
+  const rho = S.map(s => sunRho(s.l, s.r)), ma = mean(S.map(s => s.ang)), mr = mean(rho);
+  let cov = 0; S.forEach((s, i) => cov += (s.ang - ma) * (rho[i] - mr));
+  const flip = cov < 0;
+  // one reading per 5 degrees per pass: the median of the readings in each bin, so the table stays readable
+  const bins = new Map();
+  for (const s of S) { const a = flip ? -s.ang : s.ang, b = Math.round(a / SPIN_BIN) * SPIN_BIN; if (!bins.has(b)) bins.set(b, []); bins.get(b).push(s); }
+  let added = 0;
+  for (const [b, list] of bins) {
+    const l = median(list.map(s => s.l)), r = median(list.map(s => s.r));
+    sun.pts.push({ang: b, l, r, rho: sunRho(l, r), spin: true}); added++;
+  }
+  sunFit(); sunTable();
+  $('spinSay').textContent = `Added ${added} points (${S.length} readings, ${f(Math.min(...bins.keys()), 0)}° to ${f(Math.max(...bins.keys()), 0)}°) to the card above.` +
+    (flip ? ' The gyro counted the other way round from the sensors, so the angles were flipped.' : '') +
+    ' Check the fit there, then Save the fit.';
+  spin.samples = []; spinShow();
+}
+
+// --- controller: `turn <deg/s>` twice a second while on (+ anticlockwise = left), `turn off` when off
+const ctl = {on: false, dir: 0, speed: 10, timer: null, hist: []};
+function ctlRate() { return ctl.dir * ctl.speed; }
+function ctlSend(quiet) { cmd('turn ' + ctlRate(), quiet); }
+function ctlSet(on, silent) {
+  ctl.on = on;
+  $('ctlSwitch').setAttribute('aria-checked', on);
+  clearInterval(ctl.timer); ctl.timer = null;
+  if (on) {
+    ctl.sentAt = Date.now(); ctl.warned = false;
+    ctlSend(false);
+    ctl.timer = setInterval(() => ctlSend(true), 500);
+  } else if (!silent) {
+    cmd('turn off');
+  }
+  ctlShow();
+}
+function ctlDir(d) { ctl.dir = d; if (ctl.on) ctlSend(false); ctlShow(); }
+function ctlSpeed(v) { ctl.speed = Math.max(1, Math.min(30, v)); $('ctlSpeed').value = ctl.speed; if (ctl.on && ctl.dir) ctlSend(false); ctlShow(); }
+function ctlStop() { ctl.dir = 0; if (ctl.on) ctlSet(false, true); cmd('stop'); ctlShow(); }
+function ctlShow() {
+  $('ctlSpeedOut').textContent = ctl.speed + ' °/s';
+  $('ctlState').textContent = ctl.on ? 'Controller mode on' : 'Controller mode off';
+  [['dirL', 1], ['dir0', 0], ['dirR', -1]].forEach(([id, d]) => $(id).classList.toggle('sel', ctl.dir === d));
+  $('ctlTitle').textContent = !ctl.on ? 'Controller mode is off.'
+    : ctl.dir === 0 ? 'Holding the body still.'
+    : `Turning ${ctl.speed}°/s ${ctl.dir > 0 ? 'left (anticlockwise)' : 'right (clockwise)'}.`;
+  $('ctlLead').textContent = !connected ? 'Not connected to the satellite: nothing is being sent.'
+    : ctl.on ? 'Sent twice a second. Switch off or press STOP to let go.'
+    : 'Switch it on, pick a direction and a speed. The satellite turns its body at that rate using the wheel.';
+}
+// --- angle mode (`angle zero`, `angle <deg>`): heading from the gyro
+function angZero() { cmd('angle zero'); }
+function angFollow() {
+  if (ctl.on) ctlSet(false, true); // its turn repeats would take over
+  cmd('angle zero');
+  setTimeout(() => cmd('point'), 300);
+}
+function angGo(d) {
+  if (!isFinite(d) || d < -180 || d > 180) return;
+  if (ctl.on) ctlSet(false, true); // its turn repeats would take over
+  d = Math.round(d * 10) / 10;
+  ang.sent = d; $('angTo').value = d; dialShow();
+  cmd('angle ' + d);
+}
+const ang = {hist: [], sent: null, drag: null, last: null, following: false, teleAt: 0};
+
+// The dial: 0° at the top, + anticlockwise seen from above, so +90 is on the left and ±180 at the bottom
+const dialXY = (a, r) => [-r * Math.sin(a * DEG), -r * Math.cos(a * DEG)];
+const angWrap = v => ((v + 540) % 360) - 180;
+(function dialTicks() {
+  let h = '';
+  for (let a = -165; a <= 180; a += 15) {
+    const big = a % 45 === 0, [x1, y1] = dialXY(a, big ? 96 : 102), [x2, y2] = dialXY(a, 110);
+    h += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#000" stroke-width="${big ? 2 : 1}"></line>`;
+    if (big) { const [x, y] = dialXY(a, 131); h += `<text class="lbl" x="${x.toFixed(1)}" y="${(y + 4.5).toFixed(1)}" text-anchor="middle">${a > 0 && a < 180 ? '+' + a : a}</text>`; }
+  }
+  $('dialTicks').innerHTML = h;
+})();
+function dialAngle(e) { // pointer -> degrees on the dial, or null near the centre
+  const svg = $('angDial'), b = svg.getBoundingClientRect();
+  const x = (e.clientX - b.left) / b.width * 300 - 150, y = (e.clientY - b.top) / b.height * 300 - 150;
+  if (Math.hypot(x, y) < 70) return null;
+  const step = e.shiftKey ? 1 : 5;
+  let a = Math.round(Math.atan2(-x, -y) / DEG / step) * step;
+  if (a <= -180) a = 180; // the bottom reads 180
+  return a;
+}
+function dialShow() {
+  const t = lastTele, fresh = t && Date.now() - ang.teleAt < 2000;
+  const heading = fresh && t.heading != null ? t.heading : null;
+  const nd = $('dialNeedle');
+  if (heading != null) { const [x, y] = dialXY(heading, 92); nd.setAttribute('x2', x.toFixed(1)); nd.setAttribute('y2', y.toFixed(1)); nd.style.display = ''; }
+  else nd.style.display = 'none';
+  // the orange dot: being dragged, the target it holds, or the last one sent; following: a sun where the light is
+  const following = fresh && t.mode === 'point';
+  const target = ang.drag != null ? ang.drag : fresh && t.mode === 'angle' && t.target != null ? t.target : following ? null : ang.sent;
+  const dot = $('dialDot'), sunG = $('dialSun');
+  if (target != null) { const [x, y] = dialXY(target, 110); dot.setAttribute('cx', x.toFixed(1)); dot.setAttribute('cy', y.toFixed(1)); dot.style.display = ''; }
+  else dot.style.display = 'none';
+  const light = following && t.point !== 'search' && t.aim != null && heading != null ? angWrap(heading + t.aim) : null;
+  if (light != null) { const [x, y] = dialXY(light, 110); sunG.setAttribute('transform', `translate(${x.toFixed(1)} ${y.toFixed(1)})`); sunG.style.display = ''; }
+  else sunG.style.display = 'none';
+  const sign = v => (v > 0 ? '+' : '') + f(v, v === Math.round(v) ? 0 : 1) + '°';
+  $('dialVal').textContent = ang.drag != null ? sign(ang.drag) : heading != null ? sign(heading) : '–';
+  $('dialSub').textContent = ang.drag != null ? 'release to go' : heading != null ? 'heading now' : 'no heading';
+  $('angDial').setAttribute('aria-valuenow', target != null ? target : 0);
+}
+$('angDial').addEventListener('pointerdown', e => {
+  const a = dialAngle(e); if (a == null) return;
+  e.preventDefault(); $('angDial').setPointerCapture(e.pointerId);
+  ang.drag = a; dialShow();
+});
+$('angDial').addEventListener('pointermove', e => {
+  if (ang.drag == null) return;
+  const a = dialAngle(e); if (a != null) { ang.drag = a; dialShow(); }
+});
+$('angDial').addEventListener('pointerup', () => { // one command on release, never one per move
+  if (ang.drag == null) return;
+  const a = ang.drag; ang.drag = null; angGo(a);
+});
+$('angDial').addEventListener('pointercancel', () => { ang.drag = null; dialShow(); });
+$('angDial').addEventListener('keydown', e => { // keyboard: arrows nudge the target and send it
+  const d = {ArrowLeft: 5, ArrowUp: 5, ArrowRight: -5, ArrowDown: -5}[e.key]; if (!d) return;
+  e.preventDefault(); e.stopPropagation(); angGo(angWrap((ang.sent || 0) + (e.shiftKey ? d / 5 : d)));
+});
+// Follow the light flashes while the satellite is really in point mode (from telemetry), and stops on Stop, a fault
+// or a quiet link
+function angFollowUi(on) {
+  if (on === ang.following) return;
+  ang.following = on;
+  $('angFollowBtn').classList.toggle('on', on);
+  $('angFollowBtn').textContent = on ? 'Following the light' : 'Follow the light';
+}
+setInterval(() => { if (Date.now() - ang.teleAt > 2000) angFollowUi(false); dialShow(); }, 500);
+// --- solar panels on/off (Controller tab): `part wings on|off`, then `wings on` to start tracking
+const pan = {on: false, wantUntil: 0, amb: null};
+function panSet(on) {
+  pan.on = on; pan.wantUntil = Date.now() + 3000; // the switch shows what was asked until telemetry catches up
+  if (on) { cmd('part wings on'); setTimeout(() => cmd('wings on'), 300); } else { cmd('wings off'); setTimeout(() => cmd('part wings off'), 300); }
+  panShow();
+}
+function panShow() {
+  $('panSwitch').setAttribute('aria-checked', pan.on);
+  $('panState').textContent = pan.on ? 'Panels follow the light' : 'Panels don\'t move';
+}
+function panTele(t) {
+  if (!t || !t.wing_state) return;
+  const moving = t.wing_state.some(s => s !== 'limp' && s !== 'holding');
+  if (Date.now() > pan.wantUntil) pan.on = moving;
+  const above = i => pan.amb && pan.amb[i] > 0 ? ' (+' + f(Math.max(0, t.wing_mv[i] - pan.amb[i]), 0) + ')' : '';
+  const one = i => (t.servo_us && t.servo_us[i] ? f(t.wing_deg[i], 0) + '°' : 'limp') + ' · ' + f(t.wing_mv[i], 0) + above(i);
+  $('panR').textContent = one(0); $('panL').textContent = one(1);
+  panShow();
+}
+function angTele(t) {
+  panTele(t); calAmbTele(t); calFullTele(t);
+  ang.teleAt = Date.now();
+  angFollowUi(t.mode === 'point' && t.motor !== 'fault');
+  dialShow();
+  if (t.heading == null) return;
+  const holding = t.mode === 'angle';
+  // Following the light (point mode): where it thinks the light is = heading + the tracked light angle
+  const following = t.mode === 'point', seen = following && t.point !== 'search' && t.aim != null;
+  const wrap = v => ((v + 540) % 360) - 180;
+  const target = holding ? t.target : seen ? wrap(t.heading + t.aim) : null;
+  ang.hist.push({at: Date.now(), target, heading: t.heading});
+  while (ang.hist.length && Date.now() - ang.hist[0].at > 60000) ang.hist.shift();
+  const e = target != null ? wrap(target - t.heading) : null;
+  $('angHead').textContent = f(t.heading, 1);
+  $('angTargetLbl').textContent = following ? 'light at, °' : 'target, °';
+  $('angTarget').textContent = target != null ? f(target, 1) : '–';
+  $('angErr').textContent = e != null ? f(e, 1) : '–';
+  const doing = {turn: 'turning', locked: 'holding', unloading: 'unloading the wheel', search: holding ? 'starting' : 'looking for the light'};
+  $('angState').textContent = holding || following ? (following && t.point === 'turn' ? 'following' : doing[t.point] || t.point) : 'idle';
+}
+function ctlTele(t) {
+  ctl.hist.push({at: Date.now(), ask: t.mode === 'turn' ? (t.turn || 0) : null, gyro: t.gyro * 57.2958});
+  while (ctl.hist.length && Date.now() - ctl.hist[0].at > 30000) ctl.hist.shift();
+  $('rAsk').textContent = t.mode === 'turn' ? f(t.turn, 1) : '–';
+  $('rGyro').textContent = f(t.gyro * 57.2958, 1);
+  $('rWheel').textContent = f(t.wheel);
+  $('rMotor').textContent = t.motor === 'fault' ? 'fault' : t.motor;
+  if (t.fault && t.fault !== 'none') ctlSay(`Motor stopped: ${t.fault}. See the Health page.`, true);
+  // the satellite let go by itself (fault, link drop, someone pressed stop): show it
+  if (ctl.on && t.mode !== 'turn' && ctl.sentAt && Date.now() - ctl.sentAt > 1500 && !ctl.warned) {
+    ctl.warned = true; ctlSay('The satellite is not in turn mode: it refused or stopped. See the line above or the console.', true);
+  }
+}
+function ctlSay(text, bad) { $('ctlSay').textContent = text; $('ctlSay').style.color = bad ? '#ff8a80' : '#e8e8e8'; }
+function ctlLine(line) {
+  if (/^(turn|refused|motor off|remote)/.test(line)) { ctlSay(line, line.startsWith('refused')); if (line.startsWith('turn: ') && !line.includes('off')) ctl.warned = false; }
+}
+document.addEventListener('keydown', e => {
+  if ($('pgCtl').hidden || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.type !== 'range') return;
+  const k = e.key;
+  if (k === 'ArrowLeft') ctlDir(1);
+  else if (k === 'ArrowRight') ctlDir(-1);
+  else if (k === 'ArrowUp') ctlSpeed(ctl.speed + 2);
+  else if (k === 'ArrowDown') ctlSpeed(ctl.speed - 2);
+  else if (k === ' ') ctlDir(0);
+  else if (k === 'Escape') ctlStop();
+  else return;
+  e.preventDefault();
+});
+window.addEventListener('pagehide', () => { if (ctl.on) cmd('turn off'); });
+function drawCtl() {
+  if ($('pgCtl').hidden) return;
+  const cv = $('ctlChart'), dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  const now = Date.now(), lim = 35;
+  const X = at => 34 + (w - 38) * (1 - (now - at) / 30000), Y = v => h / 2 - (h / 2 - 8) * v / lim;
+  g.font = '11px ' + css('--sans'); g.fillStyle = css('--faint'); g.strokeStyle = css('--rule'); g.lineWidth = 1;
+  for (const v of [-30, -15, 0, 15, 30]) { g.beginPath(); g.moveTo(34, Y(v)); g.lineTo(w, Y(v)); g.stroke(); g.fillText(v, 4, Y(v) + 4); }
+  for (const [key, col] of [['ask', '--data-7'], ['gyro', '--data-4']]) {
+    g.strokeStyle = css(col); g.lineWidth = 2; g.beginPath(); let first = true;
+    for (const p of ctl.hist) { const v = p[key]; if (v === null || !isFinite(v)) { first = true; continue; }
+      const y = Y(Math.max(-lim, Math.min(lim, v))); first ? g.moveTo(X(p.at), y) : g.lineTo(X(p.at), y); first = false; }
+    g.stroke();
+  }
+}
+setInterval(drawCtl, 200);
+function drawAng() { // angle sent vs heading, last 60 s, scale fitted to what is on it
+  if ($('pgCtl').hidden) return;
+  const cv = $('angChart'), dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (!w) return;
+  if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  const now = Date.now(), vals = ang.hist.flatMap(p => [p.target, p.heading]).filter(v => v != null && isFinite(v));
+  const top = Math.min(180, Math.max(20, ...vals.map(Math.abs)) * 1.1);
+  const step = top > 120 ? 90 : top > 60 ? 45 : top > 30 ? 15 : 10;
+  const X = at => 40 + (w - 44) * (1 - (now - at) / 60000), Y = v => h / 2 - (h / 2 - 8) * v / top;
+  g.font = '11px ' + css('--sans'); g.fillStyle = css('--faint'); g.strokeStyle = css('--rule'); g.lineWidth = 1;
+  for (let v = -Math.floor(top / step) * step; v <= top; v += step) { g.beginPath(); g.moveTo(40, Y(v)); g.lineTo(w, Y(v)); g.stroke(); g.fillText((v > 0 ? '+' : '') + v + '°', 2, Y(v) + 4); }
+  for (const [key, col, lw] of [['target', '--data-3', 3], ['heading', '--data-4', 2]]) {
+    g.strokeStyle = css(col); g.lineWidth = lw; g.beginPath(); let prev = null;
+    for (const p of ang.hist) {
+      const v = p[key];
+      if (v == null || !isFinite(v)) { prev = null; continue; }
+      const jump = prev != null && Math.abs(v - prev) > 180; // went round past ±180: don't draw across
+      (prev == null || jump) ? g.moveTo(X(p.at), Y(v)) : g.lineTo(X(p.at), Y(v)); prev = v;
+    }
+    g.stroke();
+  }
+}
+setInterval(drawAng, 200);
+
+// --- health: every part judged from TEL (10/s), HEALTH (1/s) and the last self-test results
+const H = {h: null, hist: [], restartedAt: 0, lastAt: 0};
+// WHEEL_N20 1: N20 gear motor on a DRV8833, open loop, no encoder (the HEALTH line says "wheel":"n20")
+const isN20 = () => !!(H.h && H.h.wheel === 'n20');
+const wheelMax = () => (H.h && H.h.wheel_max) || 2000;
+const lastTests = {};
+function noteTest(r) { if (r && r.name) lastTests[r.name] = {...r, at: Date.now()}; healthSoon(); }
+function health(h) {
+  const prev = H.h;
+  if (prev && h.up < prev.up) H.restartedAt = Date.now();
+  H.h = h; H.lastAt = Date.now();
+  H.hist.push({at: Date.now(), h});
+  while (H.hist.length > 120) H.hist.shift();
+  healthSoon();
+}
+let hTimer = null;
+function healthSoon() { if (!hTimer) hTimer = setTimeout(() => { hTimer = null; renderHealth(); }, 400); }
+setInterval(renderHealth, 2000); // ages and "stopped" checks move on even when nothing arrives
+
+// per second, over about the last 5 s of HEALTH lines
+function perSec(get) {
+  const n = H.hist.length; if (n < 2) return 0;
+  const a = H.hist[Math.max(0, n - 6)].h, b = H.hist[n - 1].h, dt = b.up - a.up;
+  const da = get(b) - get(a);
+  return dt > 0 && da >= 0 ? da / dt : 0;
+}
+function recentTele(ms) { const now = Date.now(); return hist.filter(p => now - p.at <= ms).map(p => p.t); }
+const mean = a => a.reduce((x, y) => x + y, 0) / (a.length || 1);
+const sd = a => { const m = mean(a); return Math.sqrt(mean(a.map(v => (v - m) ** 2))); };
+const hex = n => '0x' + Number(n).toString(16).toUpperCase().padStart(2, '0');
+const RANK = {nodata: 0, off: 1, ok: 2, info: 2, warn: 3, bad: 4};
+const LOOKS = {ok: 'Working', warn: 'Check it', bad: 'Broken', off: 'Switched off', nodata: 'No numbers yet'};
+const MOTOR_FAULTS = {
+  'no encoder': ['The wheel encoder stopped answering, so the motor was cut.', 'See the Wheel encoder part.'],
+  'no magnet': ['The wheel encoder sees no magnet, so the motor was cut.', 'See the Wheel encoder part.'],
+  'rotor did not move': ['Line-up pushed the rotor with ALIGN_VOLTS and the encoder saw no movement.',
+    'This build cannot see the battery: first check the pack is plugged in and charged (DROK display, at least 7 V). Then: a motor phase wire off the SimpleFOC (A/B/C), the magnet loose on the shaft, or the wheel rubbing. Clear fault to try again.'],
+  'wrong pole pairs': ['Line-up measured a different number of pole pairs from POLE_PAIRS (7 for a 2204).',
+    'Usually the magnet slipping on the shaft or a noisy encoder: check the magnet is glued and centred, then Clear fault.'],
+  'driver': ['The SimpleFOC pulled nFT low: it shut its outputs off.',
+    'The driver runs off the 12 V step-up: if the step-up drops out (pack nearly flat, or the motor asking more than it can give) the DRV8313 locks out. Check the pack voltage. Else over-current (a shorted phase) or over-heating. Let it cool, then Clear fault.'],
+  'overspeed': ['The wheel went past 2600 rpm (WHEEL_TRIP_RPM).', 'The speed loop lost control: check the encoder magnet, then Clear fault.'],
+  'stall': ['Full voltage for a while and the wheel did not turn.', 'Wheel blocked or rubbing, a phase wire off, or the pack flat. Spin it by hand: it should turn freely.'],
+  'main loop stopped': ['The main loop (core 0) stopped updating the wheel, so the motor core cut it.', 'A hang in the firmware: note what you did, then restart.'],
+  'runaway (wrong way)': ['The wheel sped up against what was asked: the field is aimed wrong.', 'The electrical zero is off (magnet slipped, or a bad line-up). Clear fault to line it up again.'],
+};
+
+const N20_FAULTS = {
+  'driver': ['The DRV8833 pulled nFAULT (ULT, GP6) low: it shut its outputs off.',
+    'Over-current (the N20 stalled, or AOUT1/AOUT2 shorted) or over-heating. Spin the wheel by hand: it should turn freely. Let it cool, then Clear fault.'],
+  'overspeed': ['The wheel estimate went past WHEEL_TRIP_RPM.', 'Open loop, so this means the volts asked were too high: Clear fault, and report it.'],
+};
+
+function judgeAll() {
+  const n20 = isN20();
+  const t = lastTele, h = H.h, conn = connected, teleAge = t ? (Date.now() - (hist.length ? hist[hist.length - 1].at : 0)) / 1000 : Infinity;
+  const live = conn && t && teleAge < 3, hFresh = h && Date.now() - H.lastAt < 4000;
+  const P = [];
+  const part = (id, name, where, tests, watches, fn) => P.push({id, name, where, tests, watches, fn});
+  const need = (r, needH) => { if (!live) { r.lvl = 'nodata'; r.say = 'No numbers yet'; return false; }
+    if (needH && !hFresh) { r.lvl = 'nodata'; r.say = 'No HEALTH lines'; r.issues.push({lvl: 'warn', what: 'The satellite sends no HEALTH lines.', fix: 'It runs an older build: send the latest one (Dashboard, Send the latest build over Wi-Fi).'}); return false; }
+    return true; };
+
+  part('link', 'Ground link', 'Wi-Fi (CYW43) · TCP 4243 · Bluetooth', [/^wifi$/, /^bluetooth$/],
+    ['No telemetry for 3 s', 'Signal under −70 dBm (shaky) or −80 dBm (drops)', 'Lines dropped because the link is slower than the telemetry', 'Radio failed to start'], r => {
+    r.rows.push(['Station', conn ? 'connected' : 'not connected']);
+    if (!conn) { r.issues.push({lvl: 'bad', what: 'Not connected to the satellite.', fix: HOW[linkKind]}); return; }
+    r.rows.push(['Last numbers', isFinite(teleAge) ? teleAge.toFixed(1) + ' s ago' : 'none']);
+    if (teleAge >= 3) r.issues.push({lvl: 'bad', what: `No telemetry for ${isFinite(teleAge) ? teleAge.toFixed(0) + ' s' : 'a while'}.`, fix: 'It restarted, went out of range or hung. The station reconnects by itself after 5 s of silence.'});
+    if (!h) return;
+    r.rows.push(['Wi-Fi', h.wifi.mode], ['Signal', h.wifi.rssi ? h.wifi.rssi + ' dBm' : 'own network (no figure)'], ['Bytes dropped', h.wifi.dropped], ['Bluetooth', h.ble ? 'connected' : 'not connected']);
+    if (h.wifi.mode === 'radio failed') r.issues.push({lvl: 'bad', what: 'The Wi-Fi radio did not start.', fix: 'Power-cycle the satellite. If it repeats, the Pico 2 W\'s radio or its supply is faulty.'});
+    if (h.wifi.rssi && h.wifi.rssi < -80) r.issues.push({lvl: 'bad', what: `Signal ${h.wifi.rssi} dBm: too weak, it will drop.`, fix: 'Move closer to the router, or use the satellite\'s own PatPat-Sat network.'});
+    else if (h.wifi.rssi && h.wifi.rssi < -70) r.issues.push({lvl: 'warn', what: `Signal ${h.wifi.rssi} dBm: usable but shaky.`, fix: 'Closer is better: above −67 dBm is solid.'});
+    const drop = perSec(x => x.wifi.dropped);
+    if (drop > 0) r.issues.push({lvl: 'warn', what: `Dropping about ${drop.toFixed(0)} bytes a second: lines are being lost.`, fix: 'The link is slower than the telemetry: type tele on 5, or move closer.'});
+  });
+
+  part('pico', 'Pico 2 W (both cores)', 'RP2350 · core 0 control 100 Hz · core 1 motor 5 kHz', [/^driver\.motor_core$/],
+    ['Last restart was a brown-out (supply dip)', 'Restarted while running', 'Motor core (core 1) stopped or slowed', 'Motor loop running late (over 200 µs)'], r => {
+    if (!need(r, true)) return;
+    const up = h.up, ticks = perSec(x => x.core1.ticks), late = perSec(x => x.core1.late);
+    r.rows.push(['Up for', up >= 3600 ? (up / 3600).toFixed(1) + ' h' : up >= 60 ? (up / 60).toFixed(0) + ' min' : up + ' s'],
+                ['Last restart', h.reset], ['Motor core', H.hist.length > 1 ? (ticks / 1000).toFixed(2) + ' kHz (5.00 wanted)' : '…'],
+                ['Worst motor tick', h.core1.worst + ' µs of 200'], ['Late ticks', h.core1.late]);
+    if (h.reset === 'brown-out') r.issues.push({lvl: 'warn', what: 'The last restart was a brown-out: its 3.3 V dipped.', fix: 'Usually servo stall current or the wheel spinning up on a weak supply. Power the servos from the 5 V converter with a big capacitor (470 µF), check the pack on the DROK display.'});
+    if (H.restartedAt && Date.now() - H.restartedAt < 120000) r.issues.push({lvl: 'warn', what: `It restarted ${((Date.now() - H.restartedAt) / 1000).toFixed(0)} s ago (last restart: ${h.reset}).`, fix: 'Watchdog = a Wi-Fi update or a hang; brown-out = supply dip; power-on = it lost power.'});
+    if (H.hist.length > 2 && ticks < 100) r.issues.push({lvl: 'bad', what: 'The motor core has stopped: its tick count is not moving.', fix: 'The wheel is unsteered. Restart the satellite; the main loop drops the driver\'s EN when this happens.'});
+    else if (H.hist.length > 2 && ticks < 4500) r.issues.push({lvl: 'warn', what: `The motor core runs at ${(ticks / 1000).toFixed(2)} kHz, not 5.`, fix: `Something on I2C1 is timing out (1 ms each): see I2C1 bus${n20 ? '' : ' and Wheel encoder'}.`});
+    if (late > 0.5) r.issues.push({lvl: 'warn', what: `${late.toFixed(1)} motor ticks a second run late (worst ${h.core1.worst} µs).`, fix: `An I2C1 read is slow or timing out: check the ${n20 ? '' : 'encoder and '}front light wiring. Lower I2C1_HZ to 100000 only if errors persist.`});
+    else if (h.core1.worst > 200) r.issues.push({lvl: 'info', what: `Worst tick so far ${h.core1.worst} µs (over the 200 µs budget once).`, fix: 'Fine if Late ticks stays still: start-up and line-up are slower.'});
+  });
+
+  const bus = (n, sda, scl, parts) => r => {
+    if (!need(r, true)) return;
+    const hz = h.i2c_hz[n], clear = h.i2c_clear[n];
+    r.rows.push(['Speed', hz ? (hz / 1000).toFixed(0) + ' kHz' : '?'], ['At start-up', clear ? 'free (SDA and SCL high)' : 'held low, freed by clocking']);
+    for (const [label, get] of parts) r.rows.push([label + ' errors', get(h) + (H.hist.length > 1 ? ` (${perSec(get).toFixed(1)}/s)` : '')]);
+    if (hz && hz !== 400000) r.issues.push({lvl: hz > 400000 ? 'bad' : 'warn', what: `Running at ${(hz / 1000).toFixed(0)} kHz instead of 400.`, fix: hz > 400000 ? 'Over 400 kHz the MPU-6050, BH1750 and screen are out of spec: set I2C' + n + '_HZ 400000.' : 'Fine if it was set slower on purpose (long wires); config.h I2C' + n + '_HZ.'});
+    if (!clear) r.issues.push({lvl: 'warn', what: `At start-up a chip held SDA (GP${sda}) or SCL (GP${scl}) low.`, fix: 'The firmware clocked it free. Common after a restart mid-read; if it says this every time, look for a short to GND or a chip that hangs.'});
+  };
+  part('i2c0', 'I2C0 bus', 'SDA GP0 · SCL GP1 · gyro 0x68, screen 0x3C', [/^i2c0\.extra$/],
+    ['Speed not 400 kHz', 'Bus held low at start-up', 'Nothing answering (wiring, 3V3, GND, pull-ups)', 'Read errors on every chip at once'],
+    r => { bus(0, 0, 1, [['Gyro', x => x.gyro.err]])(r); if (r.lvl === 'nodata') return;
+      if (!t.seen.gyro && !t.seen.oled) r.issues.push({lvl: 'bad', what: 'Nothing answers on I2C0.', fix: 'Check SDA GP0, SCL GP1, 3V3 and GND to the gyro and screen boards.'}); });
+  if (n20) part('i2c1', 'I2C1 bus', 'SDA GP10 · SCL GP11 · front lights 0x23 / 0x5C (no wheel encoder)', [],
+    ['Speed not 400 kHz', 'Bus held low at start-up', 'Both front lights failing at once'],
+    r => { bus(1, 10, 11, [['Front left', x => x.front_err[0]], ['Front right', x => x.front_err[1]]])(r); if (r.lvl === 'nodata') return;
+      if (!t.seen.left && !t.seen.right) r.issues.push({lvl: 'bad', what: 'Nothing answers on I2C1: both front lights are out.', fix: 'Check SDA GP10, SCL GP11, 3V3 and GND to the front light boards (J8, J15).'}); });
+  else part('i2c1', 'I2C1 bus', 'SDA GP10 · SCL GP11 · wheel encoder 0x36, front lights 0x23 / 0x5C', [],
+    ['Speed not 400 kHz', 'Bus held low at start-up', 'Encoder and both front lights failing at once'],
+    r => { bus(1, 10, 11, [['Encoder', x => x.enc.err], ['Front left', x => x.front_err[0]], ['Front right', x => x.front_err[1]]])(r); if (r.lvl === 'nodata') return;
+      if (!t.seen.left && !t.seen.right && (t.fault === 'no encoder' || perSec(x => x.enc.err) > 100)) r.issues.push({lvl: 'bad', what: 'Nothing answers on I2C1: encoder and both front lights are out.', fix: 'Check SDA GP10, SCL GP11, 3V3 and GND to the motor-side boards (J7/J16, J8, J15).'}); });
+
+  part('gyro', 'Gyro (MPU-6050)', 'I2C0 0x68 · Z axis · ±250 °/s, 131 counts per °/s · 44 Hz filter', [/^imu\./, /^i2c0\.68$/],
+    ['Not answering at 0x68', 'Frozen: same reading 20+ times (asleep after a supply dip)', 'Saturated past 250 °/s', 'Bias over 5 °/s (spec ±20, usually 0.5–3)', 'Noisy or drifting when sitting still', 'Read errors', 'Clone chip (WHO_AM_I not 0x68)'], r => {
+    if (!need(r)) return;
+    r.rows.push(['Turning', f(t.gyro * 57.2958, 2) + ' °/s']);
+    if (!t.seen.gyro) { r.issues.push({lvl: 'bad', what: 'The gyro is not answering at 0x68.', fix: 'Check its 4 wires (J3) and 3V3. AD0 must be low (high moves it to 0x69). Turning and pointing are refused without it.'}); return; }
+    if (!hFresh) return;
+    const g = h.gyro;
+    r.rows.push(['Raw', g.raw + ' counts'], ['Bias removed', f(g.bias, 2) + ' °/s'], ['Same reading', g.same + ' in a row'], ['Read errors', g.err], ['Woken again', g.reinit + ' times']);
+    if (g.same >= 20) r.issues.push({lvl: 'bad', what: `Frozen: the same reading (${g.raw}) ${g.same} times in a row.`, fix: 'A live gyro always wobbles in its last bits: this one stopped updating, usually asleep after its supply dipped. The firmware wakes it after 1 s; if it stays frozen, check its 3V3 and GND.'});
+    if (Math.abs(g.raw) >= 32700) r.issues.push({lvl: 'bad', what: 'Saturated: reading at the ±250 °/s limit.', fix: 'Spinning faster than it can measure. If it is not really spinning, the chip is faulty.'});
+    const ago = H.hist.find(x => Date.now() - x.at < 60000);
+    if (ago && g.reinit > ago.h.gyro.reinit) r.issues.push({lvl: 'warn', what: `Had to be woken again ${g.reinit - ago.h.gyro.reinit} times in the last minute.`, fix: 'Its supply dips: often servo or wheel current through shared ground wires.'});
+    if (Math.abs(g.bias) > 20) r.issues.push({lvl: 'bad', what: `Bias ${f(g.bias, 1)} °/s, beyond the ±20 °/s in the datasheet.`, fix: 'Recalibrate it held still (Calibrate gyro). If it stays this high the chip is faulty.'});
+    else if (Math.abs(g.bias) > 5) r.issues.push({lvl: 'warn', what: `Bias ${f(g.bias, 1)} °/s: high (usually 0.5–3).`, fix: 'Was it moving at power-on? Press Calibrate gyro with it sitting still.'});
+    const er = perSec(x => x.gyro.err);
+    if (er > 1) r.issues.push({lvl: 'warn', what: `${er.toFixed(1)} failed reads a second.`, fix: 'Loose wire or noise on I2C0.'});
+    const still = recentTele(4000).filter(x => x.motor !== 'running' && x.motor !== 'aligning').map(x => x.gyro * 57.2958);
+    if (still.length > 25) {
+      const s = sd(still), m = mean(still);
+      r.rows.push(['Still: noise / offset', s.toFixed(2) + ' / ' + m.toFixed(2) + ' °/s']);
+      if (s > 0.3) r.issues.push({lvl: 'warn', what: `Noisy with the motor off: ${s.toFixed(2)} °/s spread (expect under 0.1).`, fix: 'If it was sitting still: vibration, a loose board, or a bad chip.'});
+      if (Math.abs(m) > 1 && s < 0.3) r.issues.push({lvl: 'warn', what: `Reads ${m.toFixed(2)} °/s with the motor off and steady.`, fix: 'If it is really still, the bias drifted as it warmed up: press Calibrate gyro.'});
+    }
+  });
+
+  const light = (key, idx, name, addr, busn, jack) => r => {
+    if (!need(r)) return;
+    const lux = t.lux[idx];
+    r.rows.push(['Light', f(lux) + ' lux']);
+    if (!t.seen[key]) { r.issues.push({lvl: 'bad', what: `Not answering at ${addr} on I2C${busn}.`, fix: `Check ${jack}: 4 wires and 3V3.` + (addr === '0x5C' ? ' Its ADDR pin must go to 3V3 (low gives 0x23, clashing with the other one).' : ' Its ADDR pin must be low or unconnected-to-GND.')}); return; }
+    if (hFresh) {
+      r.rows.push(['Read errors', h.front_err[key === 'left' ? 0 : 1]]);
+      const er = perSec(x => x.front_err[key === 'left' ? 0 : 1]);
+      if (er > 5) r.issues.push({lvl: 'warn', what: `${er.toFixed(1)} failed reads a second.`, fix: 'Loose wire, or a bad crimp on its plug.'});
+    }
+    if (lux >= 54600) r.issues.push({lvl: 'warn', what: 'Saturated at 54 612 lux: it can\'t read higher.', fix: 'Direct sun or a lamp right on it. Pointing still works, but both front sensors maxed out look equal.'});
+    const win = recentTele(10000);
+    if (win.length > 40) {
+      const mine = win.map(x => x.lux[idx]), others = [0, 1].filter(i => i !== idx);
+      if (mine.every(v => v === 0) && others.some(i => mean(win.map(x => x.lux[i])) > 50)) r.issues.push({lvl: 'warn', what: 'Reads 0 lux while the others see light.', fix: 'Covered, facing a dark wall, or powered down after a supply dip (the firmware sets it up only at start).'});
+      for (const i of others) if (win.slice(-20).every(x => x.lux[i] === x.lux[idx] && x.lux[idx] > 0))
+        r.issues.push({lvl: 'warn', what: `Gives exactly the same number as the ${['front left', 'front right'][i]} sensor every time.`, fix: 'Two sensors facing different ways always differ a bit: one chip may be answering for both. Check the ADDR pins.'});
+      const spread = Math.max(...mine) - Math.min(...mine);
+      if (spread === 0 && mine[0] > 0 && others.some(i => { const o = win.map(x => x.lux[i]); return Math.max(...o) - Math.min(...o) > 20; }))
+        r.issues.push({lvl: 'warn', what: `Stuck at ${f(mine[0])} lux for 10 s while the others change.`, fix: 'Its reading stopped updating: reseat its plug, or restart.'});
+    }
+  };
+  part('left', 'Front left light (BH1750)', 'I2C1 0x5C · J15 · read every 20 ms', [/^light\.front_left$/],
+    ['Not answering (ADDR pin, wiring)', 'Saturated at 54 612 lux', 'Reads 0 while the others see light', 'Identical to another sensor (address clash)', 'Stuck value', 'Read errors'], light('left', 0, 'front left', '0x23', 1, 'J15'));
+  part('right', 'Front right light (BH1750)', 'I2C1 0x23 · J8 · read every 20 ms', [/^light\.front_right$/],
+    ['Not answering (ADDR pin, wiring)', 'Saturated at 54 612 lux', 'Reads 0 while the others see light', 'Identical to another sensor (address clash)', 'Stuck value', 'Read errors'], light('right', 1, 'front right', '0x5C', 1, 'J8'));
+
+  if (!n20) part('enc', 'Wheel encoder (AS5600)', 'I2C1 0x36 · J7/J16 · diametric magnet on the motor shaft · 4096 counts a turn', [/^enc\.wheel$/],
+    ['Not answering', 'No magnet (STATUS MD = 0)', 'Magnet too weak / too far (ML, AGC near its 128 top at 3.3 V)', 'Magnet too strong / too close (MH, AGC near 0)', 'Jittery angle with the wheel still (off-centre or wrong magnet)', 'Frozen angle while the wheel runs', 'Read errors over 1 %', 'Pole pairs measured not 7 (magnet slipping)'], r => {
+    if (!need(r)) return;
+    if (t.fault === 'no encoder') r.issues.push({lvl: 'bad', what: 'The encoder stopped answering at 0x36 on I2C1, so the motor was cut.', fix: 'Check J7/J16: 4 wires and 3V3. Then Clear fault: it looks for it again.'});
+    if (!hFresh) return;
+    const e = h.enc, md = !!(e.status & 0x20), ml = !!(e.status & 0x10), mh = !!(e.status & 0x08);
+    const mag = md ? (ml ? 'too weak' : mh ? 'too strong' : 'good') : 'none';
+    r.rows.push(['Angle', e.raw + ' of 4096 (' + (e.raw * 360 / 4096).toFixed(1) + '°)'], ['Magnet', mag + ` (STATUS ${hex(e.status)}: MD ${+md} ML ${+ml} MH ${+mh})`],
+                ['AGC', e.agc + ' of 128 (best near 64)'], ['Magnitude', e.mag + ' of 4095'],
+                ['Jitter, wheel still', e.jit < 0 ? 'turning, no figure' : e.jit + ' counts in 1 s'],
+                ['Read errors', e.err + (H.hist.length > 1 ? ` (${perSec(x => x.enc.err).toFixed(0)}/s of 5000)` : '')],
+                ['Pole pairs', e.pp ? e.pp + ' measured, ' + e.pp_want + ' wanted' : 'not lined up yet']);
+    if (!md && t.fault !== 'no encoder') r.issues.push({lvl: 'bad', what: 'No magnet seen (STATUS MD = 0): the angle is meaningless.', fix: 'Fit the diametric magnet on the shaft end, centred over the chip, 0.5–3 mm away.'});
+    else if (ml) r.issues.push({lvl: 'warn', what: `Magnet too weak or too far (ML set, AGC ${e.agc} of 128).`, fix: 'Bring it closer: the gap should be 0.5–3 mm. Check it is diametric (N and S across the face), not axial.'});
+    else if (mh) r.issues.push({lvl: 'warn', what: `Magnet too strong or too close (MH set, AGC ${e.agc}).`, fix: 'Move it a little further from the chip.'});
+    else if (md && e.agc > 110) r.issues.push({lvl: 'warn', what: `AGC ${e.agc} of 128: near its top, the field is weak.`, fix: 'The magnet is at the far end of its range: a bit closer gives a cleaner angle. (AGC well over 128 would mean the chip is wired for 5 V.)'});
+    else if (md && e.agc < 10) r.issues.push({lvl: 'warn', what: `AGC ${e.agc}: near its bottom, the field is very strong.`, fix: 'Move the magnet a little further away.'});
+    if (e.jit >= 25) r.issues.push({lvl: 'bad', what: `The angle wanders ${e.jit} counts (${(e.jit * 360 / 4096).toFixed(1)}°) in a second with the wheel still.`, fix: 'Expect under 5. The magnet is off-centre, wobbling, too far, or not diametric. This makes the motor rough and can trip runaway.'});
+    else if (e.jit >= 8) r.issues.push({lvl: 'warn', what: `The angle wanders ${e.jit} counts in a second with the wheel still (expect under 5).`, fix: 'Check the magnet is centred over the chip and glued, and the gap is 0.5–3 mm.'});
+    const er = perSec(x => x.enc.err);
+    if (er > 1000) r.issues.push({lvl: 'bad', what: `${(er / 50).toFixed(0)} % of encoder reads fail.`, fix: 'The chip has gone: check J7/J16 and I2C1.'});
+    else if (er > 50) r.issues.push({lvl: 'warn', what: `${er.toFixed(0)} failed reads a second (over 1 %).`, fix: 'A loose wire or long leads on I2C1. Each failure costs the motor loop up to 1 ms.'});
+    const last3 = H.hist.slice(-3);
+    if (last3.length === 3 && t.motor === 'running' && Math.abs(t.cmd) > 100 && last3.every(x => x.h.enc.raw === e.raw))
+      r.issues.push({lvl: 'bad', what: 'The angle is not changing while the wheel is driven.', fix: 'Frozen readings: magnet came off, or the chip stopped updating. Stop and check.'});
+    if (e.pp && e.pp !== e.pp_want) r.issues.push({lvl: 'bad', what: `Line-up measured ${e.pp} pole pairs, not ${e.pp_want}.`, fix: 'The magnet slips on the shaft or the angle is noisy: glue it, then Clear fault.'});
+  });
+
+  if (n20) {
+    part('driver', 'Motor driver (DRV8833)', 'AIN1 GP2 · AIN2 GP3 · EEP (nSLEEP) GP5 · ULT (nFAULT) GP6 · VM from the 2S pack', [/^driver$/],
+      ['nFAULT low: outputs shut off (over-current, over-heat, VM under-voltage)', 'EEP left on with the motor off', 'nFAULT is optional: unwired, the pull-up reads high and hides faults'], r => {
+      if (!need(r)) return;
+      if (hFresh) r.rows.push(['nFAULT', h.drv.nft ? 'high (no fault, or not wired)' : 'LOW (fault)'], ['EEP', h.drv.en ? 'on (awake)' : 'off (asleep)']);
+      r.rows.push(['Motor', t.motor], ['Volts asked', f(t.volts, 2) + ' V']);
+      if (t.fault === 'driver' || (hFresh && !h.drv.nft)) r.issues.push({lvl: 'bad', what: N20_FAULTS.driver[0], fix: N20_FAULTS.driver[1]});
+      if (hFresh && h.drv.en && (t.motor === 'off' || t.motor === 'fault')) r.issues.push({lvl: 'bad', what: 'EEP is on while the motor should be off.', fix: 'The firmware should have dropped it: restart, and report this.'});
+      if (t.vbat_sense && (t.vbat == null || t.vbat < 5)) r.issues.push({lvl: 'warn', what: 'No pack seen: the DRV8833 gets VM from the pack, so the wheel won\'t turn.', fix: 'Switch the pack on (or see the Battery part).'});
+    });
+    part('motor', 'Wheel motor (N20, 720 rpm)', 'DRV8833 channel A · AOUT1/AOUT2 · open loop, no encoder: speed estimated from the volts', [/^wheel/],
+      ['Any motor fault, with what causes it', `At the ${wheelMax()} rpm limit`], r => {
+      if (!need(r)) return;
+      r.rows.push(['Wheel (estimate)', f(t.wheel) + ' rpm'], ['Asked', f(t.cmd) + ' rpm'], ['Volts', f(t.volts, 2) + ' V'], ['State', t.motor], ['Fault', t.fault]);
+      if (t.fault && t.fault !== 'none') { const [what, fix] = N20_FAULTS[t.fault] || MOTOR_FAULTS[t.fault] || [`Fault: ${t.fault}.`, 'Clear fault, then check each part.']; r.issues.push({lvl: 'bad', what, fix}); }
+      r.issues.push({lvl: 'info', what: 'No encoder: the wheel speed shown is worked out from the volts, not measured.', fix: 'If the body turns less than expected, the gearbox may be stuck or rubbing: spin the wheel by hand.'});
+      if (Math.abs(t.wheel) > wheelMax() * 0.95) r.issues.push({lvl: 'warn', what: `Wheel at ${f(t.wheel)} rpm: at its ${wheelMax()} rpm limit, it can't store more turn.`, fix: 'Stop and let it unload, or the body will stop following.'});
+    });
+  } else part('driver', 'Motor driver (SimpleFOC Mini)', 'IN1-3 GP2-4 · EN GP5 · nFT GP6 · 12 V from the step-up (U3V9F12)', [/^driver$/],
+    ['nFT low: fault latched (under-voltage ~6.3 V lockout, over-current, over-heat)', 'EN left on with the motor off', 'Can\'t see the pack (no divider): nFT also idles high with it unplugged'], r => {
+    if (!need(r)) return;
+    if (hFresh) r.rows.push(['nFT', h.drv.nft ? 'high (no fault)' : 'LOW (fault)'], ['EN', h.drv.en ? 'on' : 'off']);
+    r.rows.push(['Motor', t.motor], ['Voltage out', f(t.volts, 2) + ' V']);
+    if (t.fault === 'driver' || (hFresh && !h.drv.nft)) r.issues.push({lvl: 'bad', what: 'The driver pulls nFT low: it has shut its outputs off.', fix: MOTOR_FAULTS.driver[1]});
+    if (hFresh && h.drv.en && (t.motor === 'off' || t.motor === 'fault')) r.issues.push({lvl: 'bad', what: 'EN is on while the motor should be off.', fix: 'The firmware should have dropped it: restart, and report this.'});
+    if (t.vbat_sense === 0) r.issues.push({lvl: 'info', what: 'This build can\'t see the battery, and with it unplugged nFT still reads high.', fix: 'So "no fault" here does not prove it has power: the DROK display does.'});
+  });
+
+  if (!n20) part('motor', 'Wheel motor (2204, 7 pole pairs)', 'Phases A/B/C on the SimpleFOC · 5 kHz FOC', [/^wheel/],
+    ['Any motor fault, with what causes it', 'Not keeping up with the asked speed', 'Near the 2000 rpm limit'], r => {
+    if (!need(r)) return;
+    r.rows.push(['Wheel', f(t.wheel) + ' rpm'], ['Asked', f(t.cmd) + ' rpm'], ['State', t.motor], ['Fault', t.fault]);
+    if (hFresh && h.drv.fault_rpm && t.fault !== 'none') r.rows.push(['Speed at the fault', f(h.drv.fault_rpm) + ' rpm']);
+    if (t.fault && t.fault !== 'none') { const [what, fix] = MOTOR_FAULTS[t.fault] || [`Fault: ${t.fault}.`, 'Clear fault, then check each part.']; r.issues.push({lvl: 'bad', what, fix}); }
+    const win = recentTele(5000).filter(x => x.motor === 'running');
+    if (win.length > 40 && win.every(x => Math.abs(x.wheel - x.cmd) > Math.max(150, Math.abs(x.cmd) * 0.3)))
+      r.issues.push({lvl: 'warn', what: 'For 5 s the wheel has not reached the speed asked.', fix: 'Friction or rubbing, the pack sagging (check the DROK display), or a rough encoder (see its jitter).'});
+    if (Math.abs(t.wheel) > 1900) r.issues.push({lvl: 'warn', what: `Wheel at ${f(t.wheel)} rpm: at its limit, it can't store more turn.`, fix: 'Stop and let it unload, or the body will stop following.'});
+  });
+
+  part('battery', 'Battery (2S LiPo)', '100k / 22k divider on GP26 · cutoff 6.6 V · 8.4 V full', [/^adc\.battery$/],
+    ['No pack seen (switched off, on USB, or the divider wire off GP26)', 'Under the cutoff', 'Driver under-voltage lockout (nFT low) hints a low pack', 'Brown-out restart hints a sagging supply', 'Rotor did not move hints the pack is off'], r => {
+    if (!need(r)) return;
+    if (t.vbat_sense) {
+      r.rows.push(['Voltage', t.vbat == null ? '–' : f(t.vbat, 2) + ' V' + (t.vbat >= 5 ? ` (${f(t.vbat / 2, 2)} V a cell)` : '')]);
+      if (t.vbat == null || t.vbat < 5) r.issues.push({lvl: 'warn', what: 'No pack seen: switched off, running on USB, or the divider is not on GP26.', fix: 'The wheel and servos need the pack.'});
+      else if (t.low_battery) r.issues.push({lvl: 'bad', what: 'Below the cutoff: the motor was stopped.', fix: 'Charge it.'});
+      else if (t.vbat < 7.0) r.issues.push({lvl: 'warn', what: 'Getting low.', fix: 'Charge it soon: the motor stops at 6.6 V.'});
+      return;
+    }
+    r.lvl = 'off'; r.say = 'Not measured';
+    r.rows.push(['Voltage', 'not read (no divider)'], ['Tiredness', f(t.tired) + ' %' + (t.is_tired ? ' (tired)' : '')]);
+    r.issues.push({lvl: 'info', what: 'Read it on the DROK display: 8.4 V full, 7.4 V nominal, stop by 6.6 V (3.3 V a cell).', fix: 'Below about 7 V under load the driver can trip its lockout. Never store it flat or puffy.'});
+    if ((hFresh && !h.drv.nft) || t.fault === 'driver') r.issues.push({lvl: 'warn', what: 'The driver reports a fault: the 12 V step-up may have dropped out, or the pack is nearly flat.', fix: 'Check the pack voltage, charge if under 7 V; check the step-up reads 12 V.'});
+    if (hFresh && h.reset === 'brown-out') r.issues.push({lvl: 'warn', what: 'The last restart was a brown-out.', fix: 'A sagging pack can cause it: check the DROK display under load.'});
+    if (t.fault === 'rotor did not move') r.issues.push({lvl: 'warn', what: 'Line-up could not move the rotor: is the pack plugged in?', fix: 'This build can\'t tell a missing pack from a broken motor.'});
+  });
+
+  // One card per wing panel. Self-tests: adc.wing_right / adc.wing_left are each wing's own; adc, adc.wings (the
+  // shared SKIP when solar is off) and an ADS1115's i2c0.48 belong to both. The `solar on|off` switch reads both.
+  const solar = (i, side, pin) => r => {
+    if (!need(r)) return;
+    const ads = hFresh && h.adc_kind === 'ads1115';
+    if (ads) {
+      r.rows.push(['ADS1115', h.adc ? 'answering at 0x48' : 'NOT answering']);
+      if (!h.adc) r.issues.push({lvl: 'bad', what: 'The ADS1115 is not answering at 0x48.', fix: 'Check its VDD (3V3), GND, ADDR to GND, and SDA/SCL on the I2C0 rails.'});
+      const er = perSec(x => x.adc_err);
+      if (h.adc_err) r.rows.push(['Failed reads', h.adc_err + (H.hist.length > 1 ? ` (${er.toFixed(1)}/s)` : '')]);
+      if (h.adc && er > 0.5) r.issues.push({lvl: 'warn', what: 'ADS1115 reads keep failing.', fix: 'A loose SDA/SCL lead on the I2C0 rails, or a long unshielded run.'});
+    }
+    const limp = !(t.servo_us && t.servo_us[i]);
+    if (!t.solar) {
+      r.lvl = r.issues.length ? r.lvl : 'off'; r.say = 'Reading switched off';
+      r.rows.push(['Cell', 'not read'], ['Wing', limp ? 'limp' : f(t.wing_deg[i]) + '°'], ['Tracking', t.wing_state[i]]);
+      r.action = ['Read the panels now', 'solar on']; return;
+    }
+    r.action = ['Stop reading the panels', 'solar off'];
+    r.rows.push(['Cell', f(t.wing_mv[i], 1) + ' mV'], ['Wing', limp ? 'limp' : f(t.wing_deg[i]) + '°'], ['Tracking', t.wing_state[i]]);
+    if (hFresh && h.wing_clip[i]) r.issues.push({lvl: 'warn', what: `${side} panel clipped at the top of the ADC's range.`, fix: ads ? 'Over 4.1 V: the input touches 3V3, or add a divider.' : `At or over 3.3 V: in full sun that is the top of the range; if it reads 3.3 V in the dark the input touches 3V3. Over 3.3 V can damage ${pin}: add a divider.`});
+    const bright = Math.max(...t.lux) > 1000;
+    if (bright && t.wing_mv[i] < 2) r.issues.push({lvl: 'warn', what: `${side} panel reads nothing in bright light.`, fix: 'Panel unplugged, a broken wire, or the wing turned away.'});
+    const me = t.wing_mv[i], other = t.wing_mv[1 - i];
+    if (bright && other > 50 && me < 0.2 * other) r.issues.push({lvl: 'warn', what: `${side} panel makes under a fifth of the other one.`, fix: 'Shaded, angled away, or a cracked cell.'});
+  };
+  const solarWatch = ['With an ADS1115: not answering at 0x48, or failed reads', 'Switched off (`solar off`)', 'Clipped: past the top of the range (3.3 V on the Pico)', 'No voltage in bright light (panel unplugged)', 'Far below the other panel'];
+  part('solarR', 'Right solar panel', 'Cell + straight to GP27 (pin 32) · 0 V dark to 3.3 V full sun', [/^adc$/, /^adc\.wings$/, /^adc\.wing_right$/, /^i2c0\.48$/],
+    solarWatch, solar(0, 'Right', 'GP27'));
+  part('solarL', 'Left solar panel', 'Cell + straight to GP28 (pin 34) · 0 V dark to 3.3 V full sun', [/^adc$/, /^adc\.wings$/, /^adc\.wing_left$/, /^i2c0\.48$/],
+    solarWatch, solar(1, 'Left', 'GP28'));
+
+  part('servos', 'Wing servos (MG90S ×2)', 'GP12 right · GP13 left · 50 Hz · 5 V from the converter', [/^servo/],
+    ['No position feedback: run the moving check and watch', 'Stall current can brown out the Pico', 'Humming at an end stop (limit 85°)'], r => {
+    if (!need(r)) return;
+    r.rows.push(['Right', t.wing_state[0] + ' · ' + f(t.wing_deg[0]) + '°'], ['Left', t.wing_state[1] + ' · ' + f(t.wing_deg[1]) + '°']);
+    if (hFresh) r.rows.push(['Pulses', h.servo.map((v, i) => ['right', 'left'][i] + (v ? ' on' : ' off')).join(', ')]);
+    if (hFresh && h.reset === 'brown-out') r.issues.push({lvl: 'warn', what: 'The last restart was a brown-out: stalled servos (about 0.7–1 A each) are a common cause.', fix: 'Keep them off their end stops and give their 5 V a 470 µF capacitor.'});
+    r.issues.push({lvl: 'info', what: 'The servos can\'t report where they are.', fix: 'Run Wings on the Tests page and watch: flat, up 30°, down 30°, flat. Buzzing but not moving = stripped gears.'});
+  });
+
+  part('oled', 'Screen (SSD1306)', 'I2C0 0x3C · J5 · 128×64', [/^oled$/, /^i2c0\.3c$/],
+    ['Not answering at 0x3C (some boards are 0x3D)', 'Writes failing or cut off (stray dots or lines on the screen)', 'Answers but stays dark (charge pump)'], r => {
+    if (!need(r)) return;
+    r.rows.push(['At start-up', t.seen.oled ? 'answered' : 'did not answer']);
+    if (hFresh && h.oled_err !== undefined) {
+      const er = perSec(x => x.oled_err);
+      r.rows.push(['Failed writes', h.oled_err + (H.hist.length > 1 ? ` (${er.toFixed(1)}/s)` : '')]);
+      if (er > 5) r.issues.push({lvl: 'bad', what: `${er.toFixed(0)} screen writes a second fail or are cut off.`, fix: 'Cut-off writes leave stray dots and lines on the screen. Check J5 (SDA GP0, SCL GP1, 3V3, GND); if the wiring is good, lower I2C0_HZ.'});
+      else if (er > 0.2) r.issues.push({lvl: 'warn', what: `${er.toFixed(1)} screen writes a second fail.`, fix: 'A loose wire on J5 or noise on I2C0: the picture may glitch now and then.'});
+    }
+    if (!t.seen.oled) r.issues.push({lvl: 'bad', what: 'The screen did not answer at 0x3C at start-up.', fix: 'Check J5: 4 wires and 3V3. Some boards are set to 0x3D (a jumper on the back). It is only set up at start: restart after fixing.'});
+    else r.issues.push({lvl: 'info', what: 'The satellite can\'t see whether pixels light up.', fix: 'Compare it with Show the screen on the Dashboard. Dark but answering: its charge pump needs 0x8D 0x14 (the firmware sends it).'});
+  });
+
+  part('touch', 'Touch pad (TTP223)', 'GP9 · pats make it tired', [],
+    ['Stuck on: touched at power-up (it calibrates then) or the toggle jumper set'], r => {
+    if (!need(r, true)) return;
+    r.rows.push(['Output now', h.touch ? 'touched' : 'not touched'], ['Pats since start', h.pats]);
+    const on = H.hist.slice(-12);
+    if (on.length >= 12 && on.every(x => x.h.touch)) r.issues.push({lvl: 'warn', what: 'Touched for over 10 s without a break.', fix: 'It calibrates at power-on: if a hand or the case was on it then, it reads touched for ever. Power-cycle with hands off; check the A/B jumpers are open (momentary, active high).'});
+  });
+
+  // score each part: its own issues plus the last checks run on it
+  const offNow = partsOff();
+  for (const p of P) {
+    const r = {lvl: 'ok', say: '', rows: [], issues: [], tests: []};
+    const sw = (PART_SWITCHES[p.id] || []).filter(n => offNow.includes(n));
+    if (sw.length && sw.length === PART_SWITCHES[p.id].length) { // switched off here: grey, not judged
+      r.lvl = 'off'; r.say = 'Switched off here';
+      r.issues.push({lvl: 'info', what: 'Switched off from this page: not read, not driven.', fix: 'Switch it back on with the switch above. The station remembers it (ground/parts.json) and sends it again on connect.'});
+      p.r = r; continue;
+    }
+    p.fn(r);
+    if (sw.length) r.issues.push({lvl: 'info', what: `Switched off here: ${sw.join(', ')}.`, fix: 'Use the switches above to turn it back on.'});
+    for (const [name, tr] of Object.entries(lastTests)) if (p.tests.some(re => re.test(name))) r.tests.push(tr);
+    let worst = r.lvl === 'off' || r.lvl === 'nodata' ? r.lvl : 'ok';
+    for (const i of r.issues) if (RANK[i.lvl] > RANK[worst] && i.lvl !== 'info') worst = i.lvl;
+    if (r.lvl !== 'nodata') for (const tr of r.tests) {
+      const l = tr.verdict === 'FAIL' ? 'bad' : tr.verdict === 'WARN' ? 'warn' : null;
+      if (l && RANK[l] > RANK[worst]) { worst = l; r.issues.push({lvl: l, what: `Last check ${tr.name} ${tr.verdict === 'FAIL' ? 'failed' : 'wants a look'}: ${tr.detail}`, fix: 'Fix it, then run the check again.'}); }
+    }
+    r.lvl = worst;
+    if (!r.say) { const top = r.issues.find(i => i.lvl === worst); r.say = top && worst !== 'ok' ? top.what : LOOKS[worst]; }
+    p.r = r;
+  }
+  return P;
+}
+
+// Health card -> the satellite's `part <name> on|off` names. The gyro, links and buses have no switch.
+const PART_SWITCHES = {left: ['left'], right: ['right'], motor: ['wheel'], battery: ['battery'],
+  solarR: ['solar'], solarL: ['solar'], servos: ['wings'], oled: ['oled']}; // both panel cards switch the one `solar`
+const SWITCH_LABEL = {left: 'On', right: 'On', wheel: 'On', battery: 'Read', solar: 'Read', wings: 'On', oled: 'On'};
+const partsOff = () => (H.h && H.h.off) || [];
+function partSwitch(name, on) {
+  if (!on && name === 'battery' && !confirm('With the battery monitor off the satellite can\'t see the pack: no low-battery cutoff. Watch the pack yourself. Switch it off?')) return renderHealth();
+  cmd(`part ${name} ${on ? 'on' : 'off'}`);
+  if (H.h) { H.h.off = on ? partsOff().filter(n => n !== name) : [...new Set([...partsOff(), name])]; } // show it now; the next HEALTH confirms
+  renderHealth();
+}
+function renderHealth() {
+  const P = judgeAll();
+  const bad = P.filter(p => p.r.lvl === 'bad'), warn = P.filter(p => p.r.lvl === 'warn'), ok = P.filter(p => p.r.lvl === 'ok'), off = P.filter(p => p.r.lvl === 'off');
+  const nb = $('navBad'); nb.textContent = bad.length; nb.classList.toggle('hidden', !bad.length);
+  if ($('pgHealth').hidden) return;
+  $('hTitle').textContent = !connected ? 'Not connected to the satellite.' : !lastTele ? 'Waiting for the first numbers.'
+    : bad.length ? `${bad.length} part${bad.length > 1 ? 's' : ''} broken: ${bad.map(p => p.name.replace(/ \(.*/, '')).join(', ')}.`
+    : warn.length ? `Working, ${warn.length} to look at: ${warn.map(p => p.name.replace(/ \(.*/, '')).join(', ')}.`
+    : 'Every part is working.';
+  $('hLead').textContent = !connected ? HOW[linkKind] : 'Judged from what the satellite reports every second, and from the last checks run. Run every check for a full pass.';
+  $('hSummary').innerHTML = [[bad.length, 'broken', 'crit'], [warn.length, 'to check', 'warn'], [ok.length, 'working', 'ok'], [off.length, 'switched off', 'info']]
+    .map(([n, w, c]) => `<span class="badge ${n ? c : ''}">${n} ${w}</span>`).join('');
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+  const order = {bad: 0, warn: 1, ok: 2, off: 3, nodata: 4};
+  const open = new Set([...document.querySelectorAll('#parts details[open]')].map(d => d.dataset.id));
+  $('parts').innerHTML = P.slice().sort((a, b) => order[a.r.lvl] - order[b.r.lvl]).map(p => {
+    const r = p.r, V = {PASS: ['Passed', 'ok'], WARN: ['Check', 'warn'], FAIL: ['Failed', 'crit'], LOOK: ['Look', 'info'], SKIP: ['Off', '']};
+    return `<div class="part ${r.lvl}" id="part-${p.id}">
+      <h3><span>${esc(p.name)}</span></h3>
+      ${PART_SWITCHES[p.id] && H.h && H.h.off ? `<div class="partsw">${PART_SWITCHES[p.id].map(n => { const on = !partsOff().includes(n);
+        return `<label><button class="switch small" role="switch" aria-checked="${on}" aria-label="${esc(p.name)}: ${n}" onpointerdown="partSwitch('${n}', ${!on})" onkeydown="if(event.key===' '||event.key==='Enter'){event.preventDefault();partSwitch('${n}', ${!on})}"></button>${esc(SWITCH_LABEL[n] || n)}</label>`; }).join('')}</div>` : ''}
+      <div class="strip"><span>${esc(LOOKS[r.lvl])}</span><small>${esc(r.lvl === 'ok' || r.lvl === 'nodata' ? '' : r.say.length > 70 ? '' : r.say)}</small></div>
+      <p class="where">${esc(p.where)}</p>
+      ${r.issues.map(i => `<div class="issue ${i.lvl}"><b>${esc(i.what)}</b><div class="fix">${esc(i.fix)}</div></div>`).join('')}
+      ${r.rows.length ? `<dl>${r.rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : ''}
+      ${r.action ? `<div class="row"><button class="btn" onclick="cmd('${r.action[1]}')">${esc(r.action[0])}</button></div>` : ''}
+      ${r.tests.length ? `<ul class="tests">${r.tests.map(tr => `<li><span class="badge ${(V[tr.verdict] || ['', ''])[1]}">${esc((V[tr.verdict] || [tr.verdict])[0])}</span><span><b>${esc(tr.name)}</b> ${esc(tr.detail)}</span></li>`).join('')}</ul>`
+        : p.tests.length ? '<p class="caption" style="margin:0 0 6px">No check run on it yet.</p>' : ''}
+      <details data-id="${p.id}" ${open.has(p.id) ? 'open' : ''}><summary>What this watches for</summary><ul>${p.watches.map(w => `<li>${esc(w)}</li>`).join('')}</ul></details>
+    </div>`;
+  }).join('');
+}
+
+// /controller, /health, /tests and /calibration open the same page at that tab
+if (/^\/(controller|health|tests|calibration)$/.test(location.pathname)) history.replaceState(null, '', '/#' + location.pathname.slice(1));
+route();
+ctlShow();
+start();
+</script>
+</body>
+</html>
