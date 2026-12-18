@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>models.py | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>models.py</h1>
+<p class="source-path"><code>intelligence/common/models.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="models.py source"><code data-lang="python">&quot;&quot;&quot;Shared learned rhythm and pitch samplers for heads and improvisation.&quot;&quot;&quot;
+import json
+import random
+from functools import lru_cache
+
+TICKS_PER_BEAT = 12
+TICKS_PER_BAR = 48
+MIN_PITCH = 48
+MAX_PITCH = 84
+
+def weighted_choice(counts):
+    &quot;&quot;&quot;Choose an item according to its observed counts.&quot;&quot;&quot;
+
+    if not counts:
+        raise ValueError(&quot;Cannot sample from an empty distribution.&quot;)
+
+    items = []
+    weights = []
+
+    for item, count in counts.items():
+        weight = float(count)
+
+        if weight &gt; 0:
+            items.append(item)
+            weights.append(weight)
+
+    if not items:
+        raise ValueError(&quot;Distribution contains no positive counts.&quot;)
+
+    return random.choices(items, weights=weights, k=1)[0]
+
+
+def decode_key(key):
+    try:
+        return json.loads(key)
+    except (TypeError, json.JSONDecodeError):
+        return key
+
+
+def normalize_counts(counts):
+    if not isinstance(counts, dict):
+        return {}
+
+    return {
+        str(key): value
+        for key, value in counts.items()
+        if isinstance(value, (int, float)) and value &gt; 0
+    }
+
+
+class RhythmGenerator:
+
+    LONG_NOTE_THRESHOLD_TICKS = 2 * TICKS_PER_BEAT
+    MAX_NOTE_DURATION_TICKS = 6 * TICKS_PER_BEAT
+    MAX_REST_DURATION_TICKS = 3 * TICKS_PER_BEAT
+
+    def __init__(self, model):
+
+        self.model = model
+        self.initial = model[&quot;initial_event_counts&quot;]
+        self.global_events = model[&quot;global_event_counts&quot;]
+
+        self.first_order = model[&quot;first_order_counts&quot;]
+        self.second_order = model[&quot;second_order_counts&quot;]
+
+        self.phase_events = model[&quot;phase_event_counts&quot;]
+        self.phase_first = model[&quot;phase_first_order_counts&quot;]
+        self.phase_second = model[&quot;phase_second_order_counts&quot;]
+
+        self.vocabulary = {}
+
+        for token, count in self.global_events.items():
+
+            if count &lt;= 0:
+                continue
+
+            event_type, ticks = token.split(&quot;|&quot;)
+
+            self.vocabulary[token] = {
+                &quot;type&quot;: event_type,
+                &quot;ticks&quot;: int(ticks)
+            }
+
+        if not self.vocabulary:
+            raise ValueError(&quot;Rhythm vocabulary is empty.&quot;)
+
+        self.all_durations = sorted({
+            item[&quot;ticks&quot;]
+            for item in self.vocabulary.values()
+        })
+        self.feel = None
+        self.grid_ticks = None
+        self.durations = self.all_durations
+
+    def set_feel(self, feel):
+        if feel not in {&quot;swing&quot;, &quot;straight&quot;}:
+            raise ValueError(f&quot;Unsupported rhythmic feel: {feel}&quot;)
+
+        self.feel = feel
+        self.grid_ticks = TICKS_PER_BEAT // (3 if feel == &quot;swing&quot; else 4)
+        self.durations = [
+            duration
+            for duration in self.all_durations
+            if duration % self.grid_ticks == 0
+        ]
+        if not self.durations:
+            raise ValueError(
+                f&quot;The trained rhythm model has no durations for {feel} feel.&quot;
+            )
+        self.can_fill.cache_clear()
+
+    def get_duration(self, token):
+        return self.vocabulary[token][&quot;ticks&quot;]
+
+    def decode_distribution(self, distribution):
+        return normalize_counts(distribution)
+
+    def find_dict_context(self, table, expected):
+        &quot;&quot;&quot;
+        Match JSON-serialized dictionary contexts.
+
+        This handles differences in whitespace and dictionary
+        key ordering.
+        &quot;&quot;&quot;
+
+        for key, distribution in table.items():
+
+            decoded = decode_key(key)
+
+            if isinstance(decoded, dict) and decoded == expected:
+                return self.decode_distribution(distribution)
+
+        return {}
+
+    def get_second_order(self, previous_two, previous_one):
+
+        # Training keys are JSON lists:
+        # [&quot;note|6&quot;, &quot;note|6&quot;]
+
+        key = json.dumps([previous_two, previous_one])
+
+        result = self.second_order.get(key)
+
+        if result:
+            return self.decode_distribution(result)
+
+        # Robust fallback in case serialization differs.
+        for stored_key, distribution in self.second_order.items():
+
+            decoded = decode_key(stored_key)
+
+            if decoded == [previous_two, previous_one]:
+                return self.decode_distribution(distribution)
+
+        return {}
+
+    def get_first_order(self, previous_one):
+
+        return self.decode_distribution(
+            self.first_order.get(previous_one, {})
+        )
+
+    def get_phase_events(self, phase):
+
+        return self.find_dict_context(
+            self.phase_events,
+            {&quot;phase&quot;: phase}
+        )
+
+    def get_phase_first(self, previous_one, phase):
+
+        return self.find_dict_context(
+            self.phase_first,
+            {
+                &quot;prev_one&quot;: previous_one,
+                &quot;phase&quot;: phase
+            }
+        )
+
+    def get_phase_second(self, previous_two, previous_one, phase):
+
+        return self.find_dict_context(
+            self.phase_second,
+            {
+                &quot;prev_two&quot;: previous_two,
+                &quot;prev_one&quot;: previous_one,
+                &quot;phase&quot;: phase
+            }
+        )
+
+    @lru_cache(maxsize=None)
+    def can_fill(
+        self,
+        remaining_ticks,
+        previous_was_long_note=False,
+        previous_rest_ticks=0,
+    ):
+        &quot;&quot;&quot;
+        Determine whether the remaining bar can be filled using legal
+        learned events, including the no-consecutive-long-notes constraint.
+        &quot;&quot;&quot;
+
+        if remaining_ticks == 0:
+            return True
+
+        if remaining_ticks &lt; 0:
+            return False
+
+        for event in self.vocabulary.values():
+            duration = event[&quot;ticks&quot;]
+            is_long_note = (
+                event[&quot;type&quot;] == &quot;note&quot;
+                and duration &gt; self.LONG_NOTE_THRESHOLD_TICKS
+            )
+
+            if duration % self.grid_ticks != 0:
+                continue
+            if duration &gt; remaining_ticks:
+                continue
+            if (
+                event[&quot;type&quot;] == &quot;note&quot;
+                and duration &gt; self.MAX_NOTE_DURATION_TICKS
+            ):
+                continue
+            if previous_was_long_note and is_long_note:
+                continue
+
+            consecutive_rest_ticks = (
+                previous_rest_ticks + duration
+                if event[&quot;type&quot;] == &quot;rest&quot;
+                else 0
+            )
+            if consecutive_rest_ticks &gt; self.MAX_REST_DURATION_TICKS:
+                continue
+
+            if self.can_fill(
+                remaining_ticks - duration,
+                is_long_note,
+                consecutive_rest_ticks,
+            ):
+                return True
+
+        return False
+
+    def fitting_candidates(
+        self,
+        distribution,
+        remaining_ticks,
+        previous_was_long_note=False,
+        previous_rest_ticks=0,
+    ):
+        &quot;&quot;&quot;
+        Keep only learned tokens that fit and leave a fillable
+        remainder.
+        &quot;&quot;&quot;
+
+        result = {}
+
+        for token, count in distribution.items():
+
+            if token not in self.vocabulary:
+                continue
+
+            duration = self.get_duration(token)
+            if duration % self.grid_ticks != 0:
+                continue
+
+            event_type = self.vocabulary[token][&quot;type&quot;]
+            is_long_note = (
+                event_type == &quot;note&quot;
+                and duration &gt; self.LONG_NOTE_THRESHOLD_TICKS
+            )
+            if (
+                event_type == &quot;note&quot;
+                and duration &gt; self.MAX_NOTE_DURATION_TICKS
+            ):
+                continue
+            if previous_was_long_note and is_long_note:
+                continue
+
+            consecutive_rest_ticks = (
+                previous_rest_ticks + duration
+                if event_type == &quot;rest&quot;
+                else 0
+            )
+            if consecutive_rest_ticks &gt; self.MAX_REST_DURATION_TICKS:
+                continue
+
+            if duration &gt; remaining_ticks:
+                continue
+
+            remaining = remaining_ticks - duration
+
+            if self.can_fill(
+                remaining,
+                is_long_note,
+                consecutive_rest_ticks,
+            ):
+                result[token] = count
+
+        return result
+
+    def choose_initial_event(self):
+
+        distribution = self.get_phase_events(0)
+
+        if not distribution:
+            distribution = self.initial
+
+        if not distribution:
+            distribution = self.global_events
+
+        return weighted_choice(distribution)
+
+    def choose_next_event(
+        self,
+        previous_two,
+        previous_one,
+        phase,
+        remaining_ticks,
+        previous_was_long_note=False,
+        previous_rest_ticks=0,
+    ):
+
+        # Hierarchical Markov backoff.
+        distributions = [
+            self.get_phase_second(
+                previous_two, previous_one, phase
+            ),
+            self.get_second_order(
+                previous_two, previous_one
+            ),
+            self.get_phase_first(
+                previous_one, phase
+            ),
+            self.get_first_order(previous_one),
+            self.get_phase_events(phase),
+            self.global_events
+        ]
+
+        for distribution in distributions:
+
+            candidates = self.fitting_candidates(
+                distribution,
+                remaining_ticks,
+                previous_was_long_note,
+                previous_rest_ticks,
+            )
+
+            if candidates:
+                return weighted_choice(candidates)
+
+        raise RuntimeError(
+            f&quot;Could not fill remaining {remaining_ticks} ticks &quot;
+            f&quot;at phase {phase}. No learned rhythmic combination fits.&quot;
+        )
+
+    def generate_section(self, bars):
+
+        events = []
+
+        previous_two = None
+        previous_one = None
+        previous_rest_ticks = 0
+
+        current_tick = 0
+
+        for bar in range(bars):
+
+            remaining = TICKS_PER_BAR
+
+            while remaining &gt; 0:
+
+                phase = current_tick % TICKS_PER_BAR
+                previous_was_long_note = (
+                    previous_one in self.vocabulary
+                    and self.vocabulary[previous_one][&quot;type&quot;] == &quot;note&quot;
+                    and self.get_duration(previous_one)
+                    &gt; self.LONG_NOTE_THRESHOLD_TICKS
+                )
+
+                if previous_one is None:
+                    token = self.choose_initial_event()
+
+                    candidates = self.fitting_candidates(
+                        {token: 1},
+                        remaining
+                    )
+
+                    if not candidates:
+                        token = self.choose_next_event(
+                            previous_two,
+                            previous_one,
+                            phase,
+                            remaining,
+                            previous_was_long_note,
+                            previous_rest_ticks,
+                        )
+
+                else:
+                    token = self.choose_next_event(
+                        previous_two,
+                        previous_one,
+                        phase,
+                        remaining,
+                        previous_was_long_note,
+                        previous_rest_ticks,
+                    )
+
+                duration_ticks = self.get_duration(token)
+
+                if duration_ticks &gt; remaining:
+                    raise RuntimeError(&quot;Rhythm event exceeds bar.&quot;)
+
+                event_type = self.vocabulary[token][&quot;type&quot;]
+                previous_rest_ticks = (
+                    previous_rest_ticks + duration_ticks
+                    if event_type == &quot;rest&quot;
+                    else 0
+                )
+
+                events.append({
+                    &quot;type&quot;: event_type,
+                    &quot;start_tick&quot;: current_tick,
+                    &quot;duration_ticks&quot;: duration_ticks,
+                    &quot;start&quot;: current_tick / TICKS_PER_BEAT,
+                    &quot;duration&quot;: duration_ticks / TICKS_PER_BEAT,
+                    &quot;rhythm_token&quot;: token,
+                    &quot;beat_position&quot;: (
+                        current_tick % TICKS_PER_BAR
+                    ) / TICKS_PER_BEAT,
+                    &quot;measure_number&quot;: bar + 1
+                })
+
+                previous_two = previous_one
+                previous_one = token
+
+                current_tick += duration_ticks
+                remaining -= duration_ticks
+
+        return events
+
+
+class PitchGenerator:
+
+    def __init__(self, model):
+
+        self.initial_pitch_counts = model[&quot;initial_pitch_counts&quot;]
+        self.global_intervals = model[&quot;global_interval_counts&quot;]
+
+        self.first_order = model[&quot;first_order_counts&quot;]
+        self.second_order = model[&quot;second_order_counts&quot;]
+        self.chord_first_order = model.get(&quot;chord_first_order_counts&quot;, {})
+        self.chord_second_order = model.get(&quot;chord_second_order_counts&quot;, {})
+
+    def get_global_second_order(self, previous_two, previous_one):
+
+        key = json.dumps([previous_two, previous_one])
+
+        result = self.second_order.get(key)
+
+        if result:
+            return normalize_counts(result)
+
+        for stored_key, distribution in self.second_order.items():
+
+            if decode_key(stored_key) == [previous_two, previous_one]:
+                return normalize_counts(distribution)
+
+        return {}
+
+    def get_global_first_order(self, previous_one):
+
+        return normalize_counts(
+            self.first_order.get(str(previous_one), {})
+        )
+
+    @staticmethod
+    def chord_context(chord_pitches):
+        pitch_classes = sorted({int(pitch) % 12 for pitch in chord_pitches})
+        return &quot;,&quot;.join(map(str, pitch_classes)) if pitch_classes else &quot;NO_CHORD&quot;
+
+    def get_chord_distribution(
+        self,
+        table,
+        previous_two,
+        previous_one,
+        chord_pitches,
+    ):
+        context = {
+            &quot;prev_two&quot;: previous_two,
+            &quot;prev_one&quot;: previous_one,
+            &quot;chord&quot;: self.chord_context(chord_pitches),
+        }
+        key = json.dumps(context, sort_keys=True)
+        return normalize_counts(table.get(key, {}))
+
+    def choose_initial_pitch(self, chord_pitches=None, key_pitch_classes=None):
+        weighted_pitches = {}
+        chord_pitch_classes = {
+            int(pitch) % 12 for pitch in (chord_pitches or [])
+        }
+        key_pitch_classes = set(key_pitch_classes or ())
+
+        for pitch, count in self.initial_pitch_counts.items():
+
+            pitch = int(pitch)
+
+            if not MIN_PITCH &lt;= pitch &lt;= MAX_PITCH:
+                continue
+
+            chord_bias = 1.8 if pitch % 12 in chord_pitch_classes else 1.0
+            if key_pitch_classes:
+                chord_bias *= (
+                    1.5 if pitch % 12 in key_pitch_classes else 0.35
+                )
+            weighted_pitches[pitch] = float(count) * chord_bias
+
+        if not weighted_pitches:
+            raise ValueError(
+                &quot;No initial pitches fall inside the configured range.&quot;
+            )
+
+        return weighted_choice(weighted_pitches)
+
+    def generate_melody_led_pitch(
+        self,
+        previous_pitch,
+        previous_two,
+        previous_one,
+        chord_pitches=None,
+        strong_beat=False,
+        key_pitch_classes=None,
+    ):
+        chord_pitches = chord_pitches or []
+        chord_pitch_classes = {int(pitch) % 12 for pitch in chord_pitches}
+        key_pitch_classes = set(key_pitch_classes or ())
+
+        if previous_pitch is None:
+            return self.choose_initial_pitch(
+                chord_pitches,
+                key_pitch_classes,
+            ), None
+
+        distributions = [
+            self.get_chord_distribution(
+                self.chord_second_order,
+                previous_two,
+                previous_one,
+                chord_pitches,
+            ),
+            self.get_global_second_order(previous_two, previous_one),
+            self.get_chord_distribution(
+                self.chord_first_order,
+                None,
+                previous_one,
+                chord_pitches,
+            ),
+            self.get_global_first_order(previous_one),
+            normalize_counts(self.global_intervals),
+        ]
+
+        for distribution in distributions:
+            valid = {}
+            for interval, count in distribution.items():
+                interval = int(interval)
+                pitch = previous_pitch + interval
+                if not MIN_PITCH &lt;= pitch &lt;= MAX_PITCH:
+                    continue
+
+                weight = float(count)
+                if chord_pitch_classes:
+                    if pitch % 12 in chord_pitch_classes:
+                        weight *= 1.65 if strong_beat else 1.25
+                    elif strong_beat:
+                        weight *= 0.75
+                if key_pitch_classes:
+                    pitch_class = pitch % 12
+                    if pitch_class in key_pitch_classes:
+                        weight *= 1.5
+                    elif pitch_class not in chord_pitch_classes:
+                        weight *= 0.25 if strong_beat else 0.45
+                if previous_one == 0 and interval == 0:
+                    weight *= 0.65
+                if abs(previous_one or 0) &gt; 7 and abs(interval) &gt; 7:
+                    weight *= 0.5
+                valid[interval] = weight
+
+            if valid:
+                interval = int(weighted_choice(valid))
+                return previous_pitch + interval, interval
+
+        raise RuntimeError(
+            f&quot;No valid interval from pitch {previous_pitch} &quot;
+            f&quot;within range {MIN_PITCH}-{MAX_PITCH}.&quot;
+        )
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

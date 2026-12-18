@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>digital_mixer.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>digital_mixer.c</h1>
+<p class="source-path"><code>firmware/conductor/core0_audio/digital_mixer.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="digital_mixer.c source"><code data-lang="c">/*
+ * digital_mixer.c
+ *
+ * Six-agent configurable digital PCM mixer...
+ * (1) Apply per-agent mute
+ * (2) Apply per-agent volume
+ * (3) Apply stereo pan
+ * (4) Accumulate L/R channels independently
+ * (5) Normalize and saturate to signed 16-bit PCM
+ * 
+ */
+
+#include &quot;digital_mixer.h&quot;
+
+#include &lt;stdint.h&gt;
+#include &lt;stddef.h&gt;
+
+// ========================================
+// === MIXER STATE
+// ========================================
+// Independent mixer settings for each agent
+static mixer_agent_config_t agent_config[AUDIO_NUM_AGENTS];
+
+static uint8_t active_soloist = 0xFF;
+
+static const uint16_t solo_gain[AUDIO_NUM_AGENTS] = {
+    0,       // Drums
+    0,       // Bass
+    0,       // Keys
+    394,     // Trumpet: 2 * 197
+    1280,    // Trombone: 2 * 640
+    574      // Saxophone: 2 * 287
+};
+
+void digital_mixer_set_soloist(uint8_t agent) {
+    active_soloist = agent;
+}
+
+// ========================================
+// === PCM SATURATION
+// ========================================
+// Clamp to range (min, max)
+static audio_sample_t clamp_pcm(int32_t sample) {
+    if (sample &gt; AUDIO_PCM_MAX) { return AUDIO_PCM_MAX; }
+    if (sample &lt; AUDIO_PCM_MIN) { return AUDIO_PCM_MIN; }
+    return (audio_sample_t)sample;
+}
+
+// ========================================
+// === MIXER INITIALIZATION
+// ========================================
+void digital_mixer_init(void) {
+    // Loop through # of active agents in audio_config.h
+    for (uint32_t agent = 0; agent &lt; AUDIO_NUM_AGENTS; agent++) {
+        agent_config[agent].gain    = MIXER_GAIN_UNITY;
+        agent_config[agent].pan     = MIXER_PAN_CENTER;
+        agent_config[agent].muted   = false;
+    }
+}
+
+// ========================================
+// === AGENT CONFIGURATION UPDATE
+// ========================================
+bool digital_mixer_set_agent_config(
+    uint8_t agent,
+    const mixer_agent_config_t *config
+) {
+    if (agent &gt;= AUDIO_NUM_AGENTS || config == NULL) {
+        return false;
+    }
+
+    // Validate incoming settings
+    if (config-&gt;gain &gt; MIXER_GAIN_MAX ||
+        config-&gt;pan &lt; MIXER_PAN_LEFT ||
+        config-&gt;pan &gt; MIXER_PAN_RIGHT) {
+        return false;
+    }
+
+    agent_config[agent] = *config;
+    return true;
+}
+
+// ========================================
+// === AGENT CONFIGURATION READBACK
+// ========================================
+bool digital_mixer_get_agent_config(
+    uint8_t agent,
+    mixer_agent_config_t *config
+) {
+    if (agent &gt;= AUDIO_NUM_AGENTS || config == NULL) {
+        return false;
+    }
+
+    *config = agent_config[agent];
+    return true;
+}
+
+// ========================================
+// === SIX-AGENT DIGITAL MIXING
+// ========================================
+void digital_mixer_process(
+    const audio_agent_block_t *inputs[AUDIO_NUM_AGENTS],
+    audio_stereo_block_t *output
+) {
+    if (inputs == NULL || output == NULL) {
+        return;
+    }
+
+    // Process one synchronized PCM frame at a time
+    for (uint32_t frame = 0; frame &lt; AUDIO_BLOCK_FRAMES; frame++) {
+        int32_t mixed_left  = 0;
+        int32_t mixed_right = 0;
+
+        // Accumulate individual agent signals
+        for (uint32_t agent = 0; agent &lt; AUDIO_NUM_AGENTS; agent++) {
+            // Skip unavailable or muted agents
+            if (inputs[agent] == NULL || agent_config[agent].muted) {
+                continue;
+            }
+
+            // Retrieve source PCM sample
+            int32_t sample = inputs[agent]-&gt;samples[frame];
+
+            uint16_t gain = agent_config[agent].gain;
+            if (agent == active_soloist) {
+                gain = solo_gain[agent];
+            }
+            sample = (sample * gain) / MIXER_GAIN_UNITY;
+
+            // Determine L / R pan attenuation
+            int32_t pan         = agent_config[agent].pan;
+            int32_t left_gain   = 100;
+            int32_t right_gain  = 100;
+
+            if      (pan &gt; 0) { left_gain  = 100 - pan; }   // Positive pan attenuates left
+            else if (pan &lt; 0) { right_gain = 100 + pan; }   // Negative pan attenuates right
+
+            // Route each agent into stereo channels
+            mixed_left  += (sample * left_gain ) / 100;
+            mixed_right += (sample * right_gain) / 100;
+        }
+        
+        // Fixed normalization;
+        // (prevents overflow when all six agents reach max amp)
+        // ±32768 * 6 agents = ±196608 &gt;&gt; 2^16
+        mixed_left  /= AUDIO_NUM_AGENTS;
+        mixed_right /= AUDIO_NUM_AGENTS;
+
+        // Saturate &amp; write stereo PCM output
+        output-&gt;frames[frame].left  = clamp_pcm(mixed_left);
+        output-&gt;frames[frame].right = clamp_pcm(mixed_right);
+    }
+}</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

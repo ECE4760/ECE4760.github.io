@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pitch_generator.c | pAI</title>
+<link rel="stylesheet" href="../../../../../../style.css">
+<link rel="stylesheet" href="../../../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>pitch_generator.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/intelligence/generation/pitch_generator.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="pitch_generator.c source"><code data-lang="c">/*
+ * pitch_generator.c
+ *
+ * Markov-based melodic pitch &amp; interval generations shared by 
+ * preliminary and harmonic melody generation.
+ *
+ * Responsibilities...
+ *  &gt; Initial absolute pitch selection
+ *  &gt; Hierarchical interval context backoff
+ *  &gt; Chord &amp; tonal center conditioning
+ *  &gt; Strong / weak beat weighting
+ *  &gt; Pitch range &amp; melodic contour constraints
+ *  &gt; Melodic interval history
+ *
+ * Embedded adaptations...
+ *  &gt; Integer-based weighting
+ *  &gt; Pitch-class mask comparisons
+ *  &gt; Shared preliminary / conditioned selection engine
+ *
+ * Dependencies...
+ *  &gt; melody_model: learned pitch &amp; interval distributions
+ *  &gt; chord_progression: active harmonic context
+ *  &gt; markov: context lookup &amp; random selection
+ *
+ * ChatGPT-assisted C translation &amp; embedded adaptation of
+ * PitchGenerator in original generate_combined_melody.py
+ * 
+ */
+
+#include &quot;pitch_generator.h&quot;
+#include &quot;melody_model.h&quot;
+#include &quot;chord_progression.h&quot;
+
+#include &lt;stddef.h&gt;
+#include &lt;string.h&gt;
+#include &lt;stdlib.h&gt;
+
+#define NC MARKOV_NO_CONTEXT
+#define BEAT MUSIC_TICKS_PER_QUARTER
+
+// ========================================
+// === MELODY PITCH CONTEXT
+// ========================================
+// Zero masks indicate unrestricted preliminary generation
+typedef struct {
+    uint16_t chord_mask;
+    uint16_t key_mask;
+    bool strong_beat;
+    uint8_t minimum;
+    uint8_t maximum;
+} pitch_context_t;
+
+// ========================================
+// === MELODY PITCH WEIGHTING
+// ========================================
+// ChatGPT-assisted translation of Python pitch weighting...
+// Percentage-based integer factors retain original biases
+static uint32_t pitch_weight(
+    const markov_outcome_t *outcome,
+    const pitch_history_t *history,
+    const pitch_context_t *context
+) {
+    bool initial = history-&gt;previous_pitch == NC;
+    int16_t pitch = initial
+        ? outcome-&gt;value
+        : history-&gt;previous_pitch + outcome-&gt;value;
+
+    if (pitch &lt; context-&gt;minimum ||
+        pitch &gt; context-&gt;maximum) {
+        return 0;
+    }
+
+    uint16_t bit = 1u &lt;&lt; (pitch % 12);
+    bool chord_tone = (context-&gt;chord_mask &amp; bit) != 0;
+    bool key_tone = (context-&gt;key_mask &amp; bit) != 0;
+
+    // Scale weights to retain fractional adjustments
+    uint32_t weight = (uint32_t)outcome-&gt;weight * 100;
+
+    // === Initial pitch weighting ===
+    if (initial) {
+        if (chord_tone) {
+            weight = weight * 180 / 100;
+        }
+        if (context-&gt;key_mask) {
+            weight = weight * (key_tone ? 150 : 35) / 100;
+        }
+
+        return weight;
+    }
+
+    // === Harmonic weighting ===
+    if (context-&gt;chord_mask) {
+        if (chord_tone) {
+            weight = weight * (context-&gt;strong_beat ? 165 : 125) / 100;
+        } else if (context-&gt;strong_beat) {
+            weight = weight * 75 / 100;
+        }
+    }
+
+    // === Tonal center weighting ===
+    if (context-&gt;key_mask) {
+        if (key_tone) {
+            weight = weight * 150 / 100;
+        } else if (!chord_tone) {
+            weight = weight * (context-&gt;strong_beat ? 25 : 45) / 100;
+        }
+    }
+
+    // === Melodic contour weighting ===
+    int16_t interval = outcome-&gt;value;
+    if ((history-&gt;previous_one == 0) &amp;&amp; ( interval == 0)) {
+        weight = weight * 65 / 100;
+    }
+    if ((history-&gt;previous_one != NC) &amp;&amp;
+        (abs(history-&gt;previous_one) &gt; 7) &amp;&amp;
+        (abs(interval) &gt; 7)) {
+        weight = weight * 50 / 100;
+    }
+
+    // Preserve nonzero learned candidates
+    return weight ? weight : 1;
+}
+
+// ========================================
+// === FILTERED PITCH SELECTION
+// ========================================
+static bool pitch_sample_interval(
+    const markov_table_t *table,
+    markov_rng_t *rng,
+    int16_t c0,
+    int16_t c1,
+    int16_t c2,
+    const pitch_history_t *history,
+    const pitch_context_t *context,
+    int16_t *selected
+) {
+    const markov_context_t *ctx =
+        markov_find_context(table, c0, c1, c2);
+    if (!ctx) return false;
+
+    const markov_outcome_t *outcomes =
+        &amp;table-&gt;outcomes[ctx-&gt;offset];
+
+    uint32_t total = 0;
+    for (uint16_t i = 0; i &lt; ctx-&gt;count; i++) {
+        total += pitch_weight(
+            &amp;outcomes[i], history, context
+        );
+    }
+    if (!total) return false;
+
+    uint32_t choice = markov_random_bounded(rng, total);
+    for (uint16_t i = 0; i &lt; ctx-&gt;count; i++) {
+        uint32_t weight = pitch_weight(
+            &amp;outcomes[i], history, context
+        );
+
+        if (choice &lt; weight) {
+            *selected = outcomes[i].value;
+            return true;
+        }
+        choice -= weight;
+    }
+
+    return false;
+}
+
+// ========================================
+// === MELODY MARKOV BACKOFF
+// ========================================
+// Same hierarchy used during preliminary &amp; harmonic generation 
+// (only conditioning masks differ)
+static bool pitch_next(
+    markov_rng_t *rng,
+    const pitch_history_t *history,
+    const pitch_context_t *context,
+    int16_t *selected
+) {
+    int16_t p2 = history-&gt;previous_two;
+    int16_t p1 = history-&gt;previous_one;
+
+    int16_t chord = context-&gt;chord_mask;
+
+    // Initial absolute pitch
+    if (history-&gt;previous_pitch == NC) {
+        return pitch_sample_interval(
+            &amp;melody_model_initial_pitches,
+            rng, NC, NC, NC,
+            history, context, selected
+        );
+    }
+
+    // Chord-conditioned second order
+    if ((p2 != NC) &amp;&amp; (p1 != NC)) {
+        if (pitch_sample_interval(
+            &amp;melody_model_chord_second_order,
+            rng, chord, p2, p1,
+            history, context, selected
+        )) return true;
+
+        if (pitch_sample_interval(
+            &amp;melody_model_second_order,
+            rng, p2, p1, NC,
+            history, context, selected
+        )) return true;
+    }
+
+    // First-order backoff
+    if (p1 != NC) {
+        if (pitch_sample_interval(
+            &amp;melody_model_chord_first_order,
+            rng, chord, p1, NC,
+            history, context, selected
+        )) return true;
+
+        if (pitch_sample_interval(
+            &amp;melody_model_first_order,
+            rng, p1, NC, NC,
+            history, context, selected
+        )) return true;
+    }
+
+    // Global interval backoff
+    return pitch_sample_interval(
+        &amp;melody_model_global_intervals,
+        rng, NC, NC, NC,
+        history, context, selected
+    );
+}
+
+// ========================================
+// === UPDATE PITCH HISTORY
+// ========================================
+void pitch_history_push(
+    pitch_history_t *history,
+    int16_t pitch
+) {
+    if (history-&gt;previous_pitch != NC) {
+        history-&gt;previous_two = history-&gt;previous_one;
+        history-&gt;previous_one = pitch - history-&gt;previous_pitch;
+    }
+
+    history-&gt;previous_pitch = pitch;
+}
+
+// ========================================
+// === ASSIGN SECTION PITCHES
+// ========================================
+// NULL progression indicates preliminary generation;
+// otherwise condition each pitch on active harmony
+bool generate_section_pitches(
+    melody_section_t *section,
+    markov_rng_t *rng,
+    pitch_history_t *history,
+    const chord_progression_t *progression,
+    uint32_t section_offset,
+    uint16_t key_mask
+) {
+    for (uint16_t i = 0; i &lt; section-&gt;event_count; i++) {
+        melody_event_t *event = &amp;section-&gt;events[i];
+        if (event-&gt;pitch == MELODY_REST) continue;
+
+        pitch_context_t context = {
+            .minimum = MELODY_MIN_PITCH, .maximum = MELODY_MAX_PITCH,
+            .chord_mask = 0,
+            .key_mask = key_mask,
+            .strong_beat = event-&gt;start_tick % BEAT == 0
+        };
+
+        if (progression) {
+            const chord_t *chord = chord_at_tick(
+                progression,
+                section_offset + event-&gt;start_tick
+            );
+            if (!chord) return false;
+
+            context.chord_mask = chord-&gt;pitch_mask;
+        }
+
+        int16_t selected;
+        if (!pitch_next(rng, history, &amp;context, &amp;selected)) {
+            return false;
+        }
+
+        int16_t pitch = (history-&gt;previous_pitch == NC)
+                        ? selected
+                        : history-&gt;previous_pitch + selected;
+
+        event-&gt;pitch = (uint8_t)pitch;
+        pitch_history_push(history, pitch);
+    }
+
+    return true;
+}
+
+// ========================================
+// === PRELIMINARY PITCH GENERATION
+// ========================================
+// Preserve original interface &amp; independent section history
+bool generate_pitches(
+    melody_section_t *section,
+    markov_rng_t *rng
+) {
+    pitch_history_t history = {
+        .previous_pitch = NC,
+        .previous_two = NC,
+        .previous_one = NC
+    };
+
+    return generate_section_pitches(
+        section, rng, &amp;history, NULL, 0, 0
+    );
+}
+
+// Same trained hierarchy, constrained directly to the horn's register.
+bool pitch_choose_in_range(markov_rng_t *rng, const pitch_history_t *history,
+    uint16_t chord_mask, uint16_t key_mask, bool strong_beat,
+    uint8_t minimum, uint8_t maximum, uint8_t *pitch) {
+    if (!rng || !history || !pitch || minimum &gt; maximum || maximum &gt; 127) return false;
+    pitch_context_t context = {.chord_mask=chord_mask, .key_mask=key_mask,
+        .strong_beat=strong_beat, .minimum=minimum, .maximum=maximum};
+    int16_t selected;
+    if (!pitch_next(rng, history, &amp;context, &amp;selected)) return false;
+    int16_t value = history-&gt;previous_pitch == NC ? selected : history-&gt;previous_pitch + selected;
+    *pitch = (uint8_t)value;
+    return true;
+}
+</code></pre>
+</main>
+<script src="../../../../../source_view.js"></script>
+</body>
+</html>

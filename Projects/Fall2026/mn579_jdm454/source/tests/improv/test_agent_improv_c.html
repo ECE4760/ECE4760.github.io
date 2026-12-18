@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>test_agent_improv.c | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>test_agent_improv.c</h1>
+<p class="source-path"><code>tests/improv/test_agent_improv.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="test_agent_improv.c source"><code data-lang="c">// Production agent command/scheduler simulation with real flash Markov tables.
+#include &lt;assert.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+#include &lt;time.h&gt;
+#include &quot;agent_control.h&quot;
+#include &quot;agent_i2c.h&quot;
+#include &quot;performance_rules.h&quot;
+#include &quot;timing.h&quot;
+
+static agent_control_t control;
+static i2c_packet_t incoming, response;
+static bool pending;
+bool agent_i2c_receive_packet(i2c_packet_t *p) {
+    if (!pending) return false;
+    *p=incoming; pending=false; return true;
+}
+bool agent_i2c_publish_response(const i2c_packet_t *p) {response=*p; return true;}
+static void send_packet(void) {pending=true; agent_control_poll(&amp;control); assert(!pending);}
+static void command(uint8_t cmd, uint8_t length) {
+    memset(&amp;incoming,0,sizeof(incoming));
+    incoming.version=I2C_PROTOCOL_VERSION; incoming.command=cmd;
+    incoming.sequence=11; incoming.length=length;
+}
+static void acknowledged(void) {
+    if (response.command!=CMD_ACK) fprintf(stderr,&quot;NACK cmd=%u result=%u\n&quot;,response.payload[0],response.payload[1]);
+    assert(response.command==CMD_ACK &amp;&amp; response.sequence==11 &amp;&amp; response.payload[1]==I2C_RESULT_OK);
+}
+static void load_head(void) {
+    uint16_t id=1, count=256;
+    uint32_t ticks=HEAD_TOTAL_TICKS;
+    command(CMD_LOAD_BEGIN,8);
+    memcpy(incoming.payload,&amp;id,2); memcpy(incoming.payload+2,&amp;ticks,4); memcpy(incoming.payload+6,&amp;count,2);
+    send_packet(); acknowledged();
+    for (uint16_t i=0;i&lt;128;i++) {
+        head_event_t events[2]={
+            {.tick=i*480u,.note_id=i+1,.type=HEAD_EVENT_NOTE_ON,.pitch=60+(i%7),.velocity=88},
+            {.tick=(i+1)*480u-1,.note_id=i+1,.type=HEAD_EVENT_NOTE_OFF,.pitch=60+(i%7)}
+        };
+        command(CMD_LOAD_DATA,2+sizeof(events));
+        uint16_t index=2*i; memcpy(incoming.payload,&amp;index,2); memcpy(incoming.payload+2,events,sizeof(events));
+        send_packet(); acknowledged();
+    }
+    command(CMD_LOAD_END,2); memcpy(incoming.payload,&amp;id,2); send_packet(); acknowledged();
+    assert(control.status==AGENT_STATUS_READY);
+    assert(control.head_player.merge_repeated_notes == (AGENT_INSTRUMENT_ID&gt;=3));
+}
+static void load_context(uint32_t seed, music_feel_t feel) {
+    command(CMD_SET_CONTEXT,9);
+    uint16_t mask=0xab5, count=32;
+    memcpy(incoming.payload,&amp;seed,4); memcpy(incoming.payload+4,&amp;mask,2);
+    incoming.payload[6]=feel; memcpy(incoming.payload+7,&amp;count,2);
+    send_packet(); acknowledged();
+    // Reject out-of-order data rather than accepting an incomplete harmony.
+    command(CMD_CONTEXT_CHORDS,11);
+    uint16_t bad=1; memcpy(incoming.payload,&amp;bad,2); send_packet();
+    assert(response.command==CMD_NACK);
+    for (uint16_t i=0;i&lt;32;i++) {
+        command(CMD_CONTEXT_CHORDS,11); memcpy(incoming.payload,&amp;i,2);
+        uint32_t tick=1920u*i; uint16_t duration=1920, chordmask=0x91;
+        memcpy(incoming.payload+2,&amp;tick,4); memcpy(incoming.payload+6,&amp;duration,2);
+        memcpy(incoming.payload+8,&amp;chordmask,2); incoming.payload[10]=0;
+        send_packet(); acknowledged();
+    }
+    command(CMD_CONTEXT_END,0); send_packet(); acknowledged();
+    assert(control.improv.ready);
+    assert(!control.improv.player.merge_repeated_notes);
+    uint32_t rest=0; int previous=-1;
+    const int lows[]={60,43,55}, highs[]={82,67,79};
+    const unsigned profile=AGENT_INSTRUMENT_ID&gt;=3 ? AGENT_INSTRUMENT_ID-3 : 0;
+    for (uint16_t i=0;i&lt;control.improv.track.event_count;i+=2) {
+        // Sorted monophonic track: ON, OFF, ON, OFF (no ties overlap).
+        const head_event_t *on=&amp;control.improv.events[i], *off=&amp;control.improv.events[i+1];
+        assert(on-&gt;type==HEAD_EVENT_NOTE_ON &amp;&amp; off-&gt;type==HEAD_EVENT_NOTE_OFF);
+        assert(on-&gt;note_id==off-&gt;note_id &amp;&amp; off-&gt;tick&gt;on-&gt;tick);
+        assert(on-&gt;pitch&gt;=lows[profile] &amp;&amp; on-&gt;pitch&lt;=highs[profile]);
+        assert(on-&gt;pitch!=previous); previous=on-&gt;pitch;
+        assert(on-&gt;tick&gt;=rest &amp;&amp; on-&gt;tick-rest&lt;=480);
+        rest=off-&gt;tick+((off-&gt;tick+1==HEAD_TOTAL_TICKS) ? 1 : 0);
+    }
+    assert(HEAD_TOTAL_TICKS-rest&lt;=480);
+}
+
+int main(void) {
+    agent_control_init(&amp;control);
+    load_head();
+    if (AGENT_INSTRUMENT_ID&gt;=3) {
+        for (unsigned feel=1;feel&lt;=2;feel++) for (unsigned seed=1;seed&lt;=20;seed++) {
+            load_context(seed,(music_feel_t)feel);
+        }
+        // Determinism after a fresh context, with no retained generation state.
+        load_context(42,MUSIC_FEEL_SWING);
+        static head_event_t saved[IMPROV_EVENT_CAPACITY];
+        uint16_t n=control.improv.track.event_count;
+        memcpy(saved,control.improv.events,n*sizeof(*saved));
+        load_context(42,MUSIC_FEEL_SWING);
+        assert(n==control.improv.track.event_count &amp;&amp; !memcmp(saved,control.improv.events,n*sizeof(*saved)));
+    }
+    command(CMD_START_AT,10); uint16_t tempo=300;
+    memcpy(incoming.payload+8,&amp;tempo,2); send_packet();
+    assert(control.status==AGENT_STATUS_PREPARING);
+    agent_control_start_prepared(&amp;control,I2C_RESULT_OK); acknowledged();
+    uint64_t chorus; assert(music_ticks_to_samples(HEAD_TOTAL_TICKS,tempo,&amp;chorus));
+    control.current_mode=AGENT_MODE_HEAD; control.section_end_sample=chorus;
+    event_scheduler_t scheduler; event_scheduler_init(&amp;scheduler);
+    uint64_t render_sample=0;
+    unsigned prepared=0, active[HEAD_MAX_NOTES_PER_TRACK+1]={0}, note_count[7]={0};
+    for (uint64_t sample=0;sample&lt;7*chorus;sample+=48) {
+        unsigned current=(unsigned)(sample/chorus);
+        if (sample&gt;=current*chorus+4800 &amp;&amp; prepared==current) {
+            command(CMD_PREPARE_SECTION,9);
+            uint64_t next=(current+1)*chorus;
+            memcpy(incoming.payload,&amp;next,8);
+            incoming.payload[8]=performance_agent_mode(performance_section_for_chorus(current+1,true),
+                performance_soloist_for_chorus(current+1,true),(instrument_id_t)AGENT_INSTRUMENT_ID);
+            send_packet(); acknowledged(); prepared++;
+        }
+        control.submitted_samples=sample;
+        assert(agent_control_schedule(&amp;control,&amp;scheduler,sample+960,chorus));
+        uint64_t render_end=sample+240;
+        while (render_sample&lt;render_end) {
+            musical_event_t event;
+            while (event_scheduler_pop_due(&amp;scheduler,render_sample,&amp;event)) {
+                if (event.type==MUSICAL_EVENT_NOTE_ON) {
+                    unsigned section=(unsigned)(event.sample_time/chorus);
+                    assert(section&lt;7);
+                    agent_mode_t expected=performance_agent_mode(performance_section_for_chorus(section,true),
+                        performance_soloist_for_chorus(section,true),(instrument_id_t)AGENT_INSTRUMENT_ID);
+                    assert(expected!=AGENT_MODE_SILENT);
+                    uint16_t id=event.data.note_on.note_id;
+                    assert(!active[id]); active[id]=1; note_count[section]++;
+                } else {
+                    uint16_t id=event.data.note_off.note_id;
+                    assert(active[id]); active[id]=0;
+                }
+            }
+            render_sample++;
+        }
+    }
+    for (unsigned i=0;i&lt;=HEAD_MAX_NOTES_PER_TRACK;i++) assert(active[i]==0);
+    for (unsigned section=0;section&lt;7;section++) {
+        agent_mode_t expected=performance_agent_mode(performance_section_for_chorus(section,true),
+            performance_soloist_for_chorus(section,true),(instrument_id_t)AGENT_INSTRUMENT_ID);
+        assert((note_count[section]&gt;0)==(expected!=AGENT_MODE_SILENT));
+    }
+    assert(scheduler.late_events==0 &amp;&amp; scheduler.rejected_events==0);
+    assert(control.current_mode==AGENT_MODE_SILENT);
+    printf(&quot;PASS: agent %u: context validation, generation, seven section handoffs, silence, paired events, no late notes\n&quot;,AGENT_INSTRUMENT_ID);
+}
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

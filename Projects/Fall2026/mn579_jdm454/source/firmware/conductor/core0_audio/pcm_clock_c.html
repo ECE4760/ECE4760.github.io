@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pcm_clock.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>pcm_clock.c</h1>
+<p class="source-path"><code>firmware/conductor/core0_audio/pcm_clock.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="pcm_clock.c source"><code data-lang="c">
+/*
+ * pcm_clock.c
+ *
+ * Conductor PIO synchronous PCM clock generator...
+ *  (1) Configure BCLK / FSYNC GPIOs
+ *  (2) Load PIO clock generation program
+ *  (3) Configure clock frequency
+ *  (4) Enable / disable clock output
+ * 
+ */
+
+#include &quot;pcm_clock.h&quot;
+
+#include &quot;pico/stdlib.h&quot;
+#include &quot;hardware/pio.h&quot;
+#include &quot;hardware/clocks.h&quot;
+
+#include &quot;pcm_protocol.h&quot;
+#include &quot;pio_audio.pio.h&quot;
+
+// ========================================
+// === PIO CLOCK CONFIGURATION
+// ========================================
+// Rather than occupying all the time,
+// note that state machine isn't assigned until init
+static PIO clock_pio = pio0;
+static int clock_sm = -1;
+static uint clock_offset;
+
+// ========================================
+// === PCM CLOCK INITIALIZATION
+// ========================================
+bool pcm_clock_init(void) {
+    // Reserve unused state machine
+    clock_sm = pio_claim_unused_sm(clock_pio, false);
+    if (clock_sm &lt; 0) { return false; }
+
+    // Load PIO clock generation instructions
+    uint offset = pio_add_program(clock_pio, &amp;pcm_clock_program);
+    clock_offset = offset;
+
+    // Assign GPIO2 / GPIO3 --&gt; PIO
+    pio_gpio_init(clock_pio, PCM_PIN_BCLK);
+    pio_gpio_init(clock_pio, PCM_PIN_FSYNC);
+
+    // Configure both as outputs
+    pio_sm_set_consecutive_pindirs(
+        clock_pio,      // PIO instance (pio0, pio1, ...)
+        clock_sm,       // State machine index (0-3)
+        PCM_PIN_BCLK,   // First GPIO pin number
+        2,              // # pins to update (adds to first GPIO pin number)
+        true            // Pin direction (true = output)
+    );
+
+    // Load program configuration
+    pio_sm_config config = pcm_clock_program_get_default_config(offset);
+    // Side-set ctrls consecutive GPIO2 / GPIO3
+    sm_config_set_sideset_pins(&amp;config, PCM_PIN_BCLK);
+
+    // Config required state machine execution frequency...
+    //  &gt; 48kHz FSYNC // 768kHz BCLK
+    //  &gt; 32 PIO cycles per 16-bit PCM frame
+    // ------------
+    // pio_f = fsync_f * 32     =&gt; 48kHz * 32     = 1,536,000 Hz; 
+    // clk_d = sys_f / pio_f    =&gt; 150MHz / pio_f = 97.65625
+    // ------------
+    // clk config   --&gt; 1.536MHz    (1  PIO cycles/period)
+    // BCLK         --&gt; 768kHz      (2  &quot;               &quot;)
+    // FSYNC        --&gt; 48kHz       (32 &quot;               &quot;)
+    const float pio_frequency = (float)(PCM_FSYNC_HZ * 32u);
+    const float clock_divider = (float)clock_get_hz(clk_sys) / pio_frequency;
+    sm_config_set_clkdiv(&amp;config, clock_divider);
+
+    // Configure state machine without starting
+    pio_sm_init(clock_pio, clock_sm, offset, &amp;config);
+
+    // Hold both PCM clocks LOW until performance begins
+    pio_sm_set_pins_with_mask(
+        clock_pio,
+        clock_sm,
+        0,
+        (1u &lt;&lt; PCM_PIN_BCLK) |
+        (1u &lt;&lt; PCM_PIN_FSYNC)
+    );
+    
+    return true;
+}
+
+// ========================================
+// === START PCM CLOCK GENERATION
+// ========================================
+void pcm_clock_start(void) {
+    // No state machine reserved / assigned
+    if (clock_sm &lt; 0) { return; }
+    pio_sm_set_enabled(clock_pio, clock_sm, true);
+}
+
+// ========================================
+// === STOP PCM CLOCK GENERATION
+// ========================================
+void pcm_clock_stop(void) {
+    // No state machine reserved / assigned
+    if (clock_sm &lt; 0) { return; }
+    pio_sm_set_enabled(clock_pio, clock_sm, false);
+    pio_sm_restart(clock_pio, clock_sm);
+    pio_sm_clkdiv_restart(clock_pio, clock_sm);
+    pio_sm_exec(clock_pio, clock_sm, pio_encode_jmp(clock_offset));
+    pio_sm_set_pins_with_mask(clock_pio, clock_sm, 0,
+        (1u &lt;&lt; PCM_PIN_BCLK) | (1u &lt;&lt; PCM_PIN_FSYNC));
+}
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

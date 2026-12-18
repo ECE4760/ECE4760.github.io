@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chord_types.h | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>chord_types.h</h1>
+<p class="source-path"><code>firmware/system/music/chord_types.h</code></p>
+<pre class="source-pre" tabindex="0" aria-label="chord_types.h source"><code data-lang="c">/*
+ * chord_types.h
+ *
+ * Shared chord progression representation independent of
+ * cnductor's trained chord model...
+ *  &gt; Absolute root &amp; bass pitch classes
+ *  &gt; 12-bit harmonic pitch-class mask
+ *  &gt; Position on musical tick timeline
+ *
+ */
+
+#ifndef CHORD_TYPES_H
+#define CHORD_TYPES_H
+
+#include &lt;stdint.h&gt;
+#include &lt;stdbool.h&gt;
+
+#include &quot;music_types.h&quot;
+
+// ========================================
+// === CHORD CONFIGURATION
+// ========================================
+#define CHORD_PITCH_CLASS_COUNT 12
+#define CHORD_PITCH_CLASS_MASK  0x0FFFu
+
+// Max chord changes in one stored head
+#define CHORD_PROGRESSION_MAX_CHORDS 512
+
+// Harmonic classification derived from trained chord quality.
+#define CHORD_FLAG_MINOR      (1u &lt;&lt; 0)
+#define CHORD_FLAG_DIMINISHED (1u &lt;&lt; 1)
+
+// ========================================
+// === CHORD REPRESENTATION
+// ========================================
+typedef struct {
+    uint32_t start_tick;       // Relative to head start
+    uint32_t duration_ticks;
+
+    uint16_t pitch_mask;       // Absolute pitch classes
+    uint8_t root;              // Root pitch class (0-11)
+    uint8_t bass;              // Bass pitch class (0-11)
+    uint8_t quality_flags;
+} chord_t;
+
+_Static_assert(
+    sizeof(chord_t) == 16,
+    &quot;Unexpected chord_t size&quot;
+);
+
+// ========================================
+// === CHORD PROGRESSION
+// ========================================
+typedef struct {
+    chord_t *chords;           // Caller-owned chord storage
+    uint16_t chord_count;
+    uint32_t duration_ticks;
+} chord_progression_t;
+
+// ========================================
+// === CHORD MEMBERSHIP
+// ========================================
+// Check whether MIDI note belongs to harmonic context
+static inline bool chord_contains_pitch(
+    const chord_t *chord,
+    uint8_t pitch
+) {
+    return (chord-&gt;pitch_mask &amp;
+        (1u &lt;&lt; (pitch % CHORD_PITCH_CLASS_COUNT))) != 0;
+}
+
+// ========================================
+// === PITCH-CLASS MASK TRANSPOSITION
+// ========================================
+// Rotate 12-bit interval mask by n semitones AND wrap
+// overflowing bits back to lower pitch classes
+static inline uint16_t chord_transpose_mask(
+    uint16_t mask,
+    uint8_t semitones
+) {
+    uint8_t shift = semitones % CHORD_PITCH_CLASS_COUNT;
+    uint32_t bits = mask &amp; CHORD_PITCH_CLASS_MASK;
+
+    return (uint16_t)(((bits &lt;&lt; shift) |
+           (bits &gt;&gt; (CHORD_PITCH_CLASS_COUNT - shift)))
+            &amp; CHORD_PITCH_CLASS_MASK
+    );
+}
+
+#endif</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

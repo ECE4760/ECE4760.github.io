@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>head_arrangement.c | pAI</title>
+<link rel="stylesheet" href="../../../../../../style.css">
+<link rel="stylesheet" href="../../../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>head_arrangement.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/intelligence/arrangement/head_arrangement.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="head_arrangement.c source"><code data-lang="c">
+/*
+ * head_arrangement.c
+ *
+ * Common instrument track construction &amp; event organization
+ * connect musical generation with agent playback;
+ *
+ * Responsibilities...
+ *  &gt; Convert generated notes to paired head events
+ *  &gt; Assign unique track-local note identifiers
+ *  &gt; Enforce event capacity &amp; timeline boundaries
+ *  &gt; Order events for sequential agent playback
+ *
+ * Design...
+ *  &gt; Direct construction in caller-owned event storage
+ *  &gt; No dynamic allocation or intermediate note buffers
+ *  &gt; Shared by all six instrument arrangement modules
+ *
+ */
+
+#include &quot;head_arrangement.h&quot;
+
+// ========================================
+// === ADD TRACK NOTE
+// ========================================
+bool head_track_add_note(
+    head_track_t *track,
+    uint16_t capacity,
+    uint32_t head_ticks,
+    uint32_t start_tick,
+    uint32_t duration_ticks,
+    uint8_t pitch,
+    uint8_t velocity,
+    articulation_t articulation
+) {
+    if (!track || !track-&gt;events || 
+        (duration_ticks == 0) || (pitch &gt; 127) || 
+        (velocity == 0) || (velocity &gt; 127) ||
+        ((unsigned)articulation &gt; ARTICULATION_ACCENT)) {
+        return false;
+    }
+
+    // Each note requires two event records
+    if ((capacity &gt; HEAD_MAX_EVENTS_PER_TRACK) ||
+        (track-&gt;event_count % 2 != 0) ||
+        ((uint32_t)track-&gt;event_count + 2 &gt; capacity)) {
+        return false;
+    }
+
+    // Prevent notes exceeding head boundaries
+    if ((start_tick &gt;= head_ticks) ||
+        (duration_ticks &gt; (head_ticks - start_tick))) {
+        return false;
+    }
+
+    // Keep NOTE_OFF within active head timeline
+    uint32_t end_tick = start_tick + duration_ticks;
+    if (end_tick == head_ticks) end_tick--;
+    if (end_tick &lt;= start_tick) return false;
+
+    // Unique identifier shared by NOTE_ON &amp; NOTE_OFF
+    uint16_t note_id = track-&gt;event_count / 2 + 1;
+
+    track-&gt;events[track-&gt;event_count++] =
+        (head_event_t) {
+            .tick = start_tick,
+            .note_id = note_id,
+            .type = HEAD_EVENT_NOTE_ON,
+            .pitch = pitch,
+            .velocity = velocity,
+            .articulation = articulation
+        };
+
+    track-&gt;events[track-&gt;event_count++] =
+        (head_event_t) {
+            .tick = end_tick,
+            .note_id = note_id,
+            .type = HEAD_EVENT_NOTE_OFF,
+            .pitch = pitch,
+            .velocity = 0,
+            .articulation = articulation
+        };
+
+    return true;
+}
+
+// ========================================
+// === EVENT ORDERING
+// ========================================
+static bool event_precedes(
+    const head_event_t *a,
+    const head_event_t *b
+) {
+    if (a-&gt;tick != b-&gt;tick) {
+        return a-&gt;tick &lt; b-&gt;tick;
+    }
+
+    // Release existing notes before new attacks
+    if (a-&gt;type != b-&gt;type) {
+        return a-&gt;type == HEAD_EVENT_NOTE_OFF;
+    }
+
+    return a-&gt;note_id &lt; b-&gt;note_id;
+}
+
+// ========================================
+// === SORT TRACK EVENTS
+// ========================================
+// Insertion sort; 
+// generated events already chronological before sorting
+void head_track_sort(head_track_t *track) {
+    if (!track || !track-&gt;events) return;
+
+    for (uint16_t i = 1; i &lt; track-&gt;event_count; i++) {
+        head_event_t event = track-&gt;events[i];
+
+        uint16_t j = i;
+        while ((j &gt; 0) &amp;&amp; 
+            event_precedes(&amp;event, &amp;track-&gt;events[j - 1])) 
+        {
+            track-&gt;events[j] = track-&gt;events[j - 1];
+            j--;
+        }
+
+        track-&gt;events[j] = event;
+    }
+}</code></pre>
+</main>
+<script src="../../../../../source_view.js"></script>
+</body>
+</html>

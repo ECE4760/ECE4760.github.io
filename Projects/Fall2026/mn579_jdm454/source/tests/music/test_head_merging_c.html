@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>test_head_merging.c | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>test_head_merging.c</h1>
+<p class="source-path"><code>tests/music/test_head_merging.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="test_head_merging.c source"><code data-lang="c">#include &lt;assert.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+#include &quot;head_player.h&quot;
+#include &quot;timing.h&quot;
+#include &quot;performance_config.h&quot;
+
+static head_event_t events[20];
+static head_track_t track={.instrument=INSTRUMENT_TRUMPET,.events=events};
+static head_player_t player;
+static event_scheduler_t scheduler;
+
+static void note(unsigned index, uint32_t start, uint32_t duration, uint8_t pitch) {
+    events[2*index]=(head_event_t){.tick=start,.note_id=index+1,.type=HEAD_EVENT_NOTE_ON,.pitch=pitch,.velocity=105};
+    events[2*index+1]=(head_event_t){.tick=start+duration,.note_id=index+1,.type=HEAD_EVENT_NOTE_OFF,.pitch=pitch};
+}
+static void prepare(unsigned notes, bool merge, uint32_t end) {
+    track.event_count=notes*2;
+    assert(head_player_init(&amp;player,&amp;track,end));
+    player.merge_repeated_notes=merge;
+    event_scheduler_init(&amp;scheduler);
+    assert(head_player_start(&amp;player,1000,120));
+}
+static unsigned attacks(void) {
+    head_player_schedule(&amp;player,&amp;scheduler,UINT64_MAX);
+    assert(head_player_finished(&amp;player) &amp;&amp; !head_player_failed(&amp;player));
+    musical_event_t event; unsigned on=0,off=0,active[11]={0};
+    while (event_scheduler_pop_due(&amp;scheduler,UINT64_MAX,&amp;event)) {
+        if (event.type==MUSICAL_EVENT_NOTE_ON) {on++;assert(!active[event.data.note_on.note_id]);active[event.data.note_on.note_id]=1;}
+        else {off++;assert(active[event.data.note_off.note_id]);active[event.data.note_off.note_id]=0;}
+    }
+    assert(on==off);
+    return on;
+}
+int main(void) {
+    // Same pitches join across bar/section boundaries without changing source.
+    note(0,14880,480,60);note(1,15360,480,60);note(2,15840,480,60);
+    head_event_t saved[6];memcpy(saved,events,sizeof(saved));
+    prepare(3,true,HEAD_TOTAL_TICKS);
+    uint64_t first;assert(music_tick_to_sample_time(1000,14880,120,&amp;first));
+    assert(head_player_schedule(&amp;player,&amp;scheduler,first)==1);
+    assert(player.merge_pending &amp;&amp; !head_player_finished(&amp;player));
+    musical_event_t event;assert(event_scheduler_pop_due(&amp;scheduler,first,&amp;event));
+    assert(event.type==MUSICAL_EVENT_NOTE_ON &amp;&amp; event.data.note_on.note_id==1);
+    uint64_t end;assert(music_tick_to_sample_time(1000,16320,120,&amp;end));
+    assert(head_player_schedule(&amp;player,&amp;scheduler,end-1)==0);
+    assert(head_player_schedule(&amp;player,&amp;scheduler,end)==1);
+    assert(event_scheduler_pop_due(&amp;scheduler,end,&amp;event));
+    assert(event.type==MUSICAL_EVENT_NOTE_OFF &amp;&amp; event.data.note_off.note_id==1);
+    assert(event.sample_time==end &amp;&amp; head_player_finished(&amp;player));
+    assert(!memcmp(saved,events,sizeof(saved)));
+    // Replay resets pending state; disabling merge preserves every solo attack.
+    event_scheduler_init(&amp;scheduler);assert(head_player_start(&amp;player,1000,120));
+    assert(attacks()==1);
+    prepare(3,false,HEAD_TOTAL_TICKS);assert(attacks()==3);
+    // Exactly six beats may sustain; crossing six causes a new attack.
+    note(0,0,1440,60);note(1,1440,1440,60);note(2,2880,480,60);
+    prepare(3,true,HEAD_TOTAL_TICKS);assert(attacks()==2);
+    // Whole events stay intact: four plus three is NOT split or merged.
+    note(0,0,1920,60);note(1,1920,1440,60);
+    prepare(2,true,HEAD_TOTAL_TICKS);assert(attacks()==2);
+    // Rest/gap and pitch changes always cause separate attacks.
+    note(0,0,480,60);note(1,960,480,60);note(2,1440,480,62);
+    prepare(3,true,HEAD_TOTAL_TICKS);assert(attacks()==3);
+    // Exactly six beats also merges when the final release is one tick early.
+    note(0,0,1440,60);note(1,1440,1439,60);
+    prepare(2,true,2880);assert(attacks()==1);
+    // A final one-tick-early release must not defeat the six-beat limit.
+    note(0,0,480,60);note(1,480,HEAD_TOTAL_TICKS-481,60);
+    prepare(2,true,HEAD_TOTAL_TICKS);assert(attacks()==2);
+    // Saturation while a merged release is pending must preserve its first ID.
+    note(0,0,480,60);note(1,480,480,60);
+    prepare(2,true,HEAD_TOTAL_TICKS);
+    assert(head_player_schedule(&amp;player,&amp;scheduler,1000)==1 &amp;&amp; player.merge_pending);
+    for (unsigned i=1;i&lt;EVENT_QUEUE_CAPACITY;i++) {
+        event=(musical_event_t){.sample_time=1000+i,.type=MUSICAL_EVENT_EXPRESSION};
+        assert(event_scheduler_push(&amp;scheduler,&amp;event));
+    }
+    assert(head_player_schedule(&amp;player,&amp;scheduler,UINT64_MAX)==0 &amp;&amp; player.merge_pending);
+    while(event_scheduler_pop_due(&amp;scheduler,UINT64_MAX,&amp;event)) {}
+    assert(head_player_schedule(&amp;player,&amp;scheduler,UINT64_MAX)==1);
+    assert(event_scheduler_pop_due(&amp;scheduler,UINT64_MAX,&amp;event));
+    assert(event.type==MUSICAL_EVENT_NOTE_OFF &amp;&amp; event.data.note_off.note_id==1);
+    assert(head_player_finished(&amp;player));
+    puts(&quot;PASS: head repeats sustain up to six beats; gaps/pitch changes/replay/queue pressure safe; source and solo articulation intact&quot;);
+}
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

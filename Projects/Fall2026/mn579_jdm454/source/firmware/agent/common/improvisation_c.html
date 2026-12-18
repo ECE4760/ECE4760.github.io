@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>improvisation.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>improvisation.c</h1>
+<p class="source-path"><code>firmware/agent/common/improvisation.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="improvisation.c source"><code data-lang="c">/* Shared-model horn improvisation, prepared before synchronized PCM start.
+ * Uses the partner's 32-bar rhythm/melody-quote design, with independent RNG,
+ * bounded storage and direct register-constrained Markov pitch selection.
+ * Both cores' live playback queues remain untouched during generation.
+ */
+#include &quot;improvisation.h&quot;
+#include &quot;rhythm_generator.h&quot;
+#include &quot;pitch_generator.h&quot;
+#include &quot;chord_lookup.h&quot;
+#include &quot;head_arrangement.h&quot;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+
+#define BEAT MUSIC_TICKS_PER_QUARTER
+// Core 0 preparation workspace: keep large buffers off its small stack.
+static rhythm_fill_t fill;
+static melody_section_t rhythm;
+static uint8_t quotes[HEAD_MAX_NOTES_PER_TRACK];
+
+static uint8_t fit_register(uint8_t pitch, uint8_t low, uint8_t high) {
+    int value = pitch;
+    while (value &lt; low) value += 12;
+    while (value &gt; high) value -= 12;
+    return (uint8_t)value;
+}
+
+bool improvisation_generate(improvisation_t *solo, const head_track_t *head,
+    instrument_id_t instrument) {
+    if (!solo || !head || !head-&gt;events || instrument &lt; INSTRUMENT_TRUMPET ||
+        instrument &gt; INSTRUMENT_SAX || solo-&gt;expected_chords == 0 ||
+        solo-&gt;expected_chords &gt; CHORD_PROGRESSION_MAX_CHORDS ||
+        solo-&gt;received_chords != solo-&gt;expected_chords || !solo-&gt;key_mask ||
+        (solo-&gt;feel != MUSIC_FEEL_STRAIGHT &amp;&amp; solo-&gt;feel != MUSIC_FEEL_SWING)) return false;
+    solo-&gt;ready = false;
+    uint32_t cursor = 0;
+    for (uint16_t i=0; i&lt;solo-&gt;received_chords; i++) {
+        const chord_t *c = &amp;solo-&gt;chords[i];
+        if (c-&gt;start_tick != cursor || !c-&gt;duration_ticks || !c-&gt;pitch_mask ||
+            (c-&gt;pitch_mask &amp; ~CHORD_PITCH_CLASS_MASK) || c-&gt;root &gt;= 12 ||
+            c-&gt;duration_ticks &gt; HEAD_TOTAL_TICKS-cursor) return false;
+        cursor += c-&gt;duration_ticks;
+    }
+    if (cursor != HEAD_TOTAL_TICKS) return false;
+    chord_progression_t progression = {.chords=solo-&gt;chords,
+        .chord_count=solo-&gt;received_chords, .duration_ticks=HEAD_TOTAL_TICKS};
+    const uint8_t lows[] = {60,43,55}, highs[] = {82,67,79};
+    const uint8_t velocities[] = {88,86,88}, moduli[] = {5,7,6};
+    const int offsets[] = {2,-5,0};
+    unsigned profile = instrument-INSTRUMENT_TRUMPET;
+    uint8_t low=lows[profile], high=highs[profile];
+    markov_rng_t rng;
+    markov_seed(&amp;rng, solo-&gt;seed ^ (0x9e3779b9u * (profile+1)));
+    rhythm_build_fill(&amp;fill, solo-&gt;feel);
+    solo-&gt;track = (head_track_t){.instrument=instrument, .events=solo-&gt;events};
+    pitch_history_t history = {.previous_pitch=MARKOV_NO_CONTEXT,
+        .previous_one=MARKOV_NO_CONTEXT, .previous_two=MARKOV_NO_CONTEXT};
+    uint16_t note_index=0, rest_ticks=0;
+    for (uint8_t s=0; s&lt;HEAD_SECTION_COUNT; s++) {
+        uint32_t offset=s*HEAD_SECTION_TICKS;
+        uint16_t quote_count=0;
+        for (uint16_t i=0; i&lt;head-&gt;event_count; i++) {
+            const head_event_t *event=&amp;head-&gt;events[i];
+            if (event-&gt;type == HEAD_EVENT_NOTE_ON &amp;&amp; event-&gt;tick &gt;= offset &amp;&amp;
+                event-&gt;tick &lt; offset+HEAD_SECTION_TICKS) {
+                if (quote_count == HEAD_MAX_NOTES_PER_TRACK) return false;
+                quotes[quote_count++] = event-&gt;pitch;
+            }
+        }
+        if (!quote_count || !generate_rhythm(&amp;rhythm, &amp;fill, &amp;rng)) return false;
+        if (history.previous_pitch == MARKOV_NO_CONTEXT) {
+            history.previous_pitch=fit_register((uint8_t)(quotes[0]+offsets[profile]),low,high);
+        }
+        for (uint16_t i=0; i&lt;rhythm.event_count; i++) {
+            const melody_event_t *event=&amp;rhythm.events[i];
+            uint32_t tick=offset+event-&gt;start_tick;
+            uint16_t remaining=event-&gt;duration_ticks;
+            bool was_rest=event-&gt;pitch==MELODY_REST;
+            if (was_rest &amp;&amp; rest_ticks &lt; BEAT) {
+                uint16_t allowed=BEAT-rest_ticks;
+                if (allowed&gt;remaining) allowed=remaining;
+                remaining-=allowed; tick+=allowed; rest_ticks+=allowed;
+            }
+            while (remaining) {
+                uint16_t duration=was_rest &amp;&amp; remaining&gt;BEAT ? BEAT : remaining;
+                const chord_t *chord=chord_at_tick(&amp;progression,tick);
+                if (!chord) return false;
+                uint16_t position=note_index%moduli[profile];
+                bool quote=profile==1 ? position==2 : (profile==2 ? position&lt;=1 : position==0);
+                uint8_t pitch;
+                if (quote) {
+                    pitch=fit_register(quotes[(note_index+profile)%quote_count],low,high);
+                } else if (!pitch_choose_in_range(&amp;rng,&amp;history,chord-&gt;pitch_mask,
+                    solo-&gt;key_mask,tick%BEAT==0,low,high,&amp;pitch)) return false;
+                if (pitch==history.previous_pitch) {
+                    unsigned best=UINT32_MAX;
+                    uint8_t alternative=pitch;
+                    for (unsigned pass=0; pass&lt;2 &amp;&amp; alternative==pitch; pass++) {
+                        for (int candidate=low; candidate&lt;=high; candidate++) {
+                            uint16_t mask=pass==0 ? chord-&gt;pitch_mask : solo-&gt;key_mask;
+                            if (candidate==pitch || !(mask &amp; (1u&lt;&lt;(candidate%12)))) continue;
+                            unsigned distance=(unsigned)abs(candidate-pitch);
+                            if (distance&lt;best) {best=distance; alternative=(uint8_t)candidate;}
+                        }
+                    }
+                    if (alternative==pitch) return false;
+                    pitch=alternative;
+                }
+                if (!head_track_add_note(&amp;solo-&gt;track,IMPROV_EVENT_CAPACITY,
+                    HEAD_TOTAL_TICKS,tick,duration,pitch,velocities[profile],ARTICULATION_NORMAL)) return false;
+                pitch_history_push(&amp;history,pitch);
+                note_index++; rest_ticks=0; tick+=duration; remaining-=duration;
+            }
+        }
+    }
+    head_track_sort(&amp;solo-&gt;track);
+    solo-&gt;ready = solo-&gt;track.event_count&gt;0 &amp;&amp; head_player_init(&amp;solo-&gt;player,&amp;solo-&gt;track,HEAD_TOTAL_TICKS);
+    return solo-&gt;ready;
+}
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

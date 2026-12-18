@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>monitor.py | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>monitor.py</h1>
+<p class="source-path"><code>interface/audio/monitor.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="monitor.py source"><code data-lang="python">&quot;&quot;&quot;
+monitor.py
+
+Host-side stereo PCM monitoring.
+
+Responsibilities...
+ &gt; Enumerate audio input / output devices
+ &gt; Capture 48 kHz stereo PCM from pAI
+ &gt; Measure left / right signal levels
+ &gt; Forward PCM to selected listening device
+ &gt; Track host-side audio stream diagnostics
+
+All musical generation, synthesis &amp; instrument mixing
+remain on the embedded ensemble.
+&quot;&quot;&quot;
+
+from queue import Queue, Empty, Full
+
+import numpy as np
+import sounddevice as sd
+
+# ========================================
+# === AUDIO CONFIGURATION
+# ========================================
+SAMPLE_RATE = 48000
+CHANNELS = 2
+
+BLOCK_FRAMES = 480
+QUEUE_BLOCKS = 8
+
+
+# ========================================
+# === AUDIO MONITOR
+# ========================================
+class AudioMonitor:
+    def __init__(self):
+        self.input_stream = None
+        self.output_stream = None
+
+        self.queue = Queue(maxsize=QUEUE_BLOCKS)
+
+        self.volume = 0.5
+        self.peak = (0.0, 0.0)
+
+        self.reset_statistics()
+
+    # === STREAM STATE ===
+    @property
+    def active(self):
+        return (
+            self.input_stream is not None
+            and self.input_stream.active
+        )
+    
+    @property
+    def monitoring(self):
+        return (
+            self.output_stream is not None
+            and self.output_stream.active
+        )
+
+    def reset_statistics(self):
+        self.received_frames = 0
+        self.input_overflows = 0
+        self.output_underflows = 0
+        self.queue_drops = 0
+        self.queue_underruns = 0
+
+    def clear_queue(self):
+        while True:
+            try:
+                self.queue.get_nowait()
+            except Empty:
+                break
+
+    # === REFRESH AUDIO DEVICE INVENTORY ===
+    def refresh_devices(self):
+        # PortAudio may retain a cached device list
+        # Reinitialize only when all streams are closed
+        if (
+            self.input_stream is not None
+            or self.output_stream is not None
+        ):
+            raise RuntimeError(
+                &quot;Disconnect audio before refreshing devices.&quot;
+            )
+
+        sd._terminate()
+        sd._initialize()
+
+    # === DEVICE DISCOVERY ===
+    @staticmethod
+    def devices():
+        inputs = []
+        outputs = []
+
+        for index, device in enumerate(
+            sd.query_devices()
+        ):
+            name = device[&quot;name&quot;]
+
+            if device[&quot;max_input_channels&quot;] &gt;= 2:
+                inputs.append((index, name))
+
+            if device[&quot;max_output_channels&quot;] &gt;= 2:
+                outputs.append((index, name))
+
+        return inputs, outputs
+
+    # === INPUT CALLBACK ===
+    def input_callback(
+        self, indata, frames, time, status
+    ):
+        if status.input_overflow:
+            self.input_overflows += 1
+
+        self.received_frames += frames
+
+        # Normalize signed 16-bit PCM
+        normalized = (
+            indata.astype(np.float32) / 32768.0
+        )
+
+        # Stereo peak measurement
+        peak = np.max(
+            np.abs(normalized), axis=0
+        )
+
+        self.peak = (
+            float(peak[0]),
+            float(peak[1])
+        )
+
+        if self.output_stream is None:
+            return
+
+        # Retain newest audio if queue fills;
+        # Never block waiting for output
+        try:
+            self.queue.put_nowait(normalized)
+
+        except Full:
+            self.queue_drops += 1
+
+            try:
+                self.queue.get_nowait()
+            except Empty:
+                pass
+
+            try:
+                self.queue.put_nowait(normalized)
+            except Full:
+                pass
+
+    # === OUTPUT CALLBACK ===
+    def output_callback(
+        self, outdata, frames, time, status
+    ):
+        if status.output_underflow:
+            self.output_underflows += 1
+
+        # Default to silence
+        outdata.fill(0)
+
+        try:
+            block = self.queue.get_nowait()
+
+        except Empty:
+            self.queue_underruns += 1
+            return
+
+        count = min(frames, len(block))
+
+        outdata[:count] = (
+            block[:count] * self.volume
+        )
+
+    # === START AUDIO CAPTURE ===
+    def start(self, input_device):
+
+        self.stop()
+        self.reset_statistics()
+
+        sd.check_input_settings(
+            device=input_device,
+            channels=CHANNELS,
+            dtype=&quot;int16&quot;,
+            samplerate=SAMPLE_RATE
+        )
+
+        self.input_stream = sd.InputStream(
+            device=input_device,
+            channels=CHANNELS,
+            samplerate=SAMPLE_RATE,
+            dtype=&quot;int16&quot;,
+            blocksize=BLOCK_FRAMES,
+            latency=&quot;high&quot;,
+            callback=self.input_callback
+        )
+
+        try:
+            self.input_stream.start()
+
+        except Exception:
+            self.stop()
+            raise
+
+    # === ENABLE SPEAKER MONITORING ===
+    def start_output(self, output_device):
+        if not self.active:
+            raise RuntimeError(
+                &quot;Connect audio input first.&quot;
+            )
+
+        self.stop_output()
+        self.clear_queue()
+
+        sd.check_output_settings(
+            device=output_device,
+            channels=CHANNELS,
+            dtype=&quot;float32&quot;,
+            samplerate=SAMPLE_RATE
+        )
+
+        self.output_stream = sd.OutputStream(
+            device=output_device,
+            channels=CHANNELS,
+            samplerate=SAMPLE_RATE,
+            dtype=&quot;float32&quot;,
+            blocksize=BLOCK_FRAMES,
+            latency=&quot;high&quot;,
+            callback=self.output_callback
+        )
+
+        try:
+            self.output_stream.start()
+
+        except Exception:
+            self.stop_output()
+            raise
+
+    # === STOP SPEAKER MONITORING ===
+    def stop_output(self):
+        stream = self.output_stream
+        self.output_stream = None
+
+        if stream is not None:
+            try:
+                stream.stop()
+            finally:
+                stream.close()
+
+        self.clear_queue()
+
+    # === CLOSE AUDIO CONNECTION ===
+    def stop(self):
+
+        try:
+            self.stop_output()
+        finally:
+            stream = self.input_stream
+            self.input_stream = None
+
+            if stream is not None:
+                try:
+                    stream.stop()
+                finally:
+                    stream.close()
+
+            self.peak = (0.0, 0.0)
+            self.clear_queue()</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

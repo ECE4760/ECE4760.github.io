@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>markov.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>markov.c</h1>
+<p class="source-path"><code>firmware/system/intelligence/markov.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="markov.c source"><code data-lang="c">/*
+ * markov.c
+ *
+ * Shared embedded Markov model execution engine by conductor head 
+ * generation, &amp; intended for instrument-specific agent improvisation;
+ *
+ * Responsibilities...
+ *  &gt; Seeded Xorshift32 random number generation
+ *  &gt; Bounded random selection
+ *  &gt; Binary search of sparse context distributions
+ *  &gt; Integer-weighted outcome sampling
+ *
+ * Design...
+ *  &gt; Model-independent execution
+ *  &gt; Read-only, flash-resident model tables
+ *  &gt; No dynamic memory allocation
+ *  &gt; Deterministic output for identical RNG sequences
+ *
+ * ChatGPT-assisted embedded infrastructure developed
+ * to support original Python-trained Markov models
+ * 
+ */
+
+#include &quot;markov.h&quot;
+#include &lt;stddef.h&gt;
+
+// ========================================
+// === RANDOM NUMBER GENERATION
+// ========================================
+void markov_seed(markov_rng_t *rng, uint32_t seed) {
+    // XORshift32 requires nonzero initial state
+    rng-&gt;state = seed ? seed : 0x6D2B79F5u;
+}
+
+uint32_t markov_random(markov_rng_t *rng) {
+    // XORshift32 pseudorandom number generator
+    uint32_t state = rng-&gt;state;
+
+    // Shift left/right, then XOR
+    state ^= state &lt;&lt; 13;
+    state ^= state &gt;&gt; 17;
+    state ^= state &lt;&lt; 5;
+
+    rng-&gt;state = state;
+
+    return state;
+}
+
+uint32_t markov_random_bounded(
+    markov_rng_t *rng,
+    uint32_t bound
+) {
+    if (bound == 0) return 0;
+
+    // Rejection sampling over nonzero uint32_t values;
+    // reject incomplete range to avoid modulo bias
+    uint32_t limit = UINT32_MAX - (UINT32_MAX % bound);
+    uint32_t value;
+
+    do {
+        value = markov_random(rng) - 1u;
+    } while (value &gt;= limit);
+    return value % bound;
+}
+
+// ========================================
+// === CONTEXT COMPARISON
+// ========================================
+// Compare context fields; same order as Python converter's sorting
+static int compare_context(
+    const int16_t requested[3],
+    const int16_t stored[3]
+) {
+    for (uint32_t i = 0; i &lt; 3; i++) {
+        if (requested[i] &lt; stored[i]) { return -1; }
+        if (requested[i] &gt; stored[i]) { return  1; }
+    }
+
+    return 0;
+}
+
+// ========================================
+// === CONTEXT LOOKUP
+// ========================================
+const markov_context_t *markov_find_context(
+    const markov_table_t *table,
+    int16_t context0,
+    int16_t context1,
+    int16_t context2
+) {
+    if (!table || !table-&gt;contexts) {
+        return NULL;
+    }
+
+    const int16_t requested[3] = {
+        context0,
+        context1,
+        context2
+    };
+
+    uint32_t low = 0;
+    uint32_t high = table-&gt;context_count;
+
+    // Binary search of sorted context table
+    while (low &lt; high) {
+        uint32_t middle = low + (high - low) / 2;
+        const markov_context_t *entry = &amp;table-&gt;contexts[middle];
+
+        int comparison = compare_context(
+            requested,
+            entry-&gt;context
+        );
+
+        if (comparison == 0) return entry;
+        if (comparison &lt; 0) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+
+    // Context not present in trained model
+    return NULL;
+}
+
+// ========================================
+// === WEIGHTED OUTCOME SELECTION
+// ========================================
+bool markov_sample(
+    const markov_table_t *table,
+    markov_rng_t *rng,
+    int16_t context0,
+    int16_t context1,
+    int16_t context2,
+    int16_t *value
+) {
+    if (!table || !table-&gt;outcomes || !rng || !value) {
+        return false;
+    }
+
+    const markov_context_t *context =
+        markov_find_context(
+            table,
+            context0,
+            context1,
+            context2
+        );
+
+    if (!context || context-&gt;count == 0) {
+        return false;
+    }
+
+    // Validate referenced outcome range
+    uint32_t start = context-&gt;offset;
+    uint32_t end = start + context-&gt;count;
+    if (end &gt; table-&gt;outcome_count) return false;
+
+    // Calculate total distribution weight
+    uint32_t total_weight = 0;
+    for (uint32_t i = start; i &lt; end; i++) {
+        total_weight += table-&gt;outcomes[i].weight;
+    }
+    if (total_weight == 0) return false;
+
+    // Select position within cumulative weight range
+    uint32_t selection = markov_random_bounded(rng, total_weight);
+
+    for (uint32_t i = start; i &lt; end; i++) {
+        const markov_outcome_t *outcome = &amp;table-&gt;outcomes[i];
+
+        if (selection &lt; outcome-&gt;weight) {
+            *value = outcome-&gt;value;
+            return true;
+        }
+        selection -= outcome-&gt;weight;
+    }
+
+    return false;
+}
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

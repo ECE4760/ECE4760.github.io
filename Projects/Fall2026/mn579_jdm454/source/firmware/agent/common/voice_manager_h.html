@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>voice_manager.h | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>voice_manager.h</h1>
+<p class="source-path"><code>firmware/agent/common/voice_manager.h</code></p>
+<pre class="source-pre" tabindex="0" aria-label="voice_manager.h source"><code data-lang="c">/*
+ * voice_manager.h
+ *
+ * Shared polyphonic voice allocation and lifecycle management...
+ *
+ * VOICE STATES:
+ *  - FREE: available for a new note
+ *  - ACTIVE: currently sounding
+ *  - RELEASING: note-off received; awaiting completion
+ *
+ * ALLOCATION:
+ *  - Prefer unused voices
+ *  - Reuse oldest releasing voice when full
+ *  - Steal oldest active voice when necessary
+ *
+ * NOTE TRACKING:
+ *  - Each voice stores its note ID and pitch
+ *  - Note IDs distinguish overlapping notes of equal pitch
+ *  - Synthesizer manages oscillator &amp; envelope state separately
+ * 
+ */
+
+#ifndef VOICE_MANAGER_H
+#define VOICE_MANAGER_H
+
+#include &lt;stdint.h&gt;
+#include &lt;stdbool.h&gt;
+
+// ========================================
+// === VOICE CONFIGURATION
+// ========================================
+#define VOICE_MANAGER_MAX_VOICES 8
+
+// ========================================
+// === VOICE STATES
+// ========================================
+typedef enum {
+    VOICE_FREE = 0,
+    VOICE_ACTIVE,
+    VOICE_RELEASING
+} voice_state_t;
+
+// ========================================
+// === VOICE STRUCTURE
+// ========================================
+typedef struct {
+    voice_state_t state;       // Current lifecycle state
+    uint16_t note_id;          // Associated musical note
+    uint8_t pitch;             // MIDI note number
+    uint32_t age;              // Allocation order for voice stealing
+} voice_t;
+
+// ========================================
+// === VOICE MANAGER
+// ========================================
+typedef struct {
+    voice_t voices[VOICE_MANAGER_MAX_VOICES];
+    uint8_t max_voices;        // Instrument polyphony limit
+    uint32_t allocation_count; // Incremented for each allocation
+} voice_manager_t;
+
+#ifdef __cplusplus
+extern &quot;C&quot; {
+#endif
+
+// ========================================
+// === FUNCTION DECLARATIONS
+// ========================================
+// Initialize voice manager with instrument polyphony
+void voice_manager_init(voice_manager_t *manager, uint8_t max_voices);
+
+// Allocate voice for new note;
+// [RETURN] selected voice, 
+//      or  NULL (invalid input)
+voice_t *voice_manager_allocate(
+    voice_manager_t *manager,
+    uint16_t note_id,
+    uint8_t pitch
+);
+
+// Find existing active / releasing note
+voice_t *voice_manager_find(voice_manager_t *manager, uint16_t note_id);
+
+// Mark note as releasing
+// (Note: release not immediate)
+bool voice_manager_release(voice_manager_t *manager, uint16_t note_id);
+
+// Mark voice as finished
+void voice_manager_free(voice_t *voice);
+
+// Count voices not free
+uint8_t voice_manager_active_count(const voice_manager_t *manager);
+
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

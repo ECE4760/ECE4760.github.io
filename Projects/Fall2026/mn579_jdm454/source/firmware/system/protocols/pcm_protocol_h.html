@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pcm_protocol.h | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>pcm_protocol.h</h1>
+<p class="source-path"><code>firmware/system/protocols/pcm_protocol.h</code></p>
+<pre class="source-pre" tabindex="0" aria-label="pcm_protocol.h source"><code data-lang="c">/*
+ * pcm_protocol.h
+ *
+ * Shared synchronous PCM communication protocol...
+ * (inspiration from typical two-channel I2S stereo synchronization)
+ *
+ * CONDUCTOR:
+ *  - Generates BCLK &amp; FSYNC
+ *  - Receives six independent mono PCM streams
+ *
+ * AGENT:
+ *  - Receive shared BCLK &amp; FSYNC
+ *  - Transmit mono PCM on GPIO18
+ *
+ * AUDIO FORMAT:
+ *  - 48 kHz sample rate            (SYNC)
+ *  - Signed 16-bit PCM             (RES)
+ *  - MSB-first transmission
+ *  - One sample per 16-bit frame   (BCLK)
+ */
+
+#ifndef PCM_PROTOCOL_H
+#define PCM_PROTOCOL_H
+
+#include &quot;audio_config.h&quot;
+
+// ========================================
+// === PROTOCOL CONFIGURATION
+// ========================================
+// Same as audio_config == consitency
+#define PCM_PROTOCOL_VERSION        1
+#define PCM_SAMPLE_RATE             AUDIO_SAMPLE_RATE
+#define PCM_SAMPLE_BITS             AUDIO_SAMPLE_BITS
+#define PCM_NUM_AGENTS              AUDIO_NUM_AGENTS
+
+// One 16-bit sample transmitted per frame
+#define PCM_BITS_PER_FRAME          PCM_SAMPLE_BITS
+
+// Shared CLK (Bit-CLK, Frame-SYNC) frequencies
+//  &gt; BLCK;  ctrls bit read/write timing
+//  &gt; FSYNC; marks beginning/end of audio frame
+#define PCM_FSYNC_HZ                PCM_SAMPLE_RATE
+#define PCM_BCLK_HZ                 (PCM_FSYNC_HZ * PCM_BITS_PER_FRAME)
+
+// ========================================
+// === SHARED CLOCK GPIO
+// ========================================
+// Conductor outputs; agent inputs
+#define PCM_PIN_BCLK                2
+#define PCM_PIN_FSYNC               3
+
+// ========================================
+// === AGENT PCM OUTPUT
+// ========================================
+// All agents transmit on own GPIO18
+#define PCM_AGENT_PIN_TX            18
+
+// ========================================
+// === CONDUCTOR PCM INPUTS
+// ========================================
+// One independent data input per agent
+#define PCM_CONDUCTOR_PIN_DRUMS     10
+#define PCM_CONDUCTOR_PIN_BASS      11
+#define PCM_CONDUCTOR_PIN_KEYS      12
+#define PCM_CONDUCTOR_PIN_TRUMPET   13
+#define PCM_CONDUCTOR_PIN_TROMBONE  14
+#define PCM_CONDUCTOR_PIN_SAX       15
+
+#define PCM_CONDUCTOR_PIN_RX_BASE   PCM_CONDUCTOR_PIN_DRUMS
+
+// ========================================
+// === PCM BIT TIMING
+// ========================================
+// Clock idle state: LOW
+// Transmitter: updates data on BCLK falling edge
+// Receiver:    samples data on BCLK rising edge
+//
+// FSYNC:
+//  - HIGH during first bit period of each frame
+//  - LOW  during remaining 15 bit periods
+//
+// First data bit must be valid before first rising BCLK edge of each frame
+// Bit order: MSB first, followed by 15 lower bits
+
+// ========================================
+// === COMPILE-TIME VERIFICATION
+// ========================================
+_Static_assert(
+    PCM_SAMPLE_BITS == 16,
+    &quot;PCM transport requires 16-bit samples&quot;
+);
+
+_Static_assert(
+    PCM_NUM_AGENTS == 6,
+    &quot;PCM GPIO allocation requires six agents&quot;
+);
+
+_Static_assert(
+    PCM_BCLK_HZ == 768000,
+    &quot;Unexpected PCM bit clock frequency&quot;
+);
+
+_Static_assert(
+    PCM_CONDUCTOR_PIN_SAX -
+    PCM_CONDUCTOR_PIN_RX_BASE + 1 == PCM_NUM_AGENTS,
+    &quot;Conductor PCM inputs must be consecutive&quot;
+);
+
+#endif
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

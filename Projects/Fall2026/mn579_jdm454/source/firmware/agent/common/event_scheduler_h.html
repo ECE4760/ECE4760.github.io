@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>event_scheduler.h | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>event_scheduler.h</h1>
+<p class="source-path"><code>firmware/agent/common/event_scheduler.h</code></p>
+<pre class="source-pre" tabindex="0" aria-label="event_scheduler.h source"><code data-lang="c">/*
+ * event_scheduler.h
+ *
+ * Shared sample-accurate musical event scheduling...
+ *
+ * EVENT QUEUE:
+ *  - Fixed capacity of 64 musical events
+ *  - Chronological ordering by sample timestamp
+ *  - Multiple events permitted at same timestamp
+ *
+ * MULTICORE:
+ *  - Single producer (musical event generation)
+ *  - Single consumer (audio synthesis)
+ *  - Atomic indices provide nonblocking communication
+ *
+ * TIMING:
+ *  - Absolute timestamps at 48 kHz
+ *  - Events delivered when scheduled sample reached
+ *  - Supports events within individual PCM blocks
+ *
+ * OVERFLOW:
+ *  - Reject new events when queue full
+ *  - Never block audio generation
+ * 
+ */
+
+#ifndef EVENT_SCHEDULER_H
+#define EVENT_SCHEDULER_H
+
+#include &lt;stdint.h&gt;
+#include &lt;stdbool.h&gt;
+#include &lt;stdatomic.h&gt;
+
+#include &quot;musical_events.h&quot;
+
+// ========================================
+// === SCHEDULER CONFIGURATION
+// ========================================
+// Must be power of two for efficient circular indexing
+#define EVENT_QUEUE_CAPACITY 64
+
+// ========================================
+// === EVENT SCHEDULER STRUCTURE
+// ========================================
+typedef struct {
+    // Pending musical events (fixed-storage)
+    musical_event_t events[EVENT_QUEUE_CAPACITY];
+
+    atomic_uint head;   // Producer advances
+    atomic_uint tail;   // Consumer advances
+
+    // Producer-owned timestamp ordering information
+    uint64_t last_timestamp;
+    bool has_last_timestamp;
+
+    // Diagnostic counters (each owned by one core)
+    uint32_t rejected_events;
+    uint32_t late_events;
+} event_scheduler_t;
+
+// ========================================
+// === FUNCTION DECLARATIONS
+// ========================================
+// Initialize queue; reset scheduler state
+void event_scheduler_init(event_scheduler_t *scheduler);
+
+// Add timestamped event to queue;
+// RETURN false if queue full or ordering invalid
+bool event_scheduler_push(
+    event_scheduler_t *scheduler,
+    const musical_event_t *event
+);
+
+// Retrieve next event if due;
+// RETURN false if queue empty or event in future
+bool event_scheduler_pop_due(
+    event_scheduler_t *scheduler,
+    uint64_t current_sample,
+    musical_event_t *event
+);
+
+// Return number of queued events
+uint32_t event_scheduler_count(const event_scheduler_t *scheduler);
+
+#endif</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

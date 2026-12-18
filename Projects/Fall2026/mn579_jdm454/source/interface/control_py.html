@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>control.py | pAI</title>
+<link rel="stylesheet" href="../../style.css">
+<link rel="stylesheet" href="../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>control.py</h1>
+<p class="source-path"><code>interface/control.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="control.py source"><code data-lang="python">&quot;&quot;&quot;
+control.py
+
+pAI conductor USB CDC interface.
+Newline-delimited ASCII commands &amp; responses.
+&quot;&quot;&quot;
+
+import serial
+from serial.tools import list_ports
+
+class ConductorControl:
+    def __init__(self):
+        self.port = None
+        self.buffer = bytearray()
+
+    @property
+    def connected(self):
+        return self.port is not None and self.port.is_open
+
+    def connect(self):
+        self.disconnect()
+
+        device = next(
+            (
+                p.device for p in list_ports.comports()
+                if p.vid == 0xCAFE and p.pid == 0x5730
+            ),
+            None
+        )
+
+        if device is None:
+            raise RuntimeError(&quot;pAI control device not found.&quot;)
+
+        self.port = serial.Serial(
+            device,
+            115200,
+            timeout=0,
+            write_timeout=0.05
+        )
+
+        self.port.reset_input_buffer()
+
+    def disconnect(self):
+        if self.port is not None:
+            self.port.close()
+
+        self.port = None
+        self.buffer.clear()
+
+    def send(self, command):
+        data = (command + &quot;\n&quot;).encode(&quot;ascii&quot;)
+
+        if self.port.write(data) != len(data):
+            raise RuntimeError(&quot;Incomplete CDC write.&quot;)
+
+    def receive(self):
+        self.buffer.extend(
+            self.port.read(min(self.port.in_waiting, 1024))
+        )
+
+        responses = []
+
+        while b&quot;\n&quot; in self.buffer:
+            line, _, remaining = self.buffer.partition(b&quot;\n&quot;)
+            self.buffer = bytearray(remaining)
+            responses.append(line.decode(&quot;ascii&quot;).strip())
+
+        return responses</code></pre>
+</main>
+<script src="../source_view.js"></script>
+</body>
+</html>

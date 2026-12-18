@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>keys_generator.c | pAI</title>
+<link rel="stylesheet" href="../../../../../../style.css">
+<link rel="stylesheet" href="../../../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>keys_generator.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/intelligence/arrangement/keys_generator.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="keys_generator.c source"><code data-lang="c">/*
+ * keys_generator.c
+ *
+ * Markov-based piano comping &amp; harmonic accompaniment
+ *
+ * Responsibilities...
+ *  &gt; Learned comping attack-gap selection
+ *  &gt; Hierarchical phase &amp; rhythmic context backoff
+ *  &gt; Quarter-note attack quantization
+ *  &gt; Forced attacks at harmonic changes
+ *  &gt; Chord voicing &amp; duration construction
+ *  &gt; Reusable comping section patterns
+ *
+ * Embedded adaptations...
+ *  &gt; 32-bit section attack masks
+ *  &gt; Integer musical timing
+ *  &gt; Pitch-class mask voicing reconstruction
+ *  &gt; Bounded polyphony &amp; caller-owned event storage
+ *
+ * Dependencies...
+ *  &gt; comping_model: learned attack-gap distributions
+ *  &gt; chord_progression: active harmonic context
+ *  &gt; head_arrangement: instrument event construction
+ *  &gt; markov: context lookup &amp; random selection
+ *
+ * ChatGPT-assisted C translation &amp; embedded adaptation
+ * of CompingGenerator in generate_combined_melody.py
+ * 
+ */
+
+#include &quot;keys_generator.h&quot;
+#include &quot;chord_progression.h&quot;
+#include &quot;comping_model.h&quot;
+
+#include &lt;stddef.h&gt;
+
+#define NC MARKOV_NO_CONTEXT
+#define BEAT MUSIC_TICKS_PER_QUARTER
+#define BAR_TICKS (HEAD_BEATS_PER_MEASURE * BEAT)
+
+_Static_assert(
+    KEYS_SECTION_BEATS == 32,
+    &quot;Comping attack mask requires 32-beat sections&quot;
+);
+
+// ========================================
+// === COMPING SECTION REPRESENTATION
+// ========================================
+// Bit n indicates attack at quarter-note position n
+typedef struct {
+    uint32_t attacks;
+    uint32_t forced;
+} comping_section_t;
+
+// ========================================
+// === COMPING GAP HISTORY
+// ========================================
+typedef struct {
+    int16_t previous_two;
+    int16_t previous_one;
+} comping_history_t;
+
+// ========================================
+// === SELECT COMPING DISTRIBUTION
+// ========================================
+// Preserve original Python's hierarchy: select first
+// available distribution, then filter its candidates
+static const markov_context_t *gap_context(
+    const comping_history_t *history,
+    uint16_t phase,
+    const markov_table_t **table
+) {
+    int16_t p2 = history-&gt;previous_two;
+    int16_t p1 = history-&gt;previous_one;
+
+    const markov_context_t *ctx;
+
+    // === Initial gap ===
+    if (p1 == NC) {
+        *table = &amp;comping_model_phase;
+        ctx = markov_find_context(
+            *table, phase, NC, NC
+        );
+        if (ctx) return ctx;
+
+        *table = &amp;comping_model_initial;
+        ctx = markov_find_context(
+            *table, NC, NC, NC
+        );
+        if (ctx) return ctx;
+    } else {
+
+        // === Second-order backoff ===
+        if (p2 != NC) {
+            *table = &amp;comping_model_phase_second_order;
+            ctx = markov_find_context(
+                *table, phase, p2, p1
+            );
+            if (ctx) return ctx;
+
+            *table = &amp;comping_model_second_order;
+            ctx = markov_find_context(
+                *table, p2, p1, NC
+            );
+            if (ctx) return ctx;
+        }
+
+        // === First-order backoff ===
+        *table = &amp;comping_model_phase_first_order;
+        ctx = markov_find_context(
+            *table, phase, p1, NC
+        );
+        if (ctx) return ctx;
+
+        *table = &amp;comping_model_first_order;
+        ctx = markov_find_context(
+            *table, p1, NC, NC
+        );
+        if (ctx) return ctx;
+
+        // === Phase-only backoff ===
+        *table = &amp;comping_model_phase;
+        ctx = markov_find_context(
+            *table, phase, NC, NC
+        );
+        if (ctx) return ctx;
+    }
+
+    // === Global backoff ===
+    *table = &amp;comping_model_global;
+    return markov_find_context(
+        *table, NC, NC, NC
+    );
+}
+
+// ========================================
+// === GAP CANDIDATE VALIDATION
+// ========================================
+static bool valid_gap(
+    int16_t token,
+    uint32_t remaining
+) {
+    if ((token &lt; 0) ||
+        (token &gt;= COMPING_MODEL_TOKEN_COUNT)) {
+        return false;
+    }
+
+    uint16_t ticks = comping_model_tokens[token].ticks;
+    return ticks &gt; 0 &amp;&amp; ticks &lt; remaining;
+}
+
+// ========================================
+// === WEIGHTED COMPING GAP SELECTION
+// ========================================
+// Retain gaps producing attack before end of current section
+static bool choose_gap(
+    const comping_history_t *history,
+    uint16_t phase,
+    uint32_t remaining,
+    markov_rng_t *rng,
+    int16_t *selected
+) {
+    const markov_table_t *table;
+    const markov_context_t *ctx = 
+        gap_context(history, phase, &amp;table);
+    if (!ctx) return false;
+
+    const markov_outcome_t *outcomes =
+        &amp;table-&gt;outcomes[ctx-&gt;offset];
+
+    uint32_t total = 0;
+    for (uint16_t i = 0; i &lt; ctx-&gt;count; i++) {
+        if (valid_gap(outcomes[i].value, remaining)) {
+            total += outcomes[i].weight;
+        }
+    }
+    if (!total) return false;
+
+    uint32_t choice =
+        markov_random_bounded(rng, total);
+
+    for (uint16_t i = 0; i &lt; ctx-&gt;count; i++) {
+        if (!valid_gap(
+            outcomes[i].value, remaining
+        )) {
+            continue;
+        }
+
+        if (choice &lt; outcomes[i].weight) {
+            *selected = outcomes[i].value;
+            return true;
+        }
+        choice -= outcomes[i].weight;
+    }
+
+    return false;
+}
+
+// ========================================
+// === SNAP TO QUARTER-NOTE GRID
+// ========================================
+// Nearest beat; ties round to even to reproduce
+// Python's round() behavior
+static uint32_t snap_beat(uint32_t tick) {
+    uint32_t beat = tick / BEAT;
+    uint32_t remainder = tick % BEAT;
+
+    if ((remainder &gt; BEAT / 2 )||
+        ((remainder == (BEAT / 2)) &amp;&amp; (beat &amp; 1u))) {
+        beat++;
+    }
+    return beat;
+}
+
+// ========================================
+// === GENERATE LEARNED COMPING ATTACKS
+// ========================================
+static uint32_t generate_attacks(
+    markov_rng_t *rng
+) {
+    uint32_t attacks = 1u;
+    uint32_t tick = 0;
+
+    comping_history_t history = {
+        .previous_two = NC,
+        .previous_one = NC
+    };
+
+    while (tick &lt; HEAD_SECTION_TICKS) {
+        int16_t token;
+
+        if (!choose_gap(
+            &amp;history,
+            tick % BAR_TICKS,
+            HEAD_SECTION_TICKS - tick,
+            rng,
+            &amp;token
+        )) {
+            break;
+        }
+
+        tick += comping_model_tokens[token].ticks;
+        uint32_t beat = snap_beat(tick);
+        if (beat &lt; KEYS_SECTION_BEATS) {
+            attacks |= 1u &lt;&lt; beat;
+        }
+
+        history.previous_two = history.previous_one;
+        history.previous_one = token;
+    }
+    return attacks;
+}
+
+// ========================================
+// === FORCED HARMONIC ATTACKS
+// ========================================
+// Snap chord changes to the comping attack grid;
+// bitmask automatically removes duplicate attacks
+static uint32_t generate_forced_attacks(
+    const chord_progression_t *progression,
+    uint32_t offset
+) {
+    uint32_t forced = 1u;
+    uint32_t end = offset + HEAD_SECTION_TICKS;
+    for (uint16_t i = 0;
+         i &lt; progression-&gt;chord_count; i++) {
+
+        const chord_t *chord = &amp;progression-&gt;chords[i];
+        if (chord-&gt;start_tick &lt; offset) continue;
+        if (chord-&gt;start_tick &gt;= end) break;
+
+        uint32_t local_tick =
+            chord-&gt;start_tick - offset;
+
+        uint32_t beat = snap_beat(local_tick);
+        if (beat &lt; KEYS_SECTION_BEATS) {
+            forced |= 1u &lt;&lt; beat;
+        }
+    }
+
+    return forced;
+}
+
+// ========================================
+// === GENERATE UNIQUE COMPING SECTION
+// ========================================
+static comping_section_t generate_section(
+    const chord_progression_t *progression,
+    uint32_t offset,
+    markov_rng_t *rng
+) {
+    comping_section_t section;
+    section.attacks = generate_attacks(rng);
+    section.forced = generate_forced_attacks(
+        progression, offset
+    );
+
+    section.attacks |= section.forced;
+    return section;
+}
+
+// ========================================
+// === NEXT COMPING ATTACK
+// ========================================
+static uint32_t next_attack_tick(
+    uint32_t attacks,
+    uint8_t current_beat
+) {
+    for (uint8_t beat = current_beat + 1;
+         beat &lt; KEYS_SECTION_BEATS; beat++) {
+
+        if (attacks &amp; (1u &lt;&lt; beat)) {
+            return beat * BEAT;
+        }
+    }
+    return HEAD_SECTION_TICKS;
+}
+
+// ========================================
+// === CONSTRUCT CHORD VOICING
+// ========================================
+// (1) Reconstruct ascending pitch classes above
+//     actual chord bass, beginning in octave 3;
+// (2) Current trained model voicings fit within
+//     available eight synthesizer voices
+static uint8_t chord_voicing(
+    const chord_t *chord,
+    uint8_t pitches[KEYS_MAX_VOICES]
+) {
+    if (chord-&gt;bass &gt;= 12 ||
+        !chord-&gt;pitch_mask) {
+        return 0;
+    }
+
+    uint8_t bass = KEYS_BASE_PITCH + chord-&gt;bass;
+    uint8_t count = 0;
+    for (uint8_t interval = 0;
+         interval &lt; 12; interval++) {
+
+        uint8_t pitch = bass + interval;
+        if (!chord_contains_pitch(chord, pitch)) {
+            continue;
+        }
+
+        // Reject unexpected model polyphony rather
+        // than silently dropping learned chord tones
+        if (count &gt;= KEYS_MAX_VOICES) {
+            return 0;
+        }
+
+        pitches[count++] = pitch;
+    }
+    return count;
+}
+
+// ========================================
+// === WRITE COMPING SECTION
+// ========================================
+// Sustain each voicing until the next scheduled
+// attack, actual harmonic change or section end
+static bool append_section(
+    const comping_section_t *section,
+    const chord_progression_t *progression,
+    uint32_t offset,
+    head_track_t *track,
+    uint16_t capacity
+) {
+    for (uint8_t beat = 0;
+         beat &lt; KEYS_SECTION_BEATS; beat++) {
+
+        uint32_t bit = 1u &lt;&lt; beat;
+        if (!(section-&gt;attacks &amp; bit)) {
+            continue;
+        }
+
+        uint32_t start = offset + beat * BEAT;
+        const chord_t *chord =
+            chord_at_tick(progression, start);
+        if (!chord) return false;
+
+        uint32_t end = offset + next_attack_tick(
+            section-&gt;attacks, beat
+        );
+
+        uint32_t chord_end =
+            (chord-&gt;start_tick + chord-&gt;duration_ticks);
+
+        if (chord_end &lt; end) end = chord_end;
+        if (end &lt;= start) return false;
+
+        uint8_t pitches[KEYS_MAX_VOICES];
+        uint8_t count = chord_voicing(
+            chord, pitches
+        );
+        if (!count) return false;
+
+        uint8_t velocity =
+            (section-&gt;forced &amp; bit)
+            ? KEYS_CHANGE_VELOCITY
+            : KEYS_COMPING_VELOCITY;
+
+        for (uint8_t i = 0; i &lt; count; i++) {
+            if (!head_track_add_note(
+                track,
+                capacity,
+                HEAD_TOTAL_TICKS,
+                start,
+                end - start,
+                pitches[i],
+                velocity,
+                ARTICULATION_NORMAL
+            )) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// ========================================
+// === GENERATE COMPLETE KEYS TRACK
+// ========================================
+// Generate each unique comping pattern once;
+// repeated sections reuse identical attack masks
+bool keys_generate_track(
+    const preliminary_melody_t *melody,
+    const chord_progression_t *progression,
+    markov_rng_t *rng,
+    head_track_t *track,
+    uint16_t capacity
+) {
+    if (!melody || !progression ||
+        !progression-&gt;chords || !rng ||
+        !track || !track-&gt;events ||
+        (capacity == 0) ||
+        capacity &gt; HEAD_MAX_EVENTS_PER_TRACK ||
+        (progression-&gt;duration_ticks != HEAD_TOTAL_TICKS) ||
+        (melody-&gt;section_count == 0) ||
+        (melody-&gt;section_count &gt; MELODY_MAX_UNIQUE_SECTIONS)) {
+
+        return false;
+    }
+
+    track-&gt;instrument = INSTRUMENT_KEYS;
+    track-&gt;event_count = 0;
+
+    comping_section_t sections[
+        MELODY_MAX_UNIQUE_SECTIONS
+    ] = {0};
+
+    for (uint8_t s = 0; s &lt; HEAD_SECTION_COUNT; s++) {
+        uint8_t id = melody-&gt;order[s];
+        if (id &gt;= melody-&gt;section_count) {
+            track-&gt;event_count = 0;
+            return false;
+        }
+
+        uint32_t offset = s * HEAD_SECTION_TICKS;
+
+        // Every valid pattern contains attack at beat 0
+        if (!sections[id].attacks) {
+            sections[id] = generate_section(
+                progression, offset, rng
+            );
+        }
+
+        if (!append_section(
+            &amp;sections[id],
+            progression,
+            offset,
+            track,
+            capacity
+        )) {
+            track-&gt;event_count = 0;
+            return false;
+        }
+    }
+
+    // Group simultaneous note attacks / releases
+    head_track_sort(track);
+
+    return true;
+}
+</code></pre>
+</main>
+<script src="../../../../../source_view.js"></script>
+</body>
+</html>

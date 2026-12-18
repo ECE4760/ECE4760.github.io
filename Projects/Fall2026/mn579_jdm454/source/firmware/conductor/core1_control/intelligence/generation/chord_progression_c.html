@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chord_progression.c | pAI</title>
+<link rel="stylesheet" href="../../../../../../style.css">
+<link rel="stylesheet" href="../../../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>chord_progression.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/intelligence/generation/chord_progression.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="chord_progression.c source"><code data-lang="c">/*
+ * chord_progression.c
+ *
+ * Construction &amp; management of the head's harmonic timeline;
+ *
+ * Responsibilities...
+ *  &gt; Generate harmony for each unique melodic section
+ *  &gt; Enforce chord duration &amp; section boundary constraints
+ *  &gt; Assemble complete harmonic progression
+ *  &gt; Reuse harmony across repeated section occurrences
+ *  &gt; Resolve active chord by musical tick
+ *
+ * Embedded adaptations...
+ *  &gt; Direct construction in caller-owned storage
+ *  &gt; Timestamp-adjusted section reuse
+ *  &gt; Binary search of chronological chord records
+ *
+ * Dependencies...
+ *  &gt; chord_selection: chord states, roots &amp; durations
+ *  &gt; head_generator: preliminary melody &amp; section order
+ *
+ * ChatGPT-assisted C translation &amp; embedded adaptation of
+ * original generate_chord_progression.py implementation
+ * 
+ */
+
+#include &quot;chord_progression.h&quot;
+#include &quot;chord_selection.h&quot;
+
+#include &lt;stddef.h&gt;
+#include &lt;string.h&gt;
+#include &lt;stdlib.h&gt;
+
+#define NC MARKOV_NO_CONTEXT
+#define BEAT MUSIC_TICKS_PER_QUARTER
+#define CHORD_MIN_DURATION_TICKS (BEAT / 4)
+#define CHORD_MIN_TAIL_TICKS     (BEAT / 2)
+
+// ========================================
+// === GENERATE UNIQUE HARMONIC SECTION
+// ========================================
+// Generate chords supporting a preliminary melody
+// section, filling exactly eight measures
+static bool generate_section(
+    const melody_section_t *melody,
+    markov_rng_t *rng,
+    chord_t *chords,
+    uint16_t capacity,
+    uint32_t section_offset,
+    uint16_t *chord_count
+) {
+    chord_selection_t current;
+
+    if (!select_initial_chord(
+        melody, rng, &amp;current
+    )) {
+        return false;
+    }
+
+    uint32_t tick = 0;
+    *chord_count = 0;
+    while (tick &lt; HEAD_SECTION_TICKS) {
+        if (*chord_count &gt;= capacity) return false;
+
+        uint32_t duration = sample_duration(current, rng);
+        if (duration &lt; CHORD_MIN_DURATION_TICKS) {
+            duration = CHORD_MIN_DURATION_TICKS;
+        }
+
+        uint32_t remaining = HEAD_SECTION_TICKS - tick;
+        if (duration &gt; remaining) {
+            duration = remaining;
+        }
+
+        // Absorb short trailing remainder into last chord
+        if (remaining - duration &lt; CHORD_MIN_TAIL_TICKS) {
+            duration = remaining;
+        }
+
+        chords[*chord_count] = construct_chord(
+            current,
+            section_offset + tick,
+            duration
+        );
+
+        (*chord_count)++;
+        tick += duration;
+        if (tick == HEAD_SECTION_TICKS) break;
+
+        chord_selection_t next;
+        if (!select_next_chord(
+            current,
+            melody,
+            tick,
+            rng,
+            &amp;next
+        )) {
+            return false;
+        }
+
+        current = next;
+    }
+
+    return tick == HEAD_SECTION_TICKS;
+}
+
+// ========================================
+// === GENERATE COMPLETE CHORD PROGRESSION
+// ========================================
+// - Generate each unique harmonic section once
+//   (repeated sections copied from earlier occurrence)
+// - Use destination storage directly, avoiding secondary buffer
+bool chord_generate_progression(
+    const preliminary_melody_t *melody,
+    markov_rng_t *rng,
+    chord_progression_t *progression,
+    uint16_t capacity
+) {
+    if (!melody || !rng || !progression ||
+        !progression-&gt;chords || capacity == 0) {
+        return false;
+    }
+
+    progression-&gt;chord_count = 0;
+    progression-&gt;duration_ticks = 0;
+
+    if ((capacity &gt; CHORD_PROGRESSION_MAX_CHORDS) ||
+        (melody-&gt;section_count == 0) ||
+        (melody-&gt;section_count &gt; MELODY_MAX_UNIQUE_SECTIONS)) {
+        return false;
+    }
+
+    uint16_t section_start[MELODY_MAX_UNIQUE_SECTIONS] = {0};
+    uint16_t section_count[MELODY_MAX_UNIQUE_SECTIONS] = {0};
+    uint32_t section_tick[MELODY_MAX_UNIQUE_SECTIONS]  = {0};
+
+    uint16_t count = 0;
+    for (uint8_t s = 0; s &lt; HEAD_SECTION_COUNT; s++) {
+        uint8_t id = melody-&gt;order[s];
+        if (id &gt;= melody-&gt;section_count) return false;
+
+        uint32_t offset = s * HEAD_SECTION_TICKS;
+
+        // First occurrence of unique section
+        if (section_count[id] == 0) {
+            section_start[id] = count;
+            section_tick[id] = offset;
+
+            uint16_t generated;
+            if (!generate_section(
+                &amp;melody-&gt;sections[id],
+                rng,
+                &amp;progression-&gt;chords[count],
+                capacity - count,
+                offset,
+                &amp;generated
+            )) {
+                return false;
+            }
+
+            section_count[id] = generated;
+            count += generated;
+        } else {
+            // Reuse exact harmonic content
+            if (((uint32_t)count + section_count[id]) &gt; capacity) {
+                return false;
+            }
+
+            uint32_t shift = offset - section_tick[id];
+
+            for (uint16_t i = 0; i &lt; section_count[id]; i++) {
+                chord_t chord = progression-&gt;chords[
+                    section_start[id] + i
+                ];
+
+                chord.start_tick += shift;
+                progression-&gt;chords[count++] = chord;
+            }
+        }
+    }
+
+    progression-&gt;chord_count = count;
+    progression-&gt;duration_ticks = HEAD_TOTAL_TICKS;
+    return true;
+}
+
+// ========================================
+// === GET ACTIVE CHORD
+// ========================================
+// Binary search of chronologically ordered progression
+</code></pre>
+</main>
+<script src="../../../../../source_view.js"></script>
+</body>
+</html>

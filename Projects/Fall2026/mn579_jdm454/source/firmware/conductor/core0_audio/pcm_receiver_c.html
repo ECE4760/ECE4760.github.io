@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pcm_receiver.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>pcm_receiver.c</h1>
+<p class="source-path"><code>firmware/conductor/core0_audio/pcm_receiver.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="pcm_receiver.c source"><code data-lang="c">/*
+ * pcm_receiver.c
+ *
+ * Six-agent PCM reception buffer:
+ *  (1) Store independent mono PCM blocks
+ *  (2) Track availability per agent
+ *  (3) Retrieve and consume the latest block
+ *  (4) Substitute silence when unavailable
+ *
+ * (PIO / DMA integration will be added later)
+ * 
+ */
+
+#include &quot;pcm_receiver.h&quot;
+
+#include &lt;stddef.h&gt;
+#include &lt;string.h&gt;
+
+#include &quot;pico/mutex.h&quot;
+
+// ========================================
+// === PER-AGENT RECEPTION STORAGE
+// ========================================
+typedef struct {
+    audio_agent_block_t block;
+    bool ready;
+} pcm_agent_slot_t;
+
+// One reception slot per instrument
+static pcm_agent_slot_t agent_slots[AUDIO_NUM_AGENTS];
+// Protect state across producer / consumer cores
+static mutex_t receiver_mutex;
+
+// ========================================
+// === INITIALIZATION
+//     (1) init all agent PCM blocks --&gt; silence
+//     (2) mark slots as unavailable
+// ========================================
+void pcm_receiver_init(void) {
+    mutex_init(&amp;receiver_mutex);
+    memset(agent_slots, 0, sizeof(agent_slots));
+}
+
+// ========================================
+// === SUBMIT AGENT PCM BLOCK
+// ========================================
+bool pcm_receiver_submit(
+    uint8_t agent,
+    const audio_agent_block_t *block
+) {
+    // Reject (invalid agent indices) | (NULL PCM block pointers)
+    if (agent &gt;= AUDIO_NUM_AGENTS || block == NULL) {
+        return false;
+    }
+    mutex_enter_blocking(&amp;receiver_mutex);
+    
+    // ======== ENTER ========
+    agent_slots[agent].block = *block;  // Replace prev unconsumed data
+    agent_slots[agent].ready = true;    // Latest complete PCM block priority
+    // ======== EXIT ========
+
+    mutex_exit(&amp;receiver_mutex);
+    return true;
+}
+
+// ========================================
+// === COLLECT AGENT PCM BLOCK
+// ========================================
+bool pcm_receiver_take(
+    uint8_t agent,
+    audio_agent_block_t *block
+) {
+    // Reject (invalid agent indices) | (NULL PCM block pointers)
+    if (agent &gt;= AUDIO_NUM_AGENTS || block == NULL) {
+        return false;
+    }
+
+    // Avoid blocking real-time audio consumer
+    if (!mutex_try_enter(&amp;receiver_mutex, NULL)) {
+        // Substitute silence when receiver busy
+        memset(block, 0, sizeof(*block));
+        return false;
+    }
+
+    // ======== ENTER ========
+    // Check whether agent has complete OR unconsumed PCM block
+    bool available = agent_slots[agent].ready;
+    if (available) {
+        *block = agent_slots[agent].block;  // Retrieve recently received PCM
+        agent_slots[agent].ready = false;   // Mark as consumed
+    } else {
+        memset(block, 0, sizeof(*block));   // Missing PCM contributes silence
+    }
+    // ======== EXIT ========
+    
+    mutex_exit(&amp;receiver_mutex);
+    return available;
+}
+
+// ========================================
+// === RESET RECEPTION STATE
+// ========================================
+void pcm_receiver_clear(void) {
+    mutex_enter_blocking(&amp;receiver_mutex);
+    
+    // ======== ENTER ========
+    // Discard pending blocks without reinitializing sync mutex
+    memset(agent_slots, 0, sizeof(agent_slots));
+    // ======== EXIT ========
+    
+    mutex_exit(&amp;receiver_mutex);
+}</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

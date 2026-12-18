@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>controls.py | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>controls.py</h1>
+<p class="source-path"><code>interface/ui/controls.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="controls.py source"><code data-lang="python">&quot;&quot;&quot;
+controls.py
+
+Rotary stereo pan control.
+Native Qt interaction with custom rendering.
+&quot;&quot;&quot;
+
+import math
+
+from PySide6.QtCore import Qt, QRectF, QPointF
+from PySide6.QtGui import QPainter, QPen, QColor
+from PySide6.QtWidgets import QDial
+
+
+# ========================================
+# === ROTARY PAN CONTROL
+# ========================================
+class PanDial(QDial):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.setRange(-100, 100)
+        self.setValue(0)
+        self.setWrapping(False)
+        self.setNotchesVisible(False)
+        self.setTracking(True)
+
+        self.setFixedSize(48, 48)
+
+        self.setToolTip(
+            &quot;Stereo pan; double-click to center&quot;
+        )
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setValue(0)
+            event.accept()
+        else:
+            super().mouseDoubleClickEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+
+        painter.setRenderHint(
+            QPainter.RenderHint.Antialiasing
+        )
+
+        cx = self.width() / 2
+        cy = self.height() / 2
+        radius = 20
+
+        value = self.value()
+        enabled = self.isEnabled()
+
+        active = QColor(
+            &quot;#10A37F&quot; if enabled else &quot;#737373&quot;
+        )
+
+        foreground = QColor(
+            &quot;#ECECEC&quot; if enabled else &quot;#737373&quot;
+        )
+
+        arc = QRectF(
+            cx - radius, cy - radius,
+            radius * 2, radius * 2
+        )
+
+        # === HORSESHOE TRACK ===
+        painter.setPen(QPen(
+            QColor(&quot;#656565&quot;),
+            3,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap
+        ))
+
+        painter.drawArc(
+            arc, 225 * 16, -270 * 16
+        )
+
+        # === ACTIVE PAN POSITION ===
+        painter.setPen(QPen(
+            active,
+            3,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap
+        ))
+
+        painter.drawArc(
+            arc,
+            90 * 16,
+            int(-value * 1.35 * 16)
+        )
+
+        # === KNOB ===
+        painter.setPen(
+            QPen(QColor(&quot;#525252&quot;), 1)
+        )
+
+        painter.setBrush(QColor(&quot;#383838&quot;))
+
+        painter.drawEllipse(
+            QPointF(cx, cy), 14, 14
+        )
+
+        # === POSITION INDICATOR ===
+        angle = math.radians(value * 1.35)
+
+        painter.setPen(QPen(
+            foreground,
+            2.5,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap
+        ))
+
+        painter.drawLine(
+            QPointF(
+                cx + 15 * math.sin(angle),
+                cy - 15 * math.cos(angle)
+            ),
+            QPointF(
+                cx + 18 * math.sin(angle),
+                cy - 18 * math.cos(angle)
+            )
+        )
+
+        # === CENTERED VALUE ===
+        if value == 0:
+            label = &quot;C&quot;
+        elif value &lt; 0:
+            label = f&quot;{abs(value)}L&quot;
+        else:
+            label = f&quot;{value}R&quot;
+
+        font = painter.font()
+        font.setPixelSize(10)
+        font.setBold(True)
+
+        painter.setFont(font)
+        painter.setPen(foreground)
+
+        painter.drawText(
+            QRectF(cx - 18, cy - 8, 36, 16),
+            Qt.AlignmentFlag.AlignCenter,
+            label
+        )
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

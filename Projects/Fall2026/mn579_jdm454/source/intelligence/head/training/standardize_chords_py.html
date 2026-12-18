@@ -1,0 +1,1046 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>standardize_chords.py | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>standardize_chords.py</h1>
+<p class="source-path"><code>intelligence/head/training/standardize_chords.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="standardize_chords.py source"><code data-lang="python">import json
+from pathlib import Path
+from collections import Counter
+
+
+# --------------------------------------------------
+# FILE PATHS
+# --------------------------------------------------
+
+BASE_DIR = Path(__file__).resolve().parent
+
+CHORD_FILE = BASE_DIR / &quot;chords.json&quot;
+COMBINED_FILE = BASE_DIR / &quot;combined_training.json&quot;
+
+OUTPUT_CHORD_FILE = BASE_DIR / &quot;standardized_chords.json&quot;
+OUTPUT_COMBINED_FILE = BASE_DIR / &quot;standardized_training.json&quot;
+OUTPUT_REPORT_FILE = BASE_DIR / &quot;chord_standardization_report.txt&quot;
+
+
+# --------------------------------------------------
+# MUSICAL CONSTANTS
+# --------------------------------------------------
+
+NOTE_NAMES = [
+    &quot;C&quot;, &quot;C#&quot;, &quot;D&quot;, &quot;Eb&quot;, &quot;E&quot;, &quot;F&quot;,
+    &quot;F#&quot;, &quot;G&quot;, &quot;Ab&quot;, &quot;A&quot;, &quot;Bb&quot;, &quot;B&quot;
+]
+
+# Templates are pitch classes above a proposed root.
+# These are candidate patterns, not definitive chord labels.
+# Several jazz chords can share the same pitch-class collection.
+
+CHORD_TEMPLATES = {
+    # Triads and suspended chords
+    &quot;major&quot;: [0, 4, 7],
+    &quot;minor&quot;: [0, 3, 7],
+    &quot;diminished&quot;: [0, 3, 6],
+    &quot;augmented&quot;: [0, 4, 8],
+    &quot;sus2&quot;: [0, 2, 7],
+    &quot;sus4&quot;: [0, 5, 7],
+
+    # Sixth chords
+    &quot;major6&quot;: [0, 4, 7, 9],
+    &quot;minor6&quot;: [0, 3, 7, 9],
+    &quot;six_nine&quot;: [0, 4, 7, 9, 2],
+
+    # Seventh chords
+    &quot;dominant7&quot;: [0, 4, 7, 10],
+    &quot;major7&quot;: [0, 4, 7, 11],
+    &quot;minor7&quot;: [0, 3, 7, 10],
+    &quot;minor_major7&quot;: [0, 3, 7, 11],
+    &quot;half_diminished7&quot;: [0, 3, 6, 10],
+    &quot;diminished7&quot;: [0, 3, 6, 9],
+    &quot;7sus4&quot;: [0, 5, 7, 10],
+
+    # Ninth and related extensions
+    &quot;dominant9&quot;: [0, 4, 7, 10, 2],
+    &quot;dominant_flat9&quot;: [0, 4, 7, 10, 1],
+    &quot;dominant_sharp9&quot;: [0, 4, 7, 10, 3],
+    &quot;dominant_sharp11&quot;: [0, 4, 7, 10, 6],
+    &quot;dominant13&quot;: [0, 4, 7, 10, 2, 9],
+    &quot;major9&quot;: [0, 4, 7, 11, 2],
+    &quot;major7_sharp11&quot;: [0, 4, 7, 11, 6],
+    &quot;minor9&quot;: [0, 3, 7, 10, 2],
+    &quot;minor11&quot;: [0, 3, 7, 10, 2, 5],
+}
+
+
+# Broad families deliberately reduce the number of states
+# the later Markov model must learn.
+QUALITY_TO_FAMILY = {
+    &quot;major&quot;: &quot;major&quot;,
+    &quot;major6&quot;: &quot;major&quot;,
+    &quot;six_nine&quot;: &quot;major&quot;,
+    &quot;major7&quot;: &quot;major&quot;,
+    &quot;major9&quot;: &quot;major&quot;,
+    &quot;major7_sharp11&quot;: &quot;major&quot;,
+
+    &quot;minor&quot;: &quot;minor&quot;,
+    &quot;minor6&quot;: &quot;minor&quot;,
+    &quot;minor7&quot;: &quot;minor&quot;,
+    &quot;minor_major7&quot;: &quot;minor&quot;,
+    &quot;minor9&quot;: &quot;minor&quot;,
+    &quot;minor11&quot;: &quot;minor&quot;,
+
+    &quot;dominant7&quot;: &quot;dominant&quot;,
+    &quot;dominant9&quot;: &quot;dominant&quot;,
+    &quot;dominant_flat9&quot;: &quot;dominant&quot;,
+    &quot;dominant_sharp9&quot;: &quot;dominant&quot;,
+    &quot;dominant_sharp11&quot;: &quot;dominant&quot;,
+    &quot;dominant13&quot;: &quot;dominant&quot;,
+    &quot;7sus4&quot;: &quot;dominant&quot;,
+
+    &quot;diminished&quot;: &quot;diminished&quot;,
+    &quot;half_diminished7&quot;: &quot;diminished&quot;,
+    &quot;diminished7&quot;: &quot;diminished&quot;,
+
+    &quot;augmented&quot;: &quot;other&quot;,
+    &quot;sus2&quot;: &quot;other&quot;,
+    &quot;sus4&quot;: &quot;other&quot;,
+}
+
+# Candidate filtering thresholds. A candidate must explain a
+# reasonable portion of its template AND of the observed notes.
+MIN_TEMPLATE_COVERAGE = 0.60
+MIN_OBSERVED_PRECISION = 0.60
+
+# Number of individual root/quality candidates retained in the JSON.
+MAX_ROOT_HYPOTHESES = 12
+
+# Candidates within this score difference are considered close.
+AMBIGUITY_MARGIN = 0.05
+
+
+# --------------------------------------------------
+# LOAD JSON
+# --------------------------------------------------
+
+def load_json(file_path):
+    if not file_path.exists():
+        raise FileNotFoundError(
+            f&quot;Could not find {file_path.name} in {BASE_DIR}&quot;
+        )
+
+    with open(file_path, &quot;r&quot;, encoding=&quot;utf-8&quot;) as f:
+        return json.load(f)
+
+
+# --------------------------------------------------
+# PITCH-CLASS UTILITIES
+# --------------------------------------------------
+
+def get_note_name(pitch_class):
+    return NOTE_NAMES[pitch_class % 12]
+
+
+def get_pitch_classes(pitches):
+    &quot;&quot;&quot;Return unique pitch classes, sorted from C through B.&quot;&quot;&quot;
+    return sorted(set(int(pitch) % 12 for pitch in pitches))
+
+
+def get_bass_note(pitches):
+    &quot;&quot;&quot;Return the lowest MIDI pitch and its pitch class.&quot;&quot;&quot;
+    lowest_pitch = min(pitches)
+    return {
+        &quot;midi_pitch&quot;: lowest_pitch,
+        &quot;pitch_class&quot;: lowest_pitch % 12,
+        &quot;note_name&quot;: get_note_name(lowest_pitch),
+    }
+
+
+def get_intervals_from_bass(pitch_classes, bass_pitch_class):
+    &quot;&quot;&quot;Pitch-class intervals above the actual lowest note.&quot;&quot;&quot;
+    return sorted({
+        (pc - bass_pitch_class) % 12
+        for pc in pitch_classes
+    })
+
+
+def get_intervals_from_root(pitch_classes, root):
+    &quot;&quot;&quot;Pitch-class intervals above a proposed harmonic root.&quot;&quot;&quot;
+    return sorted({
+        (pc - root) % 12
+        for pc in pitch_classes
+    })
+
+
+# --------------------------------------------------
+# CHORD QUALITY / ROOT HYPOTHESES
+# --------------------------------------------------
+
+def score_candidate(observed, root, quality, intervals, bass_pitch_class):
+    template = {(root + interval) % 12 for interval in intervals}
+    matched = template.intersection(observed)
+
+    coverage = len(matched) / len(template)
+    precision = len(matched) / len(observed)
+
+    # Bass is evidence, not proof, of the chord root.
+    # A chord may be inverted, or may contain a non-root bass note.
+    bass_is_root = bass_pitch_class == root
+    bass_is_template_tone = bass_pitch_class in template
+
+    score = (
+        0.65 * coverage
+        + 0.35 * precision
+        + (0.06 if bass_is_root else 0.02 if bass_is_template_tone else 0.0)
+    )
+    score = min(score, 1.0)
+
+    extra_notes = observed - template
+    missing_template_notes = template - observed
+
+    return {
+        &quot;root&quot;: root,
+        &quot;root_name&quot;: get_note_name(root),
+        &quot;quality&quot;: quality,
+        &quot;family&quot;: QUALITY_TO_FAMILY.get(quality, &quot;other&quot;),
+        &quot;score&quot;: round(score, 3),
+        &quot;template_coverage&quot;: round(coverage, 3),
+        &quot;observed_precision&quot;: round(precision, 3),
+        &quot;bass_is_root&quot;: bass_is_root,
+        &quot;bass_is_chord_tone&quot;: bass_is_template_tone,
+        &quot;bass_interval_from_root&quot;: (bass_pitch_class - root) % 12,
+        &quot;bass_note_inversion_interval&quot;: (bass_pitch_class - root) % 12,
+        &quot;matched_notes&quot;: [get_note_name(pc) for pc in sorted(matched)],
+        &quot;extra_notes&quot;: [get_note_name(pc) for pc in sorted(extra_notes)],
+        &quot;missing_template_notes&quot;: [
+            get_note_name(pc) for pc in sorted(missing_template_notes)
+        ],
+    }
+
+
+def find_chord_candidates(pitch_classes, bass_pitch_class):
+    &quot;&quot;&quot;
+    Return all qualifying root/quality hypotheses, ranked by score.
+
+    The bass note influences ranking but is not automatically
+    treated as the chord root.
+    &quot;&quot;&quot;
+
+    observed = set(pitch_classes)
+    candidates = []
+
+    if not observed:
+        return candidates
+
+    for root in range(12):
+
+        for quality, intervals in CHORD_TEMPLATES.items():
+
+            candidate = score_candidate(
+                observed,
+                root,
+                quality,
+                intervals,
+                bass_pitch_class
+            )
+
+            if (
+                candidate[&quot;template_coverage&quot;] &gt;= MIN_TEMPLATE_COVERAGE
+                and candidate[&quot;observed_precision&quot;] &gt;= MIN_OBSERVED_PRECISION
+            ):
+                candidates.append(candidate)
+
+    candidates.sort(
+        key=lambda candidate: (
+            -candidate[&quot;score&quot;],
+            -candidate[&quot;template_coverage&quot;],
+            -candidate[&quot;observed_precision&quot;],
+            candidate[&quot;root&quot;],
+            candidate[&quot;quality&quot;],
+        )
+    )
+
+    return candidates
+
+
+def assess_ranked_confidence(ranked_scores):
+    &quot;&quot;&quot;
+    Assess confidence using the difference between the top two scores.
+
+    This is a heuristic measure of candidate separation, not a
+    statistical probability that an interpretation is correct.
+    &quot;&quot;&quot;
+
+    if not ranked_scores:
+        return {
+            &quot;status&quot;: &quot;unclassified&quot;,
+            &quot;score&quot;: None,
+            &quot;margin_over_second&quot;: None
+        }
+
+    best_score = ranked_scores[0][&quot;score&quot;]
+
+    second_score = (
+        ranked_scores[1][&quot;score&quot;]
+        if len(ranked_scores) &gt; 1
+        else 0.0
+    )
+
+    margin = round(best_score - second_score, 3)
+
+    if best_score &gt;= 0.90 and margin &gt;= 0.08:
+        status = &quot;strong_candidate&quot;
+
+    elif best_score &gt;= 0.78 and margin &gt;= 0.04:
+        status = &quot;moderate_candidate&quot;
+
+    else:
+        status = &quot;ambiguous&quot;
+
+    return {
+        &quot;status&quot;: status,
+        &quot;score&quot;: best_score,
+        &quot;margin_over_second&quot;: margin
+    }
+
+
+def group_candidates_by_field(candidates, field):
+    &quot;&quot;&quot;
+    Group candidates by a field such as root, quality, or family.
+
+    Each group's score is the highest individual candidate score
+    in that group. This prevents roots with more matching templates
+    from receiving an artificial advantage.
+    &quot;&quot;&quot;
+
+    groups = {}
+
+    for candidate in candidates:
+
+        value = candidate[field]
+
+        if value not in groups:
+            groups[value] = {
+                &quot;value&quot;: value,
+                &quot;score&quot;: candidate[&quot;score&quot;],
+                &quot;candidates&quot;: []
+            }
+
+        groups[value][&quot;candidates&quot;].append(candidate)
+
+        groups[value][&quot;score&quot;] = max(
+            groups[value][&quot;score&quot;],
+            candidate[&quot;score&quot;]
+        )
+
+    ranked_groups = list(groups.values())
+
+    ranked_groups.sort(
+        key=lambda group: (
+            -group[&quot;score&quot;],
+            group[&quot;value&quot;]
+        )
+    )
+
+    return ranked_groups
+
+
+def summarize_group_candidates(groups, value_name):
+    &quot;&quot;&quot;
+    Convert grouped candidates into compact JSON-friendly summaries.
+    &quot;&quot;&quot;
+
+    summaries = []
+
+    for group in groups:
+
+        summary = {
+            value_name: group[&quot;value&quot;],
+            &quot;score&quot;: group[&quot;score&quot;],
+            &quot;candidate_count&quot;: len(group[&quot;candidates&quot;])
+        }
+
+        if value_name == &quot;root&quot;:
+            summary[&quot;root_name&quot;] = get_note_name(group[&quot;value&quot;])
+
+            summary[&quot;qualities&quot;] = [
+                candidate[&quot;quality&quot;]
+                for candidate in group[&quot;candidates&quot;]
+            ]
+
+        elif value_name == &quot;quality&quot;:
+            summary[&quot;family&quot;] = group[&quot;candidates&quot;][0][&quot;family&quot;]
+
+        elif value_name == &quot;family&quot;:
+            summary[&quot;qualities&quot;] = [
+                candidate[&quot;quality&quot;]
+                for candidate in group[&quot;candidates&quot;]
+            ]
+
+        summaries.append(summary)
+
+    return summaries
+
+
+def classify_candidate_ambiguity(candidates):
+    &quot;&quot;&quot;
+    Determine whether close competing candidates disagree about
+    the root or only about chord quality.
+    &quot;&quot;&quot;
+
+    if len(candidates) &lt; 2:
+        return {
+            &quot;type&quot;: &quot;no_competing_candidate&quot;,
+            &quot;score_margin&quot;: None
+        }
+
+    first = candidates[0]
+    second = candidates[1]
+
+    margin = round(
+        first[&quot;score&quot;] - second[&quot;score&quot;],
+        3
+    )
+
+    if margin &gt; AMBIGUITY_MARGIN:
+        ambiguity_type = &quot;no_close_competition&quot;
+
+    elif first[&quot;root&quot;] == second[&quot;root&quot;]:
+        ambiguity_type = &quot;same_root_different_quality&quot;
+
+    else:
+        ambiguity_type = &quot;different_root&quot;
+
+    return {
+        &quot;type&quot;: ambiguity_type,
+        &quot;score_margin&quot;: margin,
+        &quot;top_candidate&quot;: (
+            f'{first[&quot;root_name&quot;]} {first[&quot;quality&quot;]}'
+        ),
+        &quot;competing_candidate&quot;: (
+            f'{second[&quot;root_name&quot;]} {second[&quot;quality&quot;]}'
+        )
+    }
+
+
+# --------------------------------------------------
+# STANDARDIZE ONE CHORD
+# --------------------------------------------------
+def standardize_chord(chord):
+    pitches = chord[&quot;pitches&quot;]
+
+    if not pitches:
+        raise ValueError(&quot;Encountered a chord with no pitches.&quot;)
+
+    sorted_pitches = sorted(int(pitch) for pitch in pitches)
+
+    pitch_classes = get_pitch_classes(sorted_pitches)
+
+    bass = get_bass_note(sorted_pitches)
+
+    bass_intervals = get_intervals_from_bass(
+        pitch_classes,
+        bass[&quot;pitch_class&quot;]
+    )
+
+    # Get every qualifying candidate, not just the top 12.
+    all_candidates = find_chord_candidates(
+        pitch_classes,
+        bass[&quot;pitch_class&quot;]
+    )
+
+    # Keep the original compact list for the JSON output.
+    candidates = all_candidates[:MAX_ROOT_HYPOTHESES]
+
+    # --------------------------------------------------
+    # ROOT ANALYSIS
+    # --------------------------------------------------
+
+    root_groups = group_candidates_by_field(
+        all_candidates,
+        &quot;root&quot;
+    )
+
+    root_confidence = assess_ranked_confidence(
+        [
+            {
+                &quot;score&quot;: group[&quot;score&quot;],
+                &quot;value&quot;: group[&quot;value&quot;]
+            }
+            for group in root_groups
+        ]
+    )
+
+    # --------------------------------------------------
+    # SELECT LEADING ROOT
+    # --------------------------------------------------
+
+    if root_groups:
+
+        suggested_root = root_groups[0][&quot;value&quot;]
+
+        candidates_for_root = [
+            candidate
+            for candidate in all_candidates
+            if candidate[&quot;root&quot;] == suggested_root
+        ]
+
+    else:
+
+        suggested_root = None
+        candidates_for_root = []
+
+    # --------------------------------------------------
+    # QUALITY ANALYSIS
+    # --------------------------------------------------
+
+    quality_groups = group_candidates_by_field(
+        candidates_for_root,
+        &quot;quality&quot;
+    )
+
+    quality_confidence = assess_ranked_confidence(
+        [
+            {
+                &quot;score&quot;: group[&quot;score&quot;],
+                &quot;value&quot;: group[&quot;value&quot;]
+            }
+            for group in quality_groups
+        ]
+    )
+
+    # --------------------------------------------------
+    # FAMILY ANALYSIS
+    # --------------------------------------------------
+
+    family_groups = group_candidates_by_field(
+        candidates_for_root,
+        &quot;family&quot;
+    )
+
+    family_confidence = assess_ranked_confidence(
+        [
+            {
+                &quot;score&quot;: group[&quot;score&quot;],
+                &quot;value&quot;: group[&quot;value&quot;]
+            }
+            for group in family_groups
+        ]
+    )
+
+    # --------------------------------------------------
+    # BEST CANDIDATE
+    # --------------------------------------------------
+
+    best_candidate = (
+        quality_groups[0][&quot;candidates&quot;][0]
+        if quality_groups
+        else None
+    )
+
+    # --------------------------------------------------
+    # AMBIGUITY ANALYSIS
+    # --------------------------------------------------
+
+    ambiguity = classify_candidate_ambiguity(
+        all_candidates
+    )
+
+    # --------------------------------------------------
+    # STANDARDIZED OUTPUT
+    # --------------------------------------------------
+
+    standardized = dict(chord)
+
+    standardized.update({
+
+        # Original voicing information.
+        &quot;midi_pitches_sorted&quot;: sorted_pitches,
+
+        &quot;pitch_classes&quot;: pitch_classes,
+
+        &quot;pitch_class_names&quot;: [
+            get_note_name(pc)
+            for pc in pitch_classes
+        ],
+
+        &quot;bass&quot;: bass,
+
+        # Bass-relative voicing descriptor.
+        &quot;intervals_from_bass&quot;: bass_intervals,
+
+        &quot;pitch_class_key&quot;: &quot;-&quot;.join(
+            str(pc) for pc in pitch_classes
+        ),
+
+        # Individual candidate hypotheses.
+        &quot;root_hypotheses&quot;: candidates,
+
+        # All candidates grouped by root.
+        &quot;root_hypotheses_by_root&quot;: summarize_group_candidates(
+            root_groups,
+            &quot;root&quot;
+        ),
+
+        # Quality alternatives for the leading root.
+        &quot;quality_hypotheses_for_suggested_root&quot;: summarize_group_candidates(
+            quality_groups,
+            &quot;quality&quot;
+        ),
+
+        # Family alternatives for the leading root.
+        &quot;family_hypotheses_for_suggested_root&quot;: summarize_group_candidates(
+            family_groups,
+            &quot;family&quot;
+        ),
+
+        # Independent confidence assessments.
+        &quot;root_confidence&quot;: root_confidence,
+
+        &quot;quality_confidence&quot;: quality_confidence,
+
+        &quot;family_confidence&quot;: family_confidence,
+
+        # Explanation of competing interpretations.
+        &quot;ambiguity_analysis&quot;: ambiguity,
+
+        &quot;best_candidate&quot;: best_candidate
+    })
+
+    # --------------------------------------------------
+    # SUGGESTED CHORD FEATURES
+    # --------------------------------------------------
+
+    if best_candidate:
+
+        standardized[&quot;root_relative_intervals&quot;] = (
+            get_intervals_from_root(
+                pitch_classes,
+                best_candidate[&quot;root&quot;]
+            )
+        )
+
+        standardized[&quot;suggested_root&quot;] = best_candidate[&quot;root&quot;]
+
+        standardized[&quot;suggested_root_name&quot;] = (
+            best_candidate[&quot;root_name&quot;]
+        )
+
+        standardized[&quot;suggested_quality&quot;] = (
+            best_candidate[&quot;quality&quot;]
+        )
+
+        standardized[&quot;suggested_family&quot;] = (
+            best_candidate[&quot;family&quot;]
+        )
+
+        standardized[&quot;suggested_bass_interval_from_root&quot;] = (
+            best_candidate[&quot;bass_interval_from_root&quot;]
+        )
+
+    else:
+
+        standardized[&quot;root_relative_intervals&quot;] = None
+
+        standardized[&quot;suggested_root&quot;] = None
+
+        standardized[&quot;suggested_root_name&quot;] = None
+
+        standardized[&quot;suggested_quality&quot;] = None
+
+        standardized[&quot;suggested_family&quot;] = None
+
+        standardized[&quot;suggested_bass_interval_from_root&quot;] = None
+
+    return standardized
+
+
+# --------------------------------------------------
+# STANDARDIZE CHORD DATASET
+# --------------------------------------------------
+
+def standardize_chord_dataset(chord_data):
+    output = {
+        &quot;description&quot;: (
+            &quot;Backing chord events with original MIDI pitches, &quot;
+            &quot;pitch-class and bass-relative voicing features, and &quot;
+            &quot;ranked candidate root/quality/family interpretations. &quot;
+            &quot;Candidate labels are hypotheses, not confirmed annotations.&quot;
+        ),
+        &quot;choruses&quot;: {},
+        &quot;failed_files&quot;: chord_data.get(&quot;failed_files&quot;, []),
+    }
+
+    for song_name, events in chord_data[&quot;choruses&quot;].items():
+        output[&quot;choruses&quot;][song_name] = [
+            standardize_chord(event) for event in events
+        ]
+
+    return output
+
+
+# --------------------------------------------------
+# STANDARDIZE COMBINED DATASET
+# --------------------------------------------------
+
+def standardize_combined_dataset(combined_data):
+    output = dict(combined_data)
+    output[&quot;description&quot;] = (
+        str(combined_data.get(&quot;description&quot;, &quot;&quot;))
+        + &quot; Active chords include standardized pitch-class, &quot;
+          &quot;bass, and candidate root/quality/family features.&quot;
+    )
+
+    standardized_choruses = {}
+
+    for filename, events in combined_data[&quot;choruses&quot;].items():
+        standardized_events = []
+
+        for event in events:
+            new_event = dict(event)
+            active_chord = event.get(&quot;active_chord&quot;)
+
+            if active_chord is not None:
+                new_event[&quot;active_chord&quot;] = standardize_chord(active_chord)
+
+            standardized_events.append(new_event)
+
+        standardized_choruses[filename] = standardized_events
+
+    output[&quot;choruses&quot;] = standardized_choruses
+    return output
+
+
+# --------------------------------------------------
+# GENERATE SUMMARY REPORT
+# --------------------------------------------------
+def generate_report(standardized_data):
+
+    pitch_class_counts = Counter()
+    bass_counts = Counter()
+    best_candidate_counts = Counter()
+
+    family_counts = Counter()
+    quality_counts = Counter()
+
+    root_confidence_counts = Counter()
+    quality_confidence_counts = Counter()
+    family_confidence_counts = Counter()
+
+    ambiguity_counts = Counter()
+
+    root_counts = Counter()
+
+    total_chords = 0
+
+    for events in standardized_data[&quot;choruses&quot;].values():
+
+        for chord in events:
+
+            total_chords += 1
+
+            pitch_class_counts[
+                chord[&quot;pitch_class_key&quot;]
+            ] += 1
+
+            bass_counts[
+                chord[&quot;bass&quot;][&quot;note_name&quot;]
+            ] += 1
+
+            # Independent confidence statistics.
+            root_confidence_counts[
+                chord[&quot;root_confidence&quot;][&quot;status&quot;]
+            ] += 1
+
+            quality_confidence_counts[
+                chord[&quot;quality_confidence&quot;][&quot;status&quot;]
+            ] += 1
+
+            family_confidence_counts[
+                chord[&quot;family_confidence&quot;][&quot;status&quot;]
+            ] += 1
+
+            # Ambiguity classifications.
+            ambiguity_counts[
+                chord[&quot;ambiguity_analysis&quot;][&quot;type&quot;]
+            ] += 1
+
+            if chord[&quot;root_hypotheses&quot;]:
+
+                best = chord[&quot;best_candidate&quot;]
+
+                best_candidate_counts[
+                    f'{best[&quot;root_name&quot;]} {best[&quot;quality&quot;]}'
+                ] += 1
+
+                root_counts[
+                    best[&quot;root_name&quot;]
+                ] += 1
+
+                family_counts[
+                    best[&quot;family&quot;]
+                ] += 1
+
+                quality_counts[
+                    best[&quot;quality&quot;]
+                ] += 1
+
+            else:
+
+                best_candidate_counts[
+                    &quot;No template match&quot;
+                ] += 1
+
+                family_counts[&quot;unclassified&quot;] += 1
+
+    lines = [
+
+        &quot;CHORD STANDARDIZATION REPORT&quot;,
+
+        &quot;=&quot; * 72,
+
+        f&quot;Songs analyzed: {len(standardized_data['choruses'])}&quot;,
+
+        f&quot;Total chord events: {total_chords}&quot;,
+
+        &quot;&quot;,
+
+        &quot;ROOT CONFIDENCE&quot;,
+
+        &quot;-&quot; * 72
+    ]
+
+    for label, count in root_confidence_counts.most_common():
+
+        lines.append(
+            f&quot;{label:&lt;30} {count}&quot;
+        )
+
+    lines.extend([
+
+        &quot;&quot;,
+
+        &quot;QUALITY CONFIDENCE&quot;,
+
+        &quot;-&quot; * 72
+    ])
+
+    for label, count in quality_confidence_counts.most_common():
+
+        lines.append(
+            f&quot;{label:&lt;30} {count}&quot;
+        )
+
+    lines.extend([
+
+        &quot;&quot;,
+
+        &quot;FAMILY CONFIDENCE&quot;,
+
+        &quot;-&quot; * 72
+    ])
+
+    for label, count in family_confidence_counts.most_common():
+
+        lines.append(
+            f&quot;{label:&lt;30} {count}&quot;
+        )
+
+    lines.extend([
+
+        &quot;&quot;,
+
+        &quot;AMBIGUITY ANALYSIS&quot;,
+
+        &quot;-&quot; * 72
+    ])
+
+    for label, count in ambiguity_counts.most_common():
+
+        lines.append(
+            f&quot;{label:&lt;40} {count}&quot;
+        )
+
+    lines.extend([
+
+        &quot;&quot;,
+
+        &quot;MOST COMMON SUGGESTED ROOTS&quot;,
+
+        &quot;-&quot; * 72
+    ])
+
+    for root, count in root_counts.most_common():
+
+        lines.append(
+            f&quot;{root:&lt;20} {count}&quot;
+        )
+
+    lines.extend([
+
+        &quot;&quot;,
+
+        &quot;MOST COMMON SUGGESTED CHORD FAMILIES&quot;,
+
+        &quot;-&quot; * 72
+    ])
+
+    for family, count in family_counts.most_common():
+
+        lines.append(
+            f&quot;{family:&lt;25} {count}&quot;
+        )
+
+    lines.extend([
+
+        &quot;&quot;,
+
+        &quot;MOST COMMON SUGGESTED CHORD QUALITIES&quot;,
+
+        &quot;-&quot; * 72
+    ])
+
+    for quality, count in quality_counts.most_common():
+
+        lines.append(
+            f&quot;{quality:&lt;25} {count}&quot;
+        )
+
+    lines.extend([
+
+        &quot;&quot;,
+
+        &quot;TOP SUGGESTED ROOT / QUALITY LABELS&quot;,
+
+        &quot;-&quot; * 72
+    ])
+
+    for name, count in best_candidate_counts.most_common(30):
+
+        lines.append(
+            f&quot;{name:&lt;30} {count}&quot;
+        )
+
+    lines.extend([
+
+        &quot;&quot;,
+
+        &quot;MOST COMMON PITCH-CLASS COLLECTIONS&quot;,
+
+        &quot;-&quot; * 72
+    ])
+
+    for key, count in pitch_class_counts.most_common(25):
+
+        note_names = &quot; &quot;.join(
+            get_note_name(int(pc))
+            for pc in key.split(&quot;-&quot;)
+        )
+
+        lines.append(
+            f&quot;{note_names:&lt;30} {count}&quot;
+        )
+
+    lines.extend([
+
+        &quot;&quot;,
+
+        &quot;MOST COMMON BASS NOTES&quot;,
+
+        &quot;-&quot; * 72
+    ])
+
+    for note, count in bass_counts.most_common():
+
+        lines.append(
+            f&quot;{note:&lt;10} {count}&quot;
+        )
+
+    lines.extend([
+
+        &quot;&quot;,
+
+        &quot;INTERPRETATION NOTES&quot;,
+
+        &quot;-&quot; * 72,
+
+        &quot;1. Root confidence compares the strongest candidate for each possible root.&quot;,
+
+        &quot;2. Quality confidence compares chord qualities only within the leading root.&quot;,
+
+        &quot;3. Family confidence compares broad chord families within the leading root.&quot;,
+
+        &quot;4. Confidence statuses describe score separation, not statistical probabilities.&quot;,
+
+        &quot;5. same_root_different_quality means competing interpretations share a root.&quot;,
+
+        &quot;6. different_root means competing interpretations suggest different roots.&quot;,
+
+        &quot;7. no_close_competition means the top two candidates are separated by more than the ambiguity threshold.&quot;,
+
+        &quot;8. The lowest MIDI note is recorded as the bass, not assumed to be the root.&quot;,
+
+        &quot;9. Root-relative intervals use the leading root/quality interpretation.&quot;,
+
+        &quot;10. Bass-relative intervals describe voicing shape, not necessarily chord identity.&quot;,
+
+        &quot;11. Chord-to-chord root movement should be calculated in the progression-training step.&quot;,
+
+        &quot;12. Use the full standardized chord dataset to train the chord progression model.&quot;,
+
+        &quot;13. The combined melody dataset contains only the chord active at each melody event.&quot;
+
+    ])
+
+    return &quot;\n&quot;.join(lines)
+
+
+# --------------------------------------------------
+# MAIN
+# --------------------------------------------------
+
+def main():
+    print(&quot;Loading datasets...&quot;)
+    chord_data = load_json(CHORD_FILE)
+    combined_data = load_json(COMBINED_FILE)
+
+    print(&quot;Standardizing backing chords...&quot;)
+    standardized_chords = standardize_chord_dataset(chord_data)
+
+    print(&quot;Standardizing combined training data...&quot;)
+    standardized_combined = standardize_combined_dataset(combined_data)
+
+    with open(OUTPUT_CHORD_FILE, &quot;w&quot;, encoding=&quot;utf-8&quot;) as f:
+        json.dump(standardized_chords, f, indent=4)
+
+    with open(OUTPUT_COMBINED_FILE, &quot;w&quot;, encoding=&quot;utf-8&quot;) as f:
+        json.dump(standardized_combined, f, indent=4)
+
+    report = generate_report(standardized_chords)
+    with open(OUTPUT_REPORT_FILE, &quot;w&quot;, encoding=&quot;utf-8&quot;) as f:
+        f.write(report)
+
+    print(&quot;\nSTANDARDIZATION COMPLETE&quot;)
+    print(&quot;=&quot; * 50)
+    print(report)
+
+    print(&quot;\nGenerated files:&quot;)
+    print(OUTPUT_CHORD_FILE)
+    print(OUTPUT_COMBINED_FILE)
+    print(OUTPUT_REPORT_FILE)
+
+
+if __name__ == &quot;__main__&quot;:
+    main()
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

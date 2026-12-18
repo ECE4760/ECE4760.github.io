@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>train_all_models.py | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>train_all_models.py</h1>
+<p class="source-path"><code>intelligence/head/training/train_all_models.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="train_all_models.py source"><code data-lang="python">&quot;&quot;&quot;Train all chorus-generation models directly from the MIDI corpus.&quot;&quot;&quot;
+
+import argparse
+import json
+import tempfile
+from pathlib import Path
+
+import standardize_chords
+import train_chord_markov
+import train_comping_markov
+import train_melody_markov
+import train_rhythm_markov
+from midi_training_data import extract_midi_corpus
+
+
+BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_MIDI_DIR = BASE_DIR.parent / &quot;datasets&quot; / &quot;midi&quot;
+
+
+def train_all_models(midi_dir=DEFAULT_MIDI_DIR):
+    combined_data, chord_data = extract_midi_corpus(midi_dir)
+    song_count = len(combined_data[&quot;choruses&quot;])
+    print(f&quot;Extracted paired melody/harmony from {song_count} MIDI files.&quot;)
+    if combined_data[&quot;failed_files&quot;]:
+        print(f&quot;Skipped {len(combined_data['failed_files'])} MIDI file(s):&quot;)
+        for item in combined_data[&quot;failed_files&quot;]:
+            print(f&quot;  {item['file']}: {item['reason']}&quot;)
+
+    standardized_chords = standardize_chords.standardize_chord_dataset(chord_data)
+    model_paths = {
+        &quot;melody&quot;: BASE_DIR.parent / &quot;models&quot; / &quot;melody_markov_model.json&quot;,
+        &quot;rhythm&quot;: BASE_DIR.parent / &quot;models&quot; / &quot;rhythm_markov_model.json&quot;,
+        &quot;chords&quot;: BASE_DIR.parent / &quot;models&quot; / &quot;chord_markov_model.json&quot;,
+        &quot;comping&quot;: BASE_DIR.parent / &quot;models&quot; / &quot;comping_markov_model.json&quot;,
+    }
+
+    with tempfile.TemporaryDirectory(prefix=&quot;jazz-markov-&quot;) as temp_dir:
+        combined_path = Path(temp_dir) / &quot;combined_training.json&quot;
+        combined_path.write_text(
+            json.dumps(combined_data),
+            encoding=&quot;utf-8&quot;,
+        )
+
+        train_melody_markov.train_model(
+            combined_path,
+            model_paths[&quot;melody&quot;],
+        )
+        rhythm_model = train_rhythm_markov.train_rhythm_model(combined_path)
+        model_paths[&quot;rhythm&quot;].write_text(
+            json.dumps(rhythm_model, indent=2),
+            encoding=&quot;utf-8&quot;,
+        )
+
+    chord_model = train_chord_markov.train_model(
+        standardized_chords[&quot;choruses&quot;]
+    )
+    model_paths[&quot;chords&quot;].write_text(
+        json.dumps(chord_model, indent=2),
+        encoding=&quot;utf-8&quot;,
+    )
+
+    train_comping_markov.train_model(midi_dir, model_paths[&quot;comping&quot;])
+
+    print(&quot;\nAll models trained:&quot;)
+    for path in model_paths.values():
+        print(f&quot;  {path.name}&quot;)
+    return model_paths
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=&quot;Extract the MIDI corpus and train every jazz-chorus model.&quot;
+    )
+    parser.add_argument(
+        &quot;--midi-dir&quot;,
+        type=Path,
+        default=DEFAULT_MIDI_DIR,
+        help=f&quot;Folder containing .mid files (default: {DEFAULT_MIDI_DIR})&quot;,
+    )
+    args = parser.parse_args()
+    train_all_models(args.midi_dir)
+
+
+if __name__ == &quot;__main__&quot;:
+    main()
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

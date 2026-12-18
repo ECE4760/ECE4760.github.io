@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>head_player.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>head_player.c</h1>
+<p class="source-path"><code>firmware/agent/common/head_player.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="head_player.c source"><code data-lang="c">/*
+ * head_player.c
+ *
+ * Chronological head playback...
+ *  - Stored events sorted by musical tick
+ *  - Sequential playback cursor
+ *  - Direct conversion to sample-timestamped events
+ *  - Incremental submission to event scheduler
+ *
+ */
+
+#include &quot;head_player.h&quot;
+
+#include &lt;stddef.h&gt;
+#include &lt;string.h&gt;
+
+#include &quot;timing.h&quot;
+#include &quot;articulation_types.h&quot;
+
+// ========================================
+// === INITIALIZE HEAD PLAYER
+// ========================================
+bool head_player_init(
+    head_player_t *player,
+    const head_track_t *track,
+    uint32_t duration_ticks
+) {
+    // Validate inputs
+    if ((player == NULL) || (track == NULL) || 
+        (duration_ticks == 0) ||
+        (track-&gt;event_count &gt; HEAD_MAX_EVENTS_PER_TRACK) ||
+        ((track-&gt;event_count &gt; 0) &amp;&amp; (track-&gt;events == NULL))) {
+        return false;
+    }
+
+    // Track NOTE_ON / NOTE_OFF pairing by ID:
+    // (0 = unused, 1 = active, 2 = completed)
+    static uint8_t note_state[HEAD_MAX_NOTES_PER_TRACK + 1];
+    memset(note_state, 0, sizeof(note_state));  // off the stack; avoid large allocation
+
+    uint32_t previous_tick = 0;
+    uint8_t previous_type = HEAD_EVENT_NOTE_OFF;
+
+    uint16_t note_on_count = 0;
+    uint16_t note_off_count = 0;
+
+    // === VALIDATE STORED EVENTS ===
+    for (uint16_t i = 0; i &lt; track-&gt;event_count; i++) {
+        const head_event_t *event = &amp;track-&gt;events[i];
+        
+        // Valid event type &amp; musical position
+        if ((event-&gt;type != HEAD_EVENT_NOTE_ON) &amp;&amp;
+            (event-&gt;type != HEAD_EVENT_NOTE_OFF)) {
+            return false;
+        }
+
+        if (event-&gt;tick &gt; duration_ticks) {
+            return false;
+        }
+
+        // NOTE_ON must occur before chorus ends
+        if ((event-&gt;type == HEAD_EVENT_NOTE_ON) &amp;&amp;
+            (event-&gt;tick &gt;= duration_ticks)) {
+            return false;
+        }
+
+        // Events must be in chronological order
+        if ((i &gt; 0) &amp;&amp; (event-&gt;tick &lt; previous_tick)) {
+            return false;
+        }
+
+        // Equal timestamps --&gt; NOTE_OFF precedes NOTE_ON
+        if ((i &gt; 0) &amp;&amp; (event-&gt;tick == previous_tick) &amp;&amp;
+            (previous_type == HEAD_EVENT_NOTE_ON) &amp;&amp;
+            (event-&gt;type == HEAD_EVENT_NOTE_OFF)) {
+            return false;
+        }
+
+        // Each note requires valid, nonzero ID
+        if ((event-&gt;note_id == 0) ||
+            (event-&gt;note_id &gt; HEAD_MAX_NOTES_PER_TRACK)) {
+            return false;
+        }
+
+        // === VALIDATE NOTE-ON ===
+        if (event-&gt;type == HEAD_EVENT_NOTE_ON) {
+            // Note ID must be unused
+            if (note_state[event-&gt;note_id] != 0) {
+                return false;
+            }
+
+            // Verify follows MIDI standard
+            if ((event-&gt;pitch &gt; 127) || (event-&gt;velocity &gt; 127) ||
+                (event-&gt;articulation &gt; ARTICULATION_ACCENT)) {
+                return false;
+            }
+
+            note_state[event-&gt;note_id] = 1;
+            note_on_count++;
+        }
+
+        // === VALIDATE NOTE-OFF ===
+        else {
+            // NOTE_OFF must match active NOTE_ON
+            if (note_state[event-&gt;note_id] != 1) {
+                return false;
+            }
+
+            note_state[event-&gt;note_id] = 2;
+            note_off_count++;
+        }
+
+        previous_tick = event-&gt;tick;
+        previous_type = event-&gt;type;
+    }
+
+    // Every NOTE_ON must have exactly one NOTE_OFF
+    if (note_on_count != note_off_count) {
+        return false;
+    }
+
+    // === INITIALIZE PLAYER ===
+    memset(player, 0, sizeof(*player));
+    player-&gt;track = track;
+    player-&gt;duration_ticks = duration_ticks;
+
+    return true;
+}
+
+// ========================================
+// === PREPARE HEAD REPLAY
+// ========================================
+bool head_player_start(
+    head_player_t *player,
+    uint64_t origin_sample,
+    uint16_t tempo_bpm
+) {
+    // Validate inputs
+    if ((player == NULL) || (player-&gt;track == NULL) ||
+        (tempo_bpm == 0) || (player-&gt;active) || (player-&gt;error)) {
+        return false;
+    }
+
+    // Verify chorus ending &amp; timing representable
+    uint64_t end_sample;
+    if (!music_tick_to_sample_time(origin_sample, 
+        player-&gt;duration_ticks, tempo_bpm, &amp;end_sample)) {
+        return false;
+    }
+    
+    // Reset playback state
+    player-&gt;origin_sample = origin_sample;
+    player-&gt;tempo_bpm = tempo_bpm;
+
+    player-&gt;next_event = 0;
+    player-&gt;merge_pending = false;
+    player-&gt;merged_note_off = 0;
+    player-&gt;merged_note_id = 0;
+
+    player-&gt;finished = false;
+    player-&gt;active = true;
+
+    return true;
+}
+
+// Find touching monophonic repetitions, matching the original Python MIDI
+// export's six-beat merge cap. Conservative pair checks leave polyphony alone.
+// This changes playback only: head storage and the solo quote source are intact.
+static uint16_t merged_note_off(const head_player_t *player) {
+    uint16_t first = player-&gt;next_event;
+    uint16_t count = player-&gt;track-&gt;event_count;
+    const head_event_t *events = player-&gt;track-&gt;events;
+    if (first + 1 &gt;= count || events[first].type != HEAD_EVENT_NOTE_ON ||
+        events[first + 1].type != HEAD_EVENT_NOTE_OFF ||
+        events[first + 1].note_id != events[first].note_id) return first;
+
+    uint16_t last = first + 1;
+    for (uint16_t next = first + 2; next + 1 &lt; count; next += 2) {
+        const head_event_t *on = &amp;events[next];
+        const head_event_t *off = &amp;events[next + 1];
+        if (on-&gt;type != HEAD_EVENT_NOTE_ON || off-&gt;type != HEAD_EVENT_NOTE_OFF ||
+            off-&gt;note_id != on-&gt;note_id || on-&gt;pitch != events[first].pitch ||
+            on-&gt;tick != events[last].tick || off-&gt;tick &lt;= on-&gt;tick) break;
+        // Track construction releases the final note one tick before the end.
+        uint32_t logical_end = off-&gt;tick == player-&gt;duration_ticks - 1
+            ? player-&gt;duration_ticks : off-&gt;tick;
+        if (logical_end - events[first].tick &gt; 6u * MUSIC_TICKS_PER_QUARTER) break;
+        last = next + 1;
+    }
+    return last;
+}
+
+// ========================================
+// === SCHEDULE HEAD EVENTS
+// ========================================
+uint32_t head_player_schedule(
+    head_player_t *player,
+    event_scheduler_t *scheduler,
+    uint64_t lookahead_sample
+) {
+    // Validate Inputs
+    if ((player == NULL)  || (scheduler == NULL) ||
+        (!player-&gt;active) || (player-&gt;track == NULL)) {
+        return 0;
+    }
+
+    uint32_t submitted = 0;
+
+    // Chronologically process events;
+    while (player-&gt;next_event &lt; player-&gt;track-&gt;event_count) {
+        // Next stored musical event
+        const head_event_t *head_event =
+            &amp;player-&gt;track-&gt;events[player-&gt;merge_pending
+                ? player-&gt;merged_note_off : player-&gt;next_event];
+
+        // === CONVERT TO AUDIO SAMPLE ===
+        uint64_t sample_time;
+        // Music events representable by audio sample
+        if (!music_tick_to_sample_time(player-&gt;origin_sample,
+                head_event-&gt;tick, player-&gt;tempo_bpm, &amp;sample_time)) {
+
+            player-&gt;error = true;
+            player-&gt;active = false;
+            break;
+        }
+
+        // Event not within scheduling window
+        if (sample_time &gt; lookahead_sample) { break; }
+
+        // Full audio event queue
+        if (event_scheduler_count(scheduler) &gt;=
+            EVENT_QUEUE_CAPACITY) {
+            break;
+        }
+
+        // === CONSTRUCT MUSICAL EVENT ===
+        musical_event_t event = {0};
+        event.sample_time = sample_time;
+
+        switch (head_event-&gt;type) {
+            case HEAD_EVENT_NOTE_ON:    // BEGIN NOTE
+                event.type = MUSICAL_EVENT_NOTE_ON;
+
+                event.data.note_on.note_id  = head_event-&gt;note_id;
+                event.data.note_on.pitch    = head_event-&gt;pitch;
+                event.data.note_on.velocity = head_event-&gt;velocity;
+                event.data.note_on.articulation =
+                    (articulation_t)head_event-&gt;articulation;
+                break;
+
+            case HEAD_EVENT_NOTE_OFF:   // RELEASE NOTE
+                event.type = MUSICAL_EVENT_NOTE_OFF;
+                event.data.note_off.note_id = player-&gt;merge_pending
+                    ? player-&gt;merged_note_id : head_event-&gt;note_id;
+                break;
+
+            default:                    // INVALID STORED EVENT
+                player-&gt;error = true;
+                player-&gt;active = false;
+                return submitted;
+        }
+
+        // === SUBMIT TO EVENT SCHEDULER ===
+        // Preserve current state if queue full
+        if (!event_scheduler_push(scheduler, &amp;event)) {
+            // Unexpected rejection 
+            // (possible timestamp-ordering conflict)
+            player-&gt;error = true;
+            player-&gt;active = false;
+            break;
+        }
+
+        if (player-&gt;merge_pending) {
+            player-&gt;next_event = player-&gt;merged_note_off + 1;
+            player-&gt;merge_pending = false;
+        } else {
+            if (player-&gt;merge_repeated_notes &amp;&amp; head_event-&gt;type == HEAD_EVENT_NOTE_ON) {
+                uint16_t last = merged_note_off(player);
+                if (last &gt; player-&gt;next_event + 1) {
+                    player-&gt;merged_note_off = last;
+                    player-&gt;merged_note_id = head_event-&gt;note_id;
+                    player-&gt;merge_pending = true;
+                }
+            }
+            player-&gt;next_event++;
+        }
+        submitted++;
+    }
+
+    // === CHECK COMPLETION ===
+    if (!player-&gt;error &amp;&amp;
+        (player-&gt;next_event == player-&gt;track-&gt;event_count)) {
+
+        player-&gt;active = false;
+        player-&gt;finished = true;
+    }
+    
+    return submitted;
+}
+
+// ========================================
+// === HEAD SUBMISSION COMPLETE
+// ========================================
+bool head_player_finished(const head_player_t *player) {
+    return (player != NULL) &amp;&amp; player-&gt;finished &amp;&amp; !player-&gt;error;
+}
+
+// ========================================
+// === HEAD PLAYBACK ERROR
+// ========================================
+bool head_player_failed(const head_player_t *player) {
+    return (player != NULL) &amp;&amp; player-&gt;error;
+}</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

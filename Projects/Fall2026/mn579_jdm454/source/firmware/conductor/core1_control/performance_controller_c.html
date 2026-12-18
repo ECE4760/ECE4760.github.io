@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>performance_controller.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>performance_controller.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/performance_controller.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="performance_controller.c source"><code data-lang="c">
+/*
+ * performance_controller.c
+ *
+ * Autonomous head generation &amp; ensemble initialization,
+ * connecting embedded intelligegnce to agent playback;
+ *
+ * Responsibilities...
+ *  &gt; Resolve initial performance configuration
+ *  &gt; Generate preliminary melody &amp; harmonic progression
+ *  &gt; Resolve tonal center &amp; refine melodic sections
+ *  &gt; Generate six instrument-specific arrangements
+ *  &gt; Distribute generated tracks to instrument agents
+ *  &gt; Record generation &amp; communication diagnostics
+ *
+ * Memory organization...
+ *  &gt; Static melody &amp; harmonic progression storage
+ *  &gt; Single reusable instrument event buffer
+ *  &gt; Agents retain their own completed head tracks
+ *
+ * Design...
+ *  &gt; Initial generation occurs before PCM clock start
+ *  &gt; I2C transfers complete before buffer reuse
+ *  &gt; No dynamic memory allocation
+ *  &gt; Independent of real-time audio processing
+ * 
+ */
+
+#include &quot;performance_controller.h&quot;
+#include &quot;performance_state.h&quot;
+
+#include &lt;stddef.h&gt;
+
+#include &quot;pico/stdlib.h&quot;
+
+#include &quot;head_generator.h&quot;
+#include &quot;chord_progression.h&quot;
+#include &quot;tonal_center.h&quot;
+#include &quot;melody_refinement.h&quot;
+
+#include &quot;bass_generator.h&quot;
+#include &quot;keys_generator.h&quot;
+#include &quot;drum_generator.h&quot;
+#include &quot;horn_generator.h&quot;
+
+// ========================================
+// === GENERATION STORAGE
+// ========================================
+static preliminary_melody_t melody;
+static melody_section_t final_section;
+
+static chord_t chords[CHORD_PROGRESSION_MAX_CHORDS];
+static chord_progression_t progression = {
+    .chords = chords
+};
+
+// ========================================
+// === SHARED ARRANGEMENT BUFFER
+// ========================================
+// Keys require largest possible track capacity
+#define ARRANGEMENT_EVENT_CAPACITY KEYS_EVENT_CAPACITY
+
+_Static_assert(
+    ARRANGEMENT_EVENT_CAPACITY &gt;= BASS_EVENT_CAPACITY,
+    &quot;Insufficient bass track capacity&quot;
+);
+
+_Static_assert(
+    ARRANGEMENT_EVENT_CAPACITY &gt;= DRUM_EVENT_CAPACITY,
+    &quot;Insufficient drum track capacity&quot;
+);
+
+_Static_assert(
+    ARRANGEMENT_EVENT_CAPACITY &gt;= HORN_EVENT_CAPACITY,
+    &quot;Insufficient horn track capacity&quot;
+);
+
+_Static_assert(
+    ARRANGEMENT_EVENT_CAPACITY &lt;= HEAD_MAX_EVENTS_PER_TRACK,
+    &quot;Track capacity exceeds agent storage&quot;
+);
+
+static head_event_t track_events[ARRANGEMENT_EVENT_CAPACITY];
+static head_track_t track = { .events = track_events };
+
+// ========================================
+// === INITIALIZATION DIAGNOSTICS
+// ========================================
+// Retained for inspection through SWD
+volatile performance_init_stats_t performance_init_stats;
+
+// ========================================
+// === GENERATE MUSICAL HEAD
+// ========================================
+// Shared seeded RNG throughout generation pipeline
+static bool generate_head(
+    const performance_config_t *config,
+    markov_rng_t *rng
+) {
+    uint64_t start_us = time_us_64();
+
+    // === Preliminary rhythm &amp; melody ===
+    performance_init_stats.stage = PERFORMANCE_INIT_MELODY;
+
+    if (!head_generate_preliminary(
+        config,
+        rng,
+        &amp;melody
+    )) {
+        return false;
+    }
+
+    performance_init_stats.feel = melody.feel;
+
+    // === Harmonic progression ===
+    performance_init_stats.stage = PERFORMANCE_INIT_HARMONY;
+
+    if (!chord_generate_progression(
+        &amp;melody,
+        rng,
+        &amp;progression,
+        CHORD_PROGRESSION_MAX_CHORDS
+    )) {
+        return false;
+    }
+
+    performance_init_stats.chord_count =
+        progression.chord_count;
+
+    // === Tonal center ===
+    performance_init_stats.stage = PERFORMANCE_INIT_KEY;
+    musical_key_t key;
+
+    if (!chord_resolve_key(
+        config,
+        &amp;progression,
+        &amp;key
+    )) {
+        return false;
+    }
+
+    performance_init_stats.key = key;
+
+    // === Harmonic melody refinement ===
+    performance_init_stats.stage = PERFORMANCE_INIT_REFINEMENT;
+
+    if (!head_refine_melody(
+        &amp;melody,
+        &amp;progression,
+        key,
+        rng,
+        &amp;final_section
+    )) {
+        return false;
+    }
+
+    performance_init_stats.generation_us =
+        time_us_64() - start_us;
+
+    return true;
+}
+
+// ========================================
+// === GENERATE INSTRUMENT TRACK
+// ========================================
+// Dispatch instrument-specific generation algorithm;
+// all generators write into shared event storage
+static bool generate_track(
+    instrument_id_t instrument,
+    markov_rng_t *rng,
+    bool improvisation
+) {
+    switch (instrument) {
+        case INSTRUMENT_DRUMS:              // === DRUMS ===
+            return drums_generate_track(
+                melody.feel,
+                rng,
+                &amp;track,
+                ARRANGEMENT_EVENT_CAPACITY
+            );
+
+        case INSTRUMENT_BASS:               // === BASS ===
+            return bass_generate_track(
+                &amp;progression,
+                &amp;track,
+                ARRANGEMENT_EVENT_CAPACITY
+            );
+
+        case INSTRUMENT_KEYS:               // === KEYS ===
+            return keys_generate_track(
+                &amp;melody,
+                &amp;progression,
+                rng,
+                &amp;track,
+                ARRANGEMENT_EVENT_CAPACITY
+            );
+
+        // === HORNS ===
+        case INSTRUMENT_TRUMPET:
+        case INSTRUMENT_TROMBONE:
+        case INSTRUMENT_SAX:
+            if (improvisation) {
+                if (!horn_generate_track(&amp;melody,&amp;final_section,&amp;progression,
+                    INSTRUMENT_TRUMPET,&amp;track,ARRANGEMENT_EVENT_CAPACITY)) return false;
+                const uint8_t lows[]={60,43,55}, highs[]={82,67,79}, velocities[]={105,75,85};
+                unsigned profile=instrument-INSTRUMENT_TRUMPET;
+                track.instrument=instrument;
+                for (uint16_t i=0;i&lt;track.event_count;i++) {
+                    head_event_t *event=&amp;track.events[i];
+                    int pitch=event-&gt;pitch;
+                    while (pitch&lt;lows[profile]) pitch+=12;
+                    while (pitch&gt;highs[profile]) pitch-=12;
+                    event-&gt;pitch=(uint8_t)pitch;
+                    if (event-&gt;type==HEAD_EVENT_NOTE_ON) event-&gt;velocity=velocities[profile];
+                }
+                return true;
+            }
+            return horn_generate_track(
+                &amp;melody,
+                &amp;final_section,
+                &amp;progression,
+                instrument,
+                &amp;track,
+                ARRANGEMENT_EVENT_CAPACITY
+            );
+
+        default:
+            return false;
+    }
+}
+
+// ========================================
+// === INITIALIZE AUTONOMOUS HEAD
+// ========================================
+bool performance_initialize_head(
+    const performance_config_t *config,
+    uint16_t head_id
+) {
+    if (!config || !config-&gt;tempo_bpm || !head_id) {
+        return false;
+    }
+
+    performance_init_stats =
+        (performance_init_stats_t) {
+            .stage = PERFORMANCE_INIT_IDLE,
+            .instrument = INSTRUMENT_NONE,
+            .i2c_result = I2C_MASTER_OK,
+            .seed = config-&gt;seed
+        };
+
+    uint64_t initialization_start = time_us_64();
+    markov_rng_t rng;
+    markov_seed(&amp;rng, config-&gt;seed);
+
+    // === Generate common musical foundation ===
+    if (!generate_head(config, &amp;rng)) {
+        return false;
+    }
+
+    // === Construct &amp; distribute each instrument track ===
+    for (uint8_t i = 0; i &lt; INSTRUMENT_COUNT; i++) {
+        if (performance_state_get() != SYSTEM_STATE_PREPARING) return false;
+        instrument_id_t instrument = (instrument_id_t)i;
+        performance_init_stats.instrument = instrument;
+
+        // === Arrangement ===
+        performance_init_stats.stage = 
+            PERFORMANCE_INIT_ARRANGEMENT;
+
+        uint64_t start_us = time_us_64();
+        if (!generate_track(instrument, &amp;rng, config-&gt;improvisation)) {
+            return false;
+        }
+
+        performance_init_stats.arrangement_us[i] =
+            time_us_64() - start_us;
+
+        performance_init_stats.track_events[i] =
+            track.event_count;
+
+        // === I2C distribution ===
+        performance_init_stats.stage =
+            PERFORMANCE_INIT_DISTRIBUTION;
+
+        start_us = time_us_64();
+        i2c_master_result_t result =
+            i2c_master_load_head(
+                &amp;track,
+                head_id,
+                progression.duration_ticks
+            );
+
+        performance_init_stats.distribution_us[i] =
+            time_us_64() - start_us;
+
+        performance_init_stats.i2c_result = result;
+
+        if (result != I2C_MASTER_OK) {
+            return false;
+        }
+
+        if (config-&gt;improvisation &amp;&amp; instrument&gt;=INSTRUMENT_TRUMPET) {
+            result=i2c_master_load_solo_context(instrument,&amp;progression,config-&gt;seed,
+                chord_key_mask(performance_init_stats.key),melody.feel);
+            performance_init_stats.i2c_result=result;
+            if (result!=I2C_MASTER_OK) return false;
+        }
+
+        // Agent now owns its complete local track...
+        // reuse conductor event storage for next agent
+    }
+
+    // === All six agents acknowledge readiness ===
+    performance_init_stats.instrument = INSTRUMENT_NONE;
+
+    performance_init_stats.total_us =
+        time_us_64() - initialization_start;
+
+    performance_init_stats.stage =
+        PERFORMANCE_INIT_READY;
+
+    return true;
+}</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>run_auditions.py | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>run_auditions.py</h1>
+<p class="source-path"><code>synthesis/audition/run_auditions.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="run_auditions.py source"><code data-lang="python">#!/usr/bin/env python3
+&quot;&quot;&quot;
+run_auditions.py
+
+Desktop validation of shared sample-based instrument synthesis...
+ - Compile shared C renderer for each instrument
+ - Generate predetermined musical event sequences
+ - Render individual instrument recordings
+ - Mix rhythm section &amp; full ensemble
+ - Export 48kHz, 16-bit mono WAV files
+
+Run from Final_Project:
+    python3 synthesis/audition/run_auditions.py
+&quot;&quot;&quot;
+
+from pathlib import Path
+import subprocess
+import tempfile
+import wave
+import os
+import numpy as np
+
+# ========================================
+# === CONFIGURATION
+# ========================================
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+
+COMMON = ROOT.parent / 'firmware' / 'agent' / 'common'
+BANKS = ROOT / 'sample_banks'
+OUT = ROOT / 'auditions'
+
+FS = 48000
+
+# Instrument names &amp; corresponding polyphony limits
+NAMES = ('keys', 'drums', 'bass', 'trumpet', 'trombone', 'sax')
+CAPS  = (8,      8,       2,      2,         2,          2)
+
+OUT.mkdir(exist_ok=True)
+
+
+# ========================================
+# === WAV EXPORT
+# ========================================
+def save(name, audio):
+    # Clip &amp; convert to signed 16-bit PCM
+    pcm = np.clip(np.rint(audio), -32768, 32767).astype('&lt;i2')
+
+    with wave.open(str(OUT / name), 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(FS)
+        w.writeframes(pcm.tobytes())
+
+
+# ========================================
+# === MUSICAL EVENT GENERATION
+# ========================================
+# Generate corresponding NOTE_ON &amp; NOTE_OFF events
+def note(events, time, pitch, duration, velocity):
+    note_id = len(events) // 2 + 1
+
+    events.extend([
+        (round(time * FS), 'N', note_id, pitch, velocity),
+        (round((time + duration) * FS), 'F', note_id, 0, 0)
+    ])
+
+
+# ========================================
+# === AUDIO RENDERING
+# ========================================
+def render(exe, events, duration, polyphony, tmp):
+    event_file = tmp / 'events.txt'
+    raw_file = tmp / 'audio.raw'
+
+    total_samples = round(duration * FS)
+
+    # Sort chronologically (NOTE_OFF before NOTE_ON
+    # when events share the same timestamp)
+    events = sorted(events, key=lambda event: (event[0], event[1]))
+
+    # Write musical events for C audition program
+    event_file.write_text(
+        str(total_samples) + '\n' +
+        ''.join(
+            f'{time} {op} {note_id} {pitch} {velocity}\n'
+            for time, op, note_id, pitch, velocity in events
+        )
+    )
+
+    # Execute instrument renderer
+    subprocess.run([
+        str(exe),
+        str(event_file),
+        str(raw_file),
+        str(polyphony)
+    ], check=True)
+
+    # Read generated PCM &amp; verify sample count
+    audio = np.fromfile(raw_file, dtype='&lt;i2')
+    assert len(audio) == total_samples
+
+    # Floating-point representation for desktop mixing
+    return audio.astype(np.float64)
+
+
+# ========================================
+# === RHYTHM SECTION
+# ========================================
+# Generate keys, walking bass &amp; drum accompaniment
+def backing():
+    keys = []
+    bass = []
+    drums = []
+
+    # Four-measure chord progression
+    chords = [
+        (50, 53, 60, 64),
+        (55, 65, 69, 71),
+        (48, 52, 59, 62),
+        (57, 61, 67, 70)
+    ]
+
+    # Corresponding walking bass lines
+    walking = [
+        (38, 41, 45, 44),
+        (43, 47, 50, 49),
+        (36, 40, 43, 44),
+        (45, 43, 40, 37)
+    ]
+
+    # 12 measures @ 120 BPM
+    for measure in range(12):
+        time = measure * 2
+        chord = chords[measure % 4]
+
+        # === KEYS ===
+        # Staggered chord attacks &amp; syncopated comping
+        for j, pitch in enumerate(chord):
+            note(keys, time + .009 * j, pitch, .67, 74 + j * 4)
+            note(keys, time + 1.333 + .007 * j,
+                 pitch, .29, 91 - j * 3)
+
+        # === BASS ===
+        # Quarter-note walking bass
+        for j, pitch in enumerate(walking[measure % 4]):
+            note(bass, time + j * .5, pitch, .43, 82 + (j % 2) * 9)
+
+        # === DRUMS ===
+        for j in range(4):
+            beat = time + j * .5
+
+            # Ride cymbal
+            note(drums, beat, 51, .07, 80 + (j % 2) * 13)
+
+            # Swing subdivision, pedal hi-hat &amp; snare
+            if j % 2:
+                note(drums, beat + .333, 51, .08, 85)
+                note(drums, beat, 44, .07, 82)
+                note(drums, beat + .012, 38, .08, 85)
+
+            # Bass drum
+            if j in (0, 2):
+                note(drums, beat, 36, .07, 100)
+
+    return keys, drums, bass
+
+
+# ========================================
+# === HORN MELODIES
+# ========================================
+# Predetermined melodic phrases for individual horns
+def horn(name, start=0):
+    events = []
+
+    pitches = {
+        'trumpet': [
+            64, 65, 67, 69, 72, 71,
+            67, 64, 65, 62, 64, 67
+        ],
+        'trombone': [
+            50, 53, 55, 57, 60, 58,
+            55, 53, 52, 50, 48, 50
+        ],
+        'sax': [
+            61, 64, 65, 67, 69, 67,
+            65, 64, 62, 60, 64, 67
+        ]
+    }[name]
+
+    times = [
+        0, .5, .833, 1, 1.5, 2.333,
+        2.5, 3, 3.5, 4, 4.833, 5.333
+    ]
+
+    lengths = [
+        .38, .25, .13, .4, .61, .12,
+        .38, .33, .4, .69, .37, 1.5
+    ]
+
+    velocities = [72, 92, 68, 100]
+
+    for i, (time, pitch, duration) in enumerate(
+        zip(times, pitches, lengths)
+    ):
+        note(
+            events,
+            start + time,
+            pitch,
+            duration,
+            velocities[i % 4]
+        )
+
+    return events
+
+
+# ========================================
+# === MAIN AUDITION SEQUENCE
+# ========================================
+with tempfile.TemporaryDirectory() as td:
+    tmp = Path(td)
+    executables = {}
+
+    # ========================================
+    # === COMPILE INSTRUMENT RENDERERS
+    # ========================================
+    # Each executable links the same shared synthesis
+    # implementation &amp; its corresponding PCM bank
+    for name in NAMES:
+        bank = BANKS / name
+        exe = tmp / name
+
+        subprocess.run([
+            os.getenv('CC', 'cc'),
+            '-std=c11',
+            '-O2',
+
+            # Include directories
+            '-I', str(bank),
+            '-I', str(COMMON),
+
+            # Shared firmware implementation
+            str(COMMON / 'synthesis.c'),
+            str(COMMON / 'voice_manager.c'),
+
+            # Desktop audition program
+            str(HERE / 'audition.c'),
+
+            # Instrument-specific sample bank
+            str(bank / 'sample_bank.c'),
+            str(bank / 'sample_pcm.c'),
+
+            '-lm',
+            '-o', str(exe)
+        ], check=True)
+
+        executables[name] = exe
+
+    # ========================================
+    # === GENERATE MUSICAL EVENTS
+    # ========================================
+    # Rhythm section plays continuously
+    all_events = dict(zip(NAMES[:3], backing()))
+
+    # Horns perform sequentially (8s apart)
+    all_events.update({
+        name: horn(name, 8 * i)
+        for i, name in enumerate(NAMES[3:])
+    })
+
+    # ========================================
+    # === RENDER INDIVIDUAL INSTRUMENTS
+    # ========================================
+    stems = {}
+
+    for name, polyphony in zip(NAMES, CAPS):
+        events = all_events[name]
+
+        # Full-length instrument stem for ensemble mix
+        stems[name] = render(
+            executables[name],
+            events,
+            26,
+            polyphony,
+            tmp
+        )
+
+        # === INDIVIDUAL AUDITION ===
+        if name in NAMES[:3]:
+            # First 8 seconds of rhythm section
+            solo = [event for event in events if event[0] &lt; 8 * FS]
+
+        else:
+            # Horn melody &amp; sustained-note test
+            solo = horn(name)
+
+            sustained_pitch = {
+                'trumpet': 67,
+                'trombone': 55,
+                'sax': 64
+            }[name]
+
+            note(solo, 7.25, sustained_pitch, 4, 88)
+
+        audio = render(
+            executables[name],
+            solo,
+            12.5,
+            polyphony,
+            tmp
+        )
+
+        save(f'{name}.wav', audio)
+
+        # Peak amplitude diagnostic
+        peak = np.max(np.abs(audio)) / 32768
+        print(f'{name:10} peak {peak:.3f}', flush=True)
+
+    # ========================================
+    # === INSTRUMENT MIXING GAINS
+    # ========================================
+    GAINS = {
+        'keys':      1.80,
+        'drums':     8.00,
+        'bass':      0.85,
+        'trumpet':   0.60,
+        'trombone':  0.85,
+        'sax':       0.85
+    }
+
+    # ========================================
+    # === MIX RHYTHM SECTION
+    # ========================================
+    rhythm = sum(
+        stems[name] * GAINS[name]
+        for name in NAMES[:3]
+    )
+
+    # ========================================
+    # === MIX FULL ENSEMBLE
+    # ========================================
+    ensemble = rhythm + sum(
+        stems[name] * GAINS[name]
+        for name in NAMES[3:]
+    )
+
+    # ========================================
+    # === EXPORT MIXED RECORDINGS
+    # ========================================
+    # Attenuate only if necessary to prevent clipping
+    for name, audio in [
+        ('rhythm_section.wav', rhythm),
+        ('ensemble.wav', ensemble)
+    ]:
+        peak = max(1, np.max(np.abs(audio)))
+        gain = min(1, .95 * 32767 / peak)
+
+        save(name, audio * gain)
+        print(f'{name}: mix gain {gain:.3f}')
+
+print(f'Created eight WAV files in {OUT}')
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

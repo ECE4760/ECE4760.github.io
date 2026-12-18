@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>event_scheduler.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>event_scheduler.c</h1>
+<p class="source-path"><code>firmware/agent/common/event_scheduler.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="event_scheduler.c source"><code data-lang="c">/*
+ * event_scheduler.c
+ *
+ * Shared musical event scheduling using fixed-size circular buffer...
+ *  - Maintains chronological order &amp; sample-accurate event delivery
+ *  - Lock-free communication between producer (Core 0) &amp; consumer (Core 1)
+ *  - C11 acquire / release atomics for safe inter-core synchronization
+ *    (^ recommended by ChatGPT)
+ *  - Fixed memory allocation avoids dynamic allocation / mutex overhead
+ * 
+ */
+
+#include &quot;event_scheduler.h&quot;
+
+#include &lt;stddef.h&gt;
+#include &lt;string.h&gt;
+
+// ========================================
+// === INITIALIZATION
+// ========================================
+void event_scheduler_init(event_scheduler_t *scheduler) {
+    // Invalid scheduler pointer
+    if (scheduler == NULL) { return; }
+
+    // Clear event storage
+    memset(scheduler-&gt;events, 0, sizeof(scheduler-&gt;events));
+
+    // Initialize atomic producer / consumer positions
+    atomic_init(&amp;scheduler-&gt;head, 0);
+    atomic_init(&amp;scheduler-&gt;tail, 0);
+
+    // Reset producer-owned timestamp tracking
+    scheduler-&gt;last_timestamp = 0;
+    scheduler-&gt;has_last_timestamp = false;
+
+    // Reset diagnostic counters
+    scheduler-&gt;rejected_events = 0;
+    scheduler-&gt;late_events = 0;
+}
+
+// ========================================
+// === ENQUEUE MUSICAL EVENT
+// ========================================
+// Producer enqueue events in nondecreasing timestamp order
+bool event_scheduler_push(
+    event_scheduler_t *scheduler,
+    const musical_event_t *event
+) {
+    // Validate scheduler &amp; incoming event
+    if ((scheduler == NULL) || (event == NULL)) {
+        return false;
+    }
+
+    // === VERIFY EVENT ORDER ===
+    // Reject events scheduled earlier than last accepted
+    // (queue ordered chronologically)
+    if ((scheduler-&gt;has_last_timestamp) &amp;&amp;
+        (event-&gt;sample_time &lt; scheduler-&gt;last_timestamp)) {
+        scheduler-&gt;rejected_events++;
+        return false;
+    }
+
+    // === CHECK QUEUE CAPACITY ===
+    // Only producer updates head --&gt; relaxed read sufficient
+    uint32_t head = atomic_load_explicit(&amp;scheduler-&gt;head, memory_order_relaxed);
+    // Acquire latest consumer position before checking capacity
+    uint32_t tail = atomic_load_explicit(&amp;scheduler-&gt;tail, memory_order_acquire);
+
+    // # of occupied slots
+    if ((uint32_t)(head - tail) &gt;= EVENT_QUEUE_CAPACITY) {
+        scheduler-&gt;rejected_events++;
+        return false;
+    }
+
+    // === STORE EVENT ===
+    // Wrap head index --&gt; physical array (bitmask)
+    uint32_t index = head &amp; (EVENT_QUEUE_CAPACITY - 1);
+
+    // Copy event --&gt; available queue slot
+    scheduler-&gt;events[index] = *event;
+
+    // Update producer-owned timestamp history
+    scheduler-&gt;last_timestamp = event-&gt;sample_time;
+    scheduler-&gt;has_last_timestamp = true;
+
+    // === PUBLISH EVENT ===
+    // Release store st. consumer sees complete event data
+    // before observing updated head position
+    atomic_store_explicit(
+        &amp;scheduler-&gt;head,
+        head + 1,
+        memory_order_release
+    );
+
+    return true;
+}
+
+// ========================================
+// === DEQUEUE DUE EVENT
+// ========================================
+// Returns oldest event (timestamp ≤ current audio sample)
+bool event_scheduler_pop_due(
+    event_scheduler_t *scheduler,
+    uint64_t current_sample,
+    musical_event_t *event
+) {
+    // Validate scheduler &amp; incoming event
+    if ((scheduler == NULL) || (event == NULL)) {
+        return false;
+    }
+
+    // === CHECK QUEUE CONTENTS ===
+    // Only consumer updates tail --&gt; relaxed = sufficient
+    uint32_t tail = atomic_load_explicit(&amp;scheduler-&gt;tail, memory_order_relaxed);
+    // Acquire latest published producer position
+    uint32_t head = atomic_load_explicit(&amp;scheduler-&gt;head, memory_order_acquire);
+
+    // Equal positions indicate empty queue
+    if (head == tail) { return false; }
+
+    // === CHECK EVENT TIMING ===
+    // Locate oldest queued event
+    uint32_t index = tail &amp; (EVENT_QUEUE_CAPACITY - 1);
+    const musical_event_t *next = &amp;scheduler-&gt;events[index];
+
+    // Leave future events queued until their scheduled sample
+    if (next-&gt;sample_time &gt; current_sample) {
+        return false;
+    }
+
+    // === CONSUME EVENT ===
+    // Copy event before releasing queue slot
+    *event = *next;
+
+    // Record events delivered after their requested timestamp
+    // (diagnose scheduling / communication delays)
+    if (event-&gt;sample_time &lt; current_sample) {
+        scheduler-&gt;late_events++;
+    }
+
+    // Advance tail --&gt; release consumed slot
+    // Release store allows producer to safely reuse storage
+    atomic_store_explicit(&amp;scheduler-&gt;tail, tail + 1, memory_order_release);
+
+    return true;
+}
+
+// ========================================
+// === COUNT QUEUED EVENTS
+// ========================================
+uint32_t event_scheduler_count(const event_scheduler_t *scheduler) {
+    // Invalid scheduler pointer
+    if (scheduler == NULL) { return 0; }
+
+    // Obtain published producer &amp; consumed position
+    uint32_t head = atomic_load_explicit(&amp;scheduler-&gt;head, memory_order_acquire);
+    uint32_t tail = atomic_load_explicit(&amp;scheduler-&gt;tail, memory_order_acquire);
+    return (uint32_t)(head - tail);
+}</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

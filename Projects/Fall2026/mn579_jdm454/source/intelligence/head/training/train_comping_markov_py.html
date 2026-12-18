@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>train_comping_markov.py | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>train_comping_markov.py</h1>
+<p class="source-path"><code>intelligence/head/training/train_comping_markov.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="train_comping_markov.py source"><code data-lang="python">
+import json
+import statistics
+from pathlib import Path
+from collections import Counter, defaultdict
+
+from music21 import converter, note, chord
+
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
+BASE_DIR = Path(__file__).resolve().parent
+
+# Change this if your original MIDI files are in another folder.
+SOURCE_MIDI_DIR = BASE_DIR.parent / &quot;datasets&quot; / &quot;midi&quot;
+
+# Also check the parent folder, if the first location is absent.
+if not SOURCE_MIDI_DIR.exists():
+    SOURCE_MIDI_DIR = BASE_DIR.parent / &quot;datasets&quot; / &quot;midi&quot;
+
+OUTPUT_FILE = BASE_DIR.parent / &quot;models&quot; / &quot;comping_markov_model.json&quot;
+
+MELODY_PART_INDEX = 0
+BACKING_PART_INDEX = 1
+
+TICKS_PER_BEAT = 12
+BEATS_PER_BAR = 4
+TICKS_PER_BAR = TICKS_PER_BEAT * BEATS_PER_BAR
+
+# Ignore single-note events in the backing part.
+# Two-note shell voicings are retained.
+MIN_NOTES_PER_HIT = 2
+
+
+# ============================================================
+# HELPERS
+# ============================================================
+
+def gap_token(ticks):
+    return f&quot;gap|{int(ticks)}&quot;
+
+
+def add_count(table, context, outcome):
+    table[context][outcome] += 1
+
+
+def serialize_table(table):
+    return {
+        str(context): dict(counts)
+        for context, counts in table.items()
+    }
+
+
+def serialize_nested_table(table):
+    return {
+        str(context): dict(counts)
+        for context, counts in table.items()
+    }
+
+
+# ============================================================
+# EXTRACT BACKING CHORD ATTACKS
+# ============================================================
+
+def extract_comping_events(midi_path):
+    &quot;&quot;&quot;
+    Extract simultaneous note groups from the backing piano part.
+
+    Each group of notes beginning at the same time is treated
+    as one chord attack.
+    &quot;&quot;&quot;
+
+    score = converter.parse(str(midi_path))
+
+    parts = list(score.parts)
+
+    if len(parts) &lt;= BACKING_PART_INDEX:
+        raise ValueError(
+            f&quot;Expected backing part {BACKING_PART_INDEX}, &quot;
+            f&quot;but file has only {len(parts)} part(s).&quot;
+        )
+
+    backing_part = parts[BACKING_PART_INDEX]
+    flat_part = backing_part.flatten()
+
+    groups = {}
+
+    for element in flat_part.notes:
+
+        pitches = []
+
+        if isinstance(element, chord.Chord):
+            pitches = [
+                int(p.midi)
+                for p in element.pitches
+            ]
+
+        elif isinstance(element, note.Note):
+            pitches = [int(element.pitch.midi)]
+
+        else:
+            continue
+
+        start = float(element.offset)
+        duration = float(element.duration.quarterLength)
+
+        start_tick = round(start * TICKS_PER_BEAT)
+        duration_ticks = max(
+            1,
+            round(duration * TICKS_PER_BEAT)
+        )
+
+        group = groups.setdefault(
+            start_tick,
+            {
+                &quot;pitches&quot;: set(),
+                &quot;durations&quot;: []
+            }
+        )
+
+        group[&quot;pitches&quot;].update(pitches)
+        group[&quot;durations&quot;].append(duration_ticks)
+
+    events = []
+
+    for start_tick in sorted(groups):
+
+        group = groups[start_tick]
+        pitches = sorted(group[&quot;pitches&quot;])
+
+        if len(pitches) &lt; MIN_NOTES_PER_HIT:
+            continue
+
+        # Median prevents an unusually long or short note within
+        # a voicing from dominating the chord's duration.
+        duration_ticks = max(
+            1,
+            round(statistics.median(group[&quot;durations&quot;]))
+        )
+
+        events.append({
+            &quot;start_tick&quot;: start_tick,
+            &quot;duration_ticks&quot;: duration_ticks,
+            &quot;pitches&quot;: pitches
+        })
+
+    return events
+
+
+# ============================================================
+# TRAINING
+# ============================================================
+
+def train_model(
+    source_midi_dir=SOURCE_MIDI_DIR,
+    output_file=OUTPUT_FILE,
+):
+    source_midi_dir = Path(source_midi_dir)
+    output_file = Path(output_file)
+
+    midi_files = sorted(
+        list(source_midi_dir.glob(&quot;*.mid&quot;))
+        + list(source_midi_dir.glob(&quot;*.midi&quot;))
+    )
+
+    if not midi_files:
+        raise FileNotFoundError(
+            f&quot;No MIDI files found in:\n{source_midi_dir}\n\n&quot;
+            &quot;Set SOURCE_MIDI_DIR to the folder containing &quot;
+            &quot;your original MIDI files.&quot;
+        )
+
+    # Global distributions.
+    initial_gap_counts = Counter()
+    global_gap_counts = Counter()
+
+    # Markov transitions.
+    first_order_counts = defaultdict(Counter)
+    second_order_counts = defaultdict(Counter)
+
+    # Beat-phase-conditioned distributions.
+    phase_gap_counts = defaultdict(Counter)
+    phase_first_order_counts = defaultdict(Counter)
+    phase_second_order_counts = defaultdict(Counter)
+
+    # Chord duration / articulation distributions.
+    duration_counts = Counter()
+    duration_by_phase_counts = defaultdict(Counter)
+
+    # Corpus statistics.
+    used_files = []
+    skipped_files = []
+
+    total_attacks = 0
+    total_transitions = 0
+
+    print(&quot;========== TRAINING COMPING MODEL ==========&quot;)
+    print(&quot;Source folder:&quot;, source_midi_dir)
+    print(&quot;Backing part index:&quot;, BACKING_PART_INDEX)
+
+    for midi_path in midi_files:
+
+        print(f&quot;\nProcessing: {midi_path.name}&quot;)
+
+        try:
+            events = extract_comping_events(midi_path)
+
+        except Exception as exc:
+            print(&quot;  Skipped:&quot;, exc)
+            skipped_files.append({
+                &quot;file&quot;: midi_path.name,
+                &quot;reason&quot;: str(exc)
+            })
+            continue
+
+        if len(events) &lt; 2:
+            print(&quot;  Skipped: fewer than two chord attacks.&quot;)
+            skipped_files.append({
+                &quot;file&quot;: midi_path.name,
+                &quot;reason&quot;: &quot;Fewer than two chord attacks&quot;
+            })
+            continue
+
+        used_files.append(midi_path.name)
+        total_attacks += len(events)
+
+        starts = [
+            event[&quot;start_tick&quot;]
+            for event in events
+        ]
+
+        gaps = [
+            starts[i + 1] - starts[i]
+            for i in range(len(starts) - 1)
+        ]
+
+        gap_tokens = [
+            gap_token(gap)
+            for gap in gaps
+        ]
+
+        # ----------------------------------------------------
+        # Learn attack durations.
+        # ----------------------------------------------------
+
+        for event in events:
+
+            phase = (
+                event[&quot;start_tick&quot;] % TICKS_PER_BAR
+            )
+
+            duration = str(event[&quot;duration_ticks&quot;])
+
+            duration_counts[duration] += 1
+            duration_by_phase_counts[str(phase)][duration] += 1
+
+        # ----------------------------------------------------
+        # Learn inter-onset intervals.
+        #
+        # Each gap is the distance from one chord attack
+        # to the next chord attack.
+        # ----------------------------------------------------
+
+        for i, token in enumerate(gap_tokens):
+
+            phase = starts[i] % TICKS_PER_BAR
+
+            global_gap_counts[token] += 1
+            phase_gap_counts[str(phase)][token] += 1
+
+            if i == 0:
+                initial_gap_counts[token] += 1
+
+            # First-order transition.
+            if i &gt;= 1:
+
+                previous_one = gap_tokens[i - 1]
+
+                add_count(
+                    first_order_counts,
+                    previous_one,
+                    token
+                )
+
+                phase_first_key = json.dumps(
+                    {
+                        &quot;prev_gap&quot;: previous_one,
+                        &quot;phase&quot;: phase
+                    },
+                    sort_keys=True
+                )
+
+                add_count(
+                    phase_first_order_counts,
+                    phase_first_key,
+                    token
+                )
+
+            # Second-order transition.
+            if i &gt;= 2:
+
+                previous_two = gap_tokens[i - 2]
+                previous_one = gap_tokens[i - 1]
+
+                second_key = json.dumps(
+                    [previous_two, previous_one]
+                )
+
+                add_count(
+                    second_order_counts,
+                    second_key,
+                    token
+                )
+
+                phase_second_key = json.dumps(
+                    {
+                        &quot;prev_two&quot;: previous_two,
+                        &quot;prev_one&quot;: previous_one,
+                        &quot;phase&quot;: phase
+                    },
+                    sort_keys=True
+                )
+
+                add_count(
+                    phase_second_order_counts,
+                    phase_second_key,
+                    token
+                )
+
+            total_transitions += 1
+
+        print(&quot;  Chord attacks:&quot;, len(events))
+        print(&quot;  Gap transitions:&quot;, len(gaps))
+
+    if not used_files:
+        raise RuntimeError(
+            &quot;No usable backing-piano parts were found. &quot;
+            &quot;Check BACKING_PART_INDEX and the MIDI files.&quot;
+        )
+
+    # --------------------------------------------------------
+    # SAVE MODEL
+    # --------------------------------------------------------
+
+    model = {
+        &quot;description&quot;: (
+            &quot;Markov comping model trained on original backing &quot;
+            &quot;piano chord attacks.&quot;
+        ),
+
+        &quot;ticks_per_beat&quot;: TICKS_PER_BEAT,
+        &quot;beats_per_bar&quot;: BEATS_PER_BAR,
+        &quot;ticks_per_bar&quot;: TICKS_PER_BAR,
+
+        &quot;backing_part_index&quot;: BACKING_PART_INDEX,
+        &quot;minimum_notes_per_hit&quot;: MIN_NOTES_PER_HIT,
+
+        &quot;statistics&quot;: {
+            &quot;songs_used&quot;: len(used_files),
+            &quot;songs_skipped&quot;: len(skipped_files),
+            &quot;total_chord_attacks&quot;: total_attacks,
+            &quot;total_gap_transitions&quot;: total_transitions,
+            &quot;unique_gap_values&quot;: len(global_gap_counts),
+            &quot;unique_chord_durations&quot;: len(duration_counts)
+        },
+
+        &quot;training_files&quot;: used_files,
+        &quot;skipped_files&quot;: skipped_files,
+
+        &quot;initial_gap_counts&quot;: dict(initial_gap_counts),
+        &quot;global_gap_counts&quot;: dict(global_gap_counts),
+
+        &quot;first_order_counts&quot;: serialize_table(
+            first_order_counts
+        ),
+
+        &quot;second_order_counts&quot;: serialize_table(
+            second_order_counts
+        ),
+
+        &quot;phase_gap_counts&quot;: serialize_nested_table(
+            phase_gap_counts
+        ),
+
+        &quot;phase_first_order_counts&quot;: serialize_table(
+            phase_first_order_counts
+        ),
+
+        &quot;phase_second_order_counts&quot;: serialize_table(
+            phase_second_order_counts
+        ),
+
+        &quot;duration_counts&quot;: dict(duration_counts),
+
+        &quot;duration_by_phase_counts&quot;: serialize_nested_table(
+            duration_by_phase_counts
+        )
+    }
+
+    with output_file.open(&quot;w&quot;, encoding=&quot;utf-8&quot;) as f:
+        json.dump(model, f, indent=4)
+
+    # --------------------------------------------------------
+    # REPORT
+    # --------------------------------------------------------
+
+    print(&quot;\n========== COMPING TRAINING SUMMARY ==========&quot;)
+
+    print(&quot;Songs used:&quot;, len(used_files))
+    print(&quot;Songs skipped:&quot;, len(skipped_files))
+    print(&quot;Total chord attacks:&quot;, total_attacks)
+    print(&quot;Gap transitions:&quot;, total_transitions)
+
+    print(
+        &quot;Unique attack intervals:&quot;,
+        len(global_gap_counts)
+    )
+
+    print(
+        &quot;Unique chord durations:&quot;,
+        len(duration_counts)
+    )
+
+    print(&quot;\nMost common attack intervals:&quot;)
+
+    for token, count in global_gap_counts.most_common(15):
+        ticks = int(token.split(&quot;|&quot;)[1])
+        beats = ticks / TICKS_PER_BEAT
+
+        print(
+            f&quot;  {beats:.3f} beats: {count}&quot;
+        )
+
+    print(&quot;\nMost common chord durations:&quot;)
+
+    for duration, count in duration_counts.most_common(10):
+        beats = int(duration) / TICKS_PER_BEAT
+
+        print(
+            f&quot;  {beats:.3f} beats: {count}&quot;
+        )
+
+    print(&quot;\nSecond-order contexts:&quot;, len(second_order_counts))
+    print(&quot;First-order contexts:&quot;, len(first_order_counts))
+
+    if skipped_files:
+        print(&quot;\nSkipped files:&quot;)
+        for item in skipped_files:
+            print(&quot; &quot;, item[&quot;file&quot;], &quot;-&quot;, item[&quot;reason&quot;])
+
+    print(&quot;\nModel saved to:&quot;, output_file)
+    print(&quot;==============================================&quot;)
+    return model
+
+
+if __name__ == &quot;__main__&quot;:
+    train_model()
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

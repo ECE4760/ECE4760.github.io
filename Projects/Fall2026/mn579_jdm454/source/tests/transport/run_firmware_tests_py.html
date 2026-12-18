@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>run_firmware_tests.py | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>run_firmware_tests.py</h1>
+<p class="source-path"><code>tests/transport/run_firmware_tests.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="run_firmware_tests.py source"><code data-lang="python">&quot;&quot;&quot;Run actual firmware command/state and IRQ code with host SDK stubs.
+
+These tests verify software behavior, not electrical/USB/DMA timing.
+Usage: python3 tests/transport/run_firmware_tests.py
+&quot;&quot;&quot;
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+STUBS = {
+    &quot;pico/mutex.h&quot;: &quot;&quot;&quot;
+#pragma once
+#include &lt;pthread.h&gt;
+#include &lt;assert.h&gt;
+typedef pthread_mutex_t mutex_t;
+static inline void mutex_init(mutex_t *m) { assert(!pthread_mutex_init(m, 0)); }
+static inline void mutex_enter_blocking(mutex_t *m) { assert(!pthread_mutex_lock(m)); }
+static inline void mutex_exit(mutex_t *m) { assert(!pthread_mutex_unlock(m)); }
+&quot;&quot;&quot;,
+    &quot;pico/stdlib.h&quot;: &quot;&quot;&quot;
+#pragma once
+#include &lt;stdint.h&gt;
+#include &lt;stdbool.h&gt;
+#define GPIO_FUNC_I2C 3
+static inline void gpio_set_function(unsigned pin, unsigned fn) { (void)pin; (void)fn; }
+&quot;&quot;&quot;,
+    &quot;hardware/sync.h&quot;: &quot;&quot;&quot;
+#pragma once
+#include &lt;stdint.h&gt;
+extern void (*interrupt_hook)(void);
+static inline uint32_t save_and_disable_interrupts(void) {
+    if (interrupt_hook) { void (*f)(void) = interrupt_hook; interrupt_hook = 0; f(); }
+    return 0;
+}
+static inline void restore_interrupts(uint32_t s) { (void)s; }
+&quot;&quot;&quot;,
+    &quot;hardware/watchdog.h&quot;: &quot;&quot;&quot;
+#pragma once
+#include &lt;stdint.h&gt;
+extern unsigned reboot_count;
+static inline void watchdog_reboot(uint32_t pc, uint32_t sp, uint32_t delay) {
+    assert(pc == 0 &amp;&amp; sp == 0 &amp;&amp; delay == 100); reboot_count++;
+}
+&quot;&quot;&quot;,
+    &quot;hardware/i2c.h&quot;: &quot;&quot;&quot;
+#pragma once
+#include &lt;stdint.h&gt;
+typedef int i2c_inst_t;
+#define i2c1 ((i2c_inst_t *)1)
+extern uint8_t wire_input[36], wire_output[36];
+extern unsigned wire_length, wire_read, wire_written;
+static inline unsigned i2c_get_read_available(i2c_inst_t *p) { (void)p; return wire_length - wire_read; }
+static inline uint8_t i2c_read_byte_raw(i2c_inst_t *p) { (void)p; return wire_input[wire_read++]; }
+static inline void i2c_write_byte_raw(i2c_inst_t *p, uint8_t v) { (void)p; wire_output[wire_written++] = v; }
+static inline void i2c_init(i2c_inst_t *p, unsigned baud) { (void)p; (void)baud; }
+&quot;&quot;&quot;,
+    &quot;pico/i2c_slave.h&quot;: &quot;&quot;&quot;
+#pragma once
+#include &quot;hardware/i2c.h&quot;
+typedef enum { I2C_SLAVE_RECEIVE, I2C_SLAVE_REQUEST, I2C_SLAVE_FINISH } i2c_slave_event_t;
+static inline void i2c_slave_init(i2c_inst_t *p, unsigned addr,
+    void (*handler)(i2c_inst_t *, i2c_slave_event_t)) { (void)p; (void)addr; (void)handler; }
+&quot;&quot;&quot;,
+    &quot;pico/util/queue.h&quot;: &quot;&quot;&quot;
+#pragma once
+#include &lt;stdbool.h&gt;
+#include &lt;string.h&gt;
+typedef struct { unsigned count, size; unsigned char data[8][36]; } queue_t;
+static inline void queue_init(queue_t *q, unsigned size, unsigned depth) {
+    (void)depth; q-&gt;count = 0; q-&gt;size = size;
+}
+static inline bool queue_try_add(queue_t *q, const void *p) {
+    if (q-&gt;count == 8) return false;
+    memcpy(q-&gt;data[q-&gt;count++], p, q-&gt;size); return true;
+}
+static inline bool queue_try_remove(queue_t *q, void *p) {
+    if (!q-&gt;count) return false;
+    memcpy(p, q-&gt;data[0], q-&gt;size); q-&gt;count--;
+    memmove(q-&gt;data, q-&gt;data + 1, q-&gt;count * sizeof(q-&gt;data[0])); return true;
+}
+&quot;&quot;&quot;,
+    &quot;tusb.h&quot;: &quot;&quot;&quot;
+#pragma once
+#include &lt;stdint.h&gt;
+#include &lt;stdbool.h&gt;
+extern char cdc_output[256];
+static inline uint32_t tud_cdc_write_available(void) { return sizeof(cdc_output); }
+static inline void tud_cdc_write(const char *s, uint32_t n) { memcpy(cdc_output, s, n); cdc_output[n] = 0; }
+static inline void tud_cdc_write_flush(void) {}
+static inline bool tud_cdc_connected(void) { return true; }
+static inline uint32_t tud_cdc_available(void) { return 0; }
+static inline int32_t tud_cdc_read_char(void) { return -1; }
+&quot;&quot;&quot;,
+}
+
+with tempfile.TemporaryDirectory(prefix=&quot;pai-transport-tests-&quot;) as tmp:
+    tmp = Path(tmp)
+    for name, text in STUBS.items():
+        p = tmp / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    includes = [tmp, ROOT, ROOT / 'firmware/system/music', ROOT / 'firmware/system/audio',
+                ROOT / 'firmware/system/protocols', ROOT / 'firmware/conductor/core1_control',
+                ROOT / 'firmware/conductor/core0_audio', ROOT / 'firmware/agent']
+    for name in ('test_state', 'test_agent_stop'):
+        out = tmp / name
+        subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra',
+                        '-Werror', '-pthread', '-DAGENT_INSTRUMENT_ID=0',
+                        *[f'-I{p}' for p in includes], str(Path(__file__).with_name(name + '.c')),
+                        '-o', str(out)], check=True)
+        subprocess.run([str(out)], check=True)
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

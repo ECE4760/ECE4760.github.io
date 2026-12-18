@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pcm_transmitter.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>pcm_transmitter.c</h1>
+<p class="source-path"><code>firmware/agent/common/pcm_transmitter.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="pcm_transmitter.c source"><code data-lang="c">
+/*
+ * pcm_transmitter.c
+ *
+ * Agent PIO synchronous PCM transmitter...
+ *  (1) Configure GPIO18 as PCM output
+ *  (2) Configure CLK inputs
+ *  (3) Load PIO TX program
+ *  (4) Transmit signed 16-bit samples
+ * 
+ */
+
+#include &quot;pcm_transmitter.h&quot;
+
+#include &quot;pico/stdlib.h&quot;
+#include &quot;hardware/pio.h&quot;
+#include &quot;hardware/clocks.h&quot;
+
+#include &quot;pcm_protocol.h&quot;
+#include &quot;pio_audio.pio.h&quot;
+
+// ========================================
+// === TRANSMITTER PIO STATE
+// ========================================
+// Rather than occupying all the time,
+// note that state machine isn't assigned until init
+static PIO tx_pio = pio0;
+static int tx_sm = -1;
+
+// ========================================
+// === PCM TRANSMITTER INITIALIZATION
+// ========================================
+bool pcm_transmitter_init(void) {
+    // Reserve unused PIO state machine
+    tx_sm = pio_claim_unused_sm(tx_pio, false);
+    if (tx_sm &lt; 0) { return false; }
+
+    // Load agent transmitter program
+    uint offset = pio_add_program(tx_pio, &amp;pcm_agent_tx_program);
+
+    // Configure GPIO18 as PIO output
+    // (ALL AGENTS, same pin for consistent implementation)
+    pio_gpio_init(tx_pio, PCM_AGENT_PIN_TX);
+
+    // Configure BCLK / FSYNC GPIOs as inputs
+    gpio_init(PCM_PIN_BCLK);
+    gpio_set_dir(PCM_PIN_BCLK, GPIO_IN);
+    gpio_init(PCM_PIN_FSYNC);
+    gpio_set_dir(PCM_PIN_FSYNC, GPIO_IN);
+
+    // Load PIO program configuration
+    pio_sm_config config = pcm_agent_tx_program_get_default_config(offset);
+
+    // Map OUT instruction to GPIO18
+    sm_config_set_out_pins(&amp;config, PCM_AGENT_PIN_TX, 1);
+
+    // MSB-first shift, manual FIFO pull
+    sm_config_set_out_shift(
+        &amp;config,
+        false,          // Shift OSR left (MSB)
+        false,          // Autopull disabled; use explicit PULL
+        PCM_SAMPLE_BITS // PCM sample width (inactive while autopull disabled)
+    );
+
+    // PIO execution frequency (8 MHz):
+    //  - BCLK (768kHz) -&gt; half-period = 1/(2*768k) = 651ns
+    //  - PIO @ 8MHz    -&gt; 125 ns/instruction
+    // --------
+    //  - ~651/125 = 5.2 instructions per BCLK half-period
+    //  - Provides timing margin for WAIT/OUT/JMP operations &amp; synchronization
+    //    between independently clocked Pico2s
+    const float pio_frequency = 8000000.0f;
+    const float clock_divider = (float)clock_get_hz(clk_sys) / pio_frequency;
+    sm_config_set_clkdiv(&amp;config, clock_divider);
+
+    // Configure state machine without starting
+    pio_sm_init(tx_pio, tx_sm, offset, &amp;config);
+
+    // GPIO18 output direction
+    pio_sm_set_consecutive_pindirs(
+        tx_pio,             // PIO instance (pio0, pio1, ...)
+        tx_sm,              // State machine index (0-3)
+        PCM_AGENT_PIN_TX,   // First GPIO pin number
+        1,                  // # pins to update (adds to first GPIO pin number)
+        true                // Pin direction (true = output)
+    );
+
+    return true;
+}
+
+// ========================================
+// === START TRANSMISSION
+// ========================================
+void pcm_transmitter_start(void) {
+    // No state machine reserved / assigned
+    if (tx_sm &lt; 0) { return; }
+    pio_sm_set_enabled(tx_pio, tx_sm, true);
+}
+
+// ========================================
+// === STOP TRANSMISSION
+// ========================================
+void pcm_transmitter_stop(void) {
+    // No state machine reserved / assigned
+    if (tx_sm &lt; 0) { return; }
+    pio_sm_set_enabled(tx_pio, tx_sm, false);
+}
+
+// ========================================
+// === TRANSMIT PCM SAMPLE
+// ========================================
+void pcm_transmitter_write(int16_t sample) {
+    // No state machine reserved / assigned
+    if (tx_sm &lt; 0) { return; }
+
+    // PIO shifts MSB first from bits 31..16
+    // Cast through uint16_t --&gt; preserve original signed PCM bit pattern
+    uint32_t word = ((uint32_t)(uint16_t)sample) &lt;&lt; 16;
+
+    // Push one sample into PIO TX FIFO
+    pio_sm_put_blocking(tx_pio, tx_sm, word);
+}
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

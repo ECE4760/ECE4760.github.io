@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>usb_control.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>usb_control.c</h1>
+<p class="source-path"><code>firmware/conductor/core0_audio/usb_control.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="usb_control.c source"><code data-lang="c">/*
+ * usb_control.c
+ *
+ * Lightweight newline-delimited CDC protocol...
+ *  &gt; Performance generation &amp; startup
+ *  &gt; System state readback
+ *  &gt; Per-agent gain, pan &amp; mute
+ *
+ * Core 0 owns both CDC processing &amp; digital mixing;
+ * mixer configuration requires no additional mutex
+ * 
+ */
+
+#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+#include &lt;stdlib.h&gt;
+
+#include &quot;tusb.h&quot;
+#include &quot;usb_control.h&quot;
+#include &quot;digital_mixer.h&quot;
+#include &quot;performance_state.h&quot;
+
+// ========================================
+// === COMMAND RECEPTION
+// ========================================
+#define COMMAND_CAPACITY 64
+
+static char command[COMMAND_CAPACITY];
+static uint32_t command_length = 0;
+static bool command_overflow = false;
+
+// ========================================
+// === SYSTEM STATE LABELS
+// ========================================
+static const char *state_name(system_state_t state) {
+    switch (state) {
+        case SYSTEM_STATE_BOOT:      return &quot;BOOT&quot;;
+        case SYSTEM_STATE_DISCOVERY: return &quot;DISCOVERY&quot;;
+        case SYSTEM_STATE_WAIT_HOST: return &quot;WAIT_HOST&quot;;
+        case SYSTEM_STATE_PREPARING: return &quot;PREPARING&quot;;
+        case SYSTEM_STATE_READY:     return &quot;READY&quot;;
+        case SYSTEM_STATE_RUNNING:   return &quot;RUNNING&quot;;
+        case SYSTEM_STATE_ERROR:     return &quot;ERROR&quot;;
+        case SYSTEM_STATE_STOPPING:  return &quot;STOPPING&quot;;
+        case SYSTEM_STATE_DRAINED:   return &quot;RESETTING&quot;;
+        case SYSTEM_STATE_STOPPED:   return &quot;STOPPED&quot;;
+        case SYSTEM_STATE_COMPLETED: return &quot;COMPLETED&quot;;
+        default:                     return &quot;UNKNOWN&quot;;
+    }
+}
+
+// ========================================
+// === COMMAND RESPONSE
+// ========================================
+static void respond(const char *response) {
+    uint32_t length = strlen(response);
+
+    // Never block time-critical audio processing
+    if (tud_cdc_write_available() &gt;= length) {
+        tud_cdc_write(response, length);
+        tud_cdc_write_flush();
+    }
+}
+
+// ========================================
+// === COMMAND PROCESSING
+// ========================================
+static void process_command(const char *line) {
+    system_state_t state = performance_state_get();
+
+    // === SYSTEM STATUS ===
+    if (strcmp(line, &quot;STATUS&quot;) == 0) {
+        performance_status_t status;
+        performance_get_status(&amp;status);
+        char response[112];
+        // Configuration plus current section/soloist come from one sample snapshot.
+        snprintf(response, sizeof(response), &quot;STATE %s %u %llu %llu %u %u %u\n&quot;,
+            state_name(status.state), (unsigned)status.agent_mask,
+            (unsigned long long)status.sample,
+            (unsigned long long)status.section_samples, (unsigned)status.improvisation,
+            (unsigned)status.section, (unsigned)status.soloist);
+
+        respond(response);
+        return;
+    }
+
+    // === READ PERFORMANCE CONFIGURATION ===
+    if (strcmp(line, &quot;CONFIG&quot;) == 0) {
+        performance_config_t config;
+
+        performance_get_config(&amp;config);
+
+        int key = config.auto_key
+            ? -1
+            : 2 * config.key.root + config.key.mode;
+
+        char response[64];
+
+        snprintf(
+            response, sizeof(response),
+            &quot;CONFIG %u %lu %d %d %d %u\n&quot;,
+            (unsigned)config.tempo_bpm,
+            (unsigned long)config.seed,
+            (int)config.form,
+            (int)config.feel,
+            key, (unsigned)config.improvisation
+        );
+
+        respond(response);
+        return;
+    }
+
+    // === GENERATE CONFIGURED HEAD ===
+    if (strcmp(line, &quot;GENERATE&quot;) == 0 ||
+        strncmp(line, &quot;GENERATE &quot;, 9) == 0) {
+
+        performance_config_t config;
+
+        // Preserve original GENERATE command support.
+        performance_get_config(&amp;config);
+
+        if (line[8] == ' ') {
+            int tempo, form, feel, key, improvisation=0;
+            unsigned long seed;
+            char extra;
+
+            int fields = sscanf(
+                line + 9,
+                &quot;%d %lu %d %d %d %d %c&quot;,
+                &amp;tempo, &amp;seed, &amp;form,
+                &amp;feel, &amp;key, &amp;improvisation, &amp;extra
+            );
+
+            if (fields != 5 &amp;&amp; fields != 6) {
+                respond(&quot;ERR FORMAT\n&quot;);
+                return;
+            }
+
+            if (tempo &lt; 40 || tempo &gt; 300 ||
+                seed == 0 || seed &gt; 2147483647UL ||
+                form &lt; 0 || form &gt; 2 ||
+                feel &lt; 0 || feel &gt; 2 ||
+                key &lt; -1 || key &gt; 23 || improvisation &lt; 0 || improvisation &gt; 1) {
+
+                respond(&quot;ERR RANGE\n&quot;);
+                return;
+            }
+
+            config.tempo_bpm = (uint16_t)tempo;
+            config.seed = (uint32_t)seed;
+            config.improvisation = improvisation != 0;
+            config.form = (head_form_t)form;
+            config.feel = (music_feel_t)feel;
+
+            config.auto_key = (key == -1);
+
+            if (!config.auto_key) {
+                config.key.root = key / 2;
+                config.key.mode =
+                    (music_mode_t)(key % 2);
+            }
+        }
+
+        if (!performance_request_generate(&amp;config)) {
+            respond(&quot;ERR STATE\n&quot;);
+            return;
+        }
+
+        respond(&quot;OK\n&quot;);
+        return;
+    }
+
+    // === START PLAYBACK ===
+    if (strcmp(line, &quot;START&quot;) == 0) {
+        if (state != SYSTEM_STATE_READY) {
+            respond(&quot;ERR STATE\n&quot;);
+            return;
+        }
+
+        performance_request_start();
+        respond(&quot;OK\n&quot;);
+        return;
+    }
+
+    // STOP silences immediately; Core 1 resets agents, then Core 0 tears
+    // down PCM. RESET also reopens generation. USB/mixer stay initialized.
+    if (strcmp(line, &quot;STOP&quot;) == 0 || strcmp(line, &quot;RESET&quot;) == 0) {
+        respond(performance_request_stop(strcmp(line, &quot;RESET&quot;) == 0)
+            ? &quot;OK\n&quot; : &quot;ERR STATE\n&quot;);
+        return;
+    }
+
+    // === MIXER COMMAND PARSING ===
+    char operation[16];
+    int agent;
+    int value;
+    char extra;
+
+    int fields = sscanf(
+        line, &quot;%15s %d %d %c&quot;,
+        operation, &amp;agent, &amp;value, &amp;extra
+    );
+
+    if (fields &lt; 2 || fields &gt; 3) {
+        respond(&quot;ERR COMMAND\n&quot;);
+        return;
+    }
+
+    if (agent &lt; 0 || agent &gt;= AUDIO_NUM_AGENTS) {
+        respond(&quot;ERR AGENT\n&quot;);
+        return;
+    }
+
+    mixer_agent_config_t config;
+
+    if (!digital_mixer_get_agent_config(
+            (uint8_t)agent, &amp;config)) {
+        respond(&quot;ERR MIXER\n&quot;);
+        return;
+    }
+
+    // === MIXER READBACK ===
+    if (strcmp(operation, &quot;MIXER&quot;) == 0 &amp;&amp;
+        fields == 2) {
+
+        char response[64];
+
+        snprintf(
+            response, sizeof(response),
+            &quot;MIXER %d %u %d %d\n&quot;,
+            agent,
+            (unsigned)config.gain,
+            (int)config.pan,
+            (int)config.muted
+        );
+
+        respond(response);
+        return;
+    }
+
+    if (fields != 3) {
+        respond(&quot;ERR COMMAND\n&quot;);
+        return;
+    }
+
+    // === UPDATE INDIVIDUAL MIXER PARAMETERS ===
+    if (strcmp(operation, &quot;GAIN&quot;) == 0) {
+        if (value &lt; 0 || value &gt; MIXER_GAIN_MAX) {
+            respond(&quot;ERR RANGE\n&quot;);
+            return;
+        }
+
+        config.gain = (uint16_t)value;
+
+    } else if (strcmp(operation, &quot;PAN&quot;) == 0) {
+        if (value &lt; MIXER_PAN_LEFT ||
+            value &gt; MIXER_PAN_RIGHT) {
+
+            respond(&quot;ERR RANGE\n&quot;);
+            return;
+        }
+
+        config.pan = (int8_t)value;
+
+    } else if (strcmp(operation, &quot;MUTE&quot;) == 0) {
+        if (value != 0 &amp;&amp; value != 1) {
+            respond(&quot;ERR RANGE\n&quot;);
+            return;
+        }
+
+        config.muted = (value == 1);
+
+    } else {
+        respond(&quot;ERR COMMAND\n&quot;);
+        return;
+    }
+
+    // Apply immediately; next PCM mix uses new settings
+    if (digital_mixer_set_agent_config(
+            (uint8_t)agent, &amp;config)) {
+        respond(&quot;OK\n&quot;);
+    } else {
+        respond(&quot;ERR MIXER\n&quot;);
+    }
+}
+
+// ========================================
+// === CDC SERVICE TASK
+// ========================================
+void usb_control_task(void) {
+    if (!tud_cdc_connected()) {
+        command_length = 0;
+        command_overflow = false;
+        return;
+    }
+
+    // Bound work per iteration to prioritize audio
+    for (uint32_t i = 0;
+         i &lt; 64 &amp;&amp; tud_cdc_available();
+         i++) {
+
+        int32_t received = tud_cdc_read_char();
+
+        if (received &lt; 0) return;
+
+        char character = (char)received;
+
+        if (character == '\r') continue;
+
+        if (character == '\n') {
+            if (command_overflow) {
+                respond(&quot;ERR LENGTH\n&quot;);
+            } else if (command_length &gt; 0) {
+                command[command_length] = '\0';
+                process_command(command);
+            }
+
+            command_length = 0;
+            command_overflow = false;
+
+            // Process at most one command per iteration
+            return;
+        }
+
+        if (command_length &lt; COMMAND_CAPACITY - 1) {
+            command[command_length++] = character;
+        } else {
+            command_overflow = true;
+        }
+    }
+}</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

@@ -1,0 +1,1538 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>test_jazz_pipeline.py | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>test_jazz_pipeline.py</h1>
+<p class="source-path"><code>intelligence/head/tests/test_jazz_pipeline.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="test_jazz_pipeline.py source"><code data-lang="python">import json
+import tempfile
+import unittest
+from pathlib import Path
+import sys
+
+# Local development modules in their respective directories.
+HEAD_DIR = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(HEAD_DIR / &quot;training&quot;), str(HEAD_DIR / &quot;generation&quot;)]
+from unittest.mock import patch
+
+from music21 import chord, converter, midi, note, stream
+
+from generate_combined_melody import (
+    PitchGenerator,
+    RhythmGenerator,
+    build_alternating_performance,
+    choose_rhythmic_feel,
+    condition_melody_on_harmony,
+    export_midi,
+    export_individual_solo_midis,
+    export_alternating_performance_midi,
+    export_solo_midi,
+    enforce_key_aware_melody,
+    generate_bassline,
+    generate_drum_events,
+    generate_solo_events,
+    infer_tonal_center,
+    parse_tonal_center,
+)
+from midi_training_data import extract_chord_events, extract_melody_events
+from train_rhythm_markov import classify_song_feel
+
+
+class MidiTrainingDataTests(unittest.TestCase):
+    def test_extracts_notes_and_fills_gaps_with_rests(self):
+        lead = stream.Part()
+        lead.insert(0, note.Note(60, quarterLength=1))
+        lead.insert(2, note.Note(62, quarterLength=1))
+
+        events = extract_melody_events(lead)
+
+        self.assertEqual(
+            [(event[&quot;type&quot;], event[&quot;start&quot;], event[&quot;duration&quot;]) for event in events],
+            [
+                (&quot;note&quot;, 0.0, 1.0),
+                (&quot;rest&quot;, 1.0, 1.0),
+                (&quot;note&quot;, 2.0, 1.0),
+            ],
+        )
+        self.assertEqual(events[-1][&quot;interval&quot;], 2)
+
+    def test_groups_backing_notes_into_chords(self):
+        backing = stream.Part()
+        backing.insert(0, chord.Chord([48, 52, 55], quarterLength=2))
+        backing.insert(2, chord.Chord([50, 53, 57], quarterLength=1))
+
+        events = extract_chord_events(backing)
+
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0][&quot;pitches&quot;], [48, 52, 55])
+        self.assertEqual(events[1][&quot;start&quot;], 2.0)
+
+    def test_classifies_clear_song_level_feel_and_ignores_ambiguous_song(self):
+        straight = [
+            {&quot;type&quot;: &quot;note&quot;, &quot;start&quot;: start}
+            for start in (index * 0.5 for index in range(12))
+        ]
+        swung = [
+            {&quot;type&quot;: &quot;note&quot;, &quot;start&quot;: start}
+            for start in (index * (2 / 3) for index in range(12))
+        ]
+        ambiguous = [
+            {&quot;type&quot;: &quot;note&quot;, &quot;start&quot;: start}
+            for start in (0, 0.5, 2 / 3, 1, 1.5, 5 / 3, 2, 2.5)
+        ]
+
+        self.assertEqual(classify_song_feel(straight), &quot;straight&quot;)
+        self.assertEqual(classify_song_feel(swung), &quot;swing&quot;)
+        self.assertEqual(classify_song_feel(ambiguous), &quot;ambiguous&quot;)
+
+
+class MelodyConditioningTests(unittest.TestCase):
+    def make_pitch_generator(self):
+        chord_key = json.dumps(
+            {
+                &quot;prev_two&quot;: -2,
+                &quot;prev_one&quot;: 2,
+                &quot;chord&quot;: &quot;0,4,7&quot;,
+            },
+            sort_keys=True,
+        )
+        return PitchGenerator({
+            &quot;initial_pitch_counts&quot;: {&quot;60&quot;: 1},
+            &quot;global_interval_counts&quot;: {&quot;1&quot;: 1},
+            &quot;first_order_counts&quot;: {},
+            &quot;second_order_counts&quot;: {},
+            &quot;chord_first_order_counts&quot;: {},
+            &quot;chord_second_order_counts&quot;: {chord_key: {&quot;4&quot;: 10}},
+        })
+
+    def test_uses_chord_conditioned_interval_distribution(self):
+        generator = self.make_pitch_generator()
+        pitch, interval = generator.generate_melody_led_pitch(
+            60,
+            -2,
+            2,
+            chord_pitches=[60, 64, 67],
+        )
+
+        self.assertEqual((pitch, interval), (64, 4))
+
+    def test_infers_tonal_center_from_weighted_chord_roots_and_quality(self):
+        progression = {
+            &quot;sections&quot;: {
+                &quot;A&quot;: [
+                    {
+                        &quot;start&quot;: 0.0,
+                        &quot;duration&quot;: 8.0,
+                        &quot;root&quot;: 0,
+                        &quot;quality&quot;: &quot;major7&quot;,
+                        &quot;pitches&quot;: [60, 64, 67, 71],
+                    },
+                    {
+                        &quot;start&quot;: 8.0,
+                        &quot;duration&quot;: 4.0,
+                        &quot;root&quot;: 7,
+                        &quot;quality&quot;: &quot;dominant7&quot;,
+                        &quot;pitches&quot;: [55, 59, 62, 65],
+                    },
+                    {
+                        &quot;start&quot;: 12.0,
+                        &quot;duration&quot;: 2.0,
+                        &quot;root&quot;: 0,
+                        &quot;quality&quot;: &quot;minor&quot;,
+                        &quot;pitches&quot;: [60, 63, 67],
+                    },
+                ]
+            }
+        }
+
+        key_name, pitch_classes = infer_tonal_center(
+            progression,
+            [&quot;A&quot;],
+        )
+        self.assertEqual(key_name, &quot;C major&quot;)
+        self.assertEqual(pitch_classes, {0, 2, 4, 5, 7, 9, 11})
+        self.assertEqual(
+            parse_tonal_center(&quot;Bb minor&quot;)[1],
+            {10, 0, 1, 3, 5, 6, 8},
+        )
+
+    def test_corrects_unresolved_out_of_key_note_toward_chord_tone(self):
+        events = [
+            {&quot;type&quot;: &quot;note&quot;, &quot;start&quot;: 0.0, &quot;pitch&quot;: 69, &quot;interval&quot;: None},
+            {&quot;type&quot;: &quot;note&quot;, &quot;start&quot;: 1.0, &quot;pitch&quot;: 68, &quot;interval&quot;: -1},
+            {&quot;type&quot;: &quot;note&quot;, &quot;start&quot;: 2.0, &quot;pitch&quot;: 66, &quot;interval&quot;: -2},
+        ]
+        chords = [{
+            &quot;start&quot;: 0.0,
+            &quot;duration&quot;: 4.0,
+            &quot;pitches&quot;: [55, 59, 62, 65],
+        }]
+
+        enforce_key_aware_melody(
+            events,
+            chords,
+            {0, 2, 4, 5, 7, 9, 11},
+        )
+
+        self.assertEqual([event[&quot;pitch&quot;] for event in events], [69, 67, 65])
+        self.assertEqual([event[&quot;interval&quot;] for event in events], [None, -2, -2])
+
+    def test_pitch_sampling_favors_key_tones_over_unrelated_accidentals(self):
+        generator = self.make_pitch_generator()
+        generator.global_intervals = {&quot;0&quot;: 100, &quot;1&quot;: 100}
+        observed_weights = {}
+
+        def capture_weights(weights):
+            observed_weights.update(weights)
+            return max(weights, key=weights.get)
+
+        with patch(
+            &quot;common.models.weighted_choice&quot;,
+            side_effect=capture_weights,
+        ):
+            generator.generate_melody_led_pitch(
+                previous_pitch=65,
+                previous_two=None,
+                previous_one=None,
+                chord_pitches=[55, 59, 62, 65],
+                key_pitch_classes={0, 2, 4, 5, 7, 9, 11},
+            )
+
+        self.assertGreater(observed_weights[0], observed_weights[1])
+
+    def test_preserves_resolving_chromatic_passing_tone(self):
+        events = [
+            {&quot;type&quot;: &quot;note&quot;, &quot;start&quot;: 0.0, &quot;pitch&quot;: 64, &quot;interval&quot;: None},
+            {&quot;type&quot;: &quot;note&quot;, &quot;start&quot;: 1.0, &quot;pitch&quot;: 63, &quot;interval&quot;: -1},
+            {&quot;type&quot;: &quot;note&quot;, &quot;start&quot;: 2.0, &quot;pitch&quot;: 62, &quot;interval&quot;: -1},
+        ]
+        chords = [{
+            &quot;start&quot;: 0.0,
+            &quot;duration&quot;: 4.0,
+            &quot;pitches&quot;: [60, 64, 67],
+        }]
+
+        enforce_key_aware_melody(
+            events,
+            chords,
+            {0, 2, 4, 5, 7, 9, 11},
+        )
+
+        self.assertEqual([event[&quot;pitch&quot;] for event in events], [64, 63, 62])
+
+    def test_final_note_resolves_to_generated_chord_tone(self):
+        templates = {
+            &quot;A&quot;: [
+                {
+                    &quot;type&quot;: &quot;note&quot;,
+                    &quot;start&quot;: 0.0,
+                    &quot;start_tick&quot;: 0,
+                    &quot;duration&quot;: 4.0,
+                    &quot;duration_ticks&quot;: 48,
+                    &quot;measure_number&quot;: 1,
+                    &quot;pitch&quot;: 60,
+                    &quot;interval&quot;: None,
+                },
+                {
+                    &quot;type&quot;: &quot;note&quot;,
+                    &quot;start&quot;: 4.0,
+                    &quot;start_tick&quot;: 48,
+                    &quot;duration&quot;: 4.0,
+                    &quot;duration_ticks&quot;: 48,
+                    &quot;measure_number&quot;: 2,
+                    &quot;pitch&quot;: 61,
+                    &quot;interval&quot;: 1,
+                },
+            ]
+        }
+        progression = {
+            &quot;sections&quot;: {
+                &quot;A&quot;: [{
+                    &quot;start&quot;: 0.0,
+                    &quot;duration&quot;: 8.0,
+                    &quot;pitches&quot;: [60, 64, 67],
+                }]
+            }
+        }
+
+        generator = self.make_pitch_generator()
+        with patch.object(
+            generator,
+            &quot;generate_melody_led_pitch&quot;,
+            wraps=generator.generate_melody_led_pitch,
+        ) as generate_pitch:
+            events, total_beats = condition_melody_on_harmony(
+                templates,
+                [&quot;A&quot;, &quot;A&quot;],
+                progression,
+                generator,
+                bars_per_section=2,
+            )
+
+        self.assertEqual(total_beats, 16.0)
+        self.assertIn(events[-1][&quot;pitch&quot;] % 12, {0, 4, 7})
+        self.assertEqual(
+            [call.args[0] for call in generate_pitch.call_args_list],
+            [None, 60],
+        )
+        self.assertEqual(events[0][&quot;pitch&quot;], events[2][&quot;pitch&quot;])
+        self.assertEqual(events[1][&quot;pitch&quot;], 61)
+        self.assertEqual(events[3][&quot;pitch&quot;], 60)
+
+    def test_section_ending_anticipates_repeated_next_section(self):
+        templates = {
+            &quot;A&quot;: [{
+                &quot;type&quot;: &quot;note&quot;,
+                &quot;start&quot;: 0.0,
+                &quot;start_tick&quot;: 0,
+                &quot;duration&quot;: 4.0,
+                &quot;duration_ticks&quot;: 48,
+                &quot;measure_number&quot;: 1,
+                &quot;pitch&quot;: 60,
+                &quot;interval&quot;: None,
+            }],
+            &quot;B&quot;: [
+                {
+                    &quot;type&quot;: &quot;note&quot;,
+                    &quot;start&quot;: 0.0,
+                    &quot;start_tick&quot;: 0,
+                    &quot;duration&quot;: 4.0,
+                    &quot;duration_ticks&quot;: 48,
+                    &quot;measure_number&quot;: 1,
+                    &quot;pitch&quot;: 60,
+                    &quot;interval&quot;: None,
+                },
+                {
+                    &quot;type&quot;: &quot;note&quot;,
+                    &quot;start&quot;: 4.0,
+                    &quot;start_tick&quot;: 48,
+                    &quot;duration&quot;: 4.0,
+                    &quot;duration_ticks&quot;: 48,
+                    &quot;measure_number&quot;: 2,
+                    &quot;pitch&quot;: 60,
+                    &quot;interval&quot;: 0,
+                },
+            ],
+        }
+        progression = {
+            &quot;sections&quot;: {
+                &quot;A&quot;: [{
+                    &quot;start&quot;: 0.0,
+                    &quot;duration&quot;: 8.0,
+                    &quot;pitches&quot;: [60, 64, 67],
+                }],
+                &quot;B&quot;: [{
+                    &quot;start&quot;: 0.0,
+                    &quot;duration&quot;: 8.0,
+                    &quot;pitches&quot;: [62, 65, 69],
+                }],
+            }
+        }
+
+        generator = self.make_pitch_generator()
+        with patch.object(
+            generator,
+            &quot;generate_melody_led_pitch&quot;,
+            side_effect=[(60, None), (67, 7), (70, 3)],
+        ):
+            events, _ = condition_melody_on_harmony(
+                templates,
+                [&quot;A&quot;, &quot;B&quot;, &quot;A&quot;],
+                progression,
+                generator,
+                bars_per_section=2,
+            )
+
+        section_b_events = [
+            event for event in events if event[&quot;section&quot;] == &quot;B&quot;
+        ]
+        repeated_a_opening = next(
+            event
+            for event in events
+            if event[&quot;section&quot;] == &quot;A&quot; and event[&quot;start&quot;] == 16.0
+        )
+        self.assertEqual(section_b_events[-1][&quot;pitch&quot;], 62)
+        self.assertEqual(repeated_a_opening[&quot;pitch&quot;], 60)
+        self.assertEqual(
+            abs(section_b_events[-1][&quot;pitch&quot;] - repeated_a_opening[&quot;pitch&quot;]),
+            2,
+        )
+
+    def test_final_cadence_targets_root_with_supported_step_approach(self):
+        templates = {
+            &quot;A&quot;: [
+                {
+                    &quot;type&quot;: &quot;note&quot;,
+                    &quot;start&quot;: 0.0,
+                    &quot;start_tick&quot;: 0,
+                    &quot;duration&quot;: 4.0,
+                    &quot;duration_ticks&quot;: 48,
+                    &quot;measure_number&quot;: 1,
+                    &quot;pitch&quot;: 55,
+                    &quot;interval&quot;: None,
+                },
+                {
+                    &quot;type&quot;: &quot;note&quot;,
+                    &quot;start&quot;: 4.0,
+                    &quot;start_tick&quot;: 48,
+                    &quot;duration&quot;: 3.0,
+                    &quot;duration_ticks&quot;: 36,
+                    &quot;measure_number&quot;: 2,
+                    &quot;pitch&quot;: 55,
+                    &quot;interval&quot;: 0,
+                },
+                {
+                    &quot;type&quot;: &quot;note&quot;,
+                    &quot;start&quot;: 7.0,
+                    &quot;start_tick&quot;: 84,
+                    &quot;duration&quot;: 1.0,
+                    &quot;duration_ticks&quot;: 12,
+                    &quot;measure_number&quot;: 2,
+                    &quot;pitch&quot;: 64,
+                    &quot;interval&quot;: 9,
+                },
+            ]
+        }
+        progression = {
+            &quot;sections&quot;: {
+                &quot;A&quot;: [
+                    {
+                        &quot;start&quot;: 0.0,
+                        &quot;duration&quot;: 4.0,
+                        &quot;root&quot;: 0,
+                        &quot;quality&quot;: &quot;major&quot;,
+                        &quot;pitches&quot;: [60, 64, 67],
+                    },
+                    {
+                        &quot;start&quot;: 4.0,
+                        &quot;duration&quot;: 2.0,
+                        &quot;root&quot;: 7,
+                        &quot;quality&quot;: &quot;dominant7&quot;,
+                        &quot;pitches&quot;: [55, 59, 62, 65],
+                    },
+                    {
+                        &quot;start&quot;: 6.0,
+                        &quot;duration&quot;: 2.0,
+                        &quot;root&quot;: 0,
+                        &quot;quality&quot;: &quot;major&quot;,
+                        &quot;pitches&quot;: [60, 64, 67],
+                    },
+                ]
+            }
+        }
+
+        generator = self.make_pitch_generator()
+        with patch.object(
+            generator,
+            &quot;generate_melody_led_pitch&quot;,
+            side_effect=[(55, None), (55, 0), (60, 5)],
+        ):
+            events, _ = condition_melody_on_harmony(
+                templates,
+                [&quot;A&quot;],
+                progression,
+                generator,
+                bars_per_section=2,
+            )
+
+        notes = [event for event in events if event[&quot;type&quot;] == &quot;note&quot;]
+        self.assertEqual(notes[-1][&quot;pitch&quot;], 60)
+        self.assertEqual(notes[-2][&quot;pitch&quot;], 59)
+        self.assertEqual(notes[-1][&quot;interval&quot;], 1)
+
+    def test_export_assigns_separate_channels_to_overlapping_tracks(self):
+        melody = [{
+            &quot;type&quot;: &quot;note&quot;,
+            &quot;start&quot;: 0.0,
+            &quot;duration&quot;: 2.0,
+            &quot;pitch&quot;: 60,
+        }]
+        comping = [{
+            &quot;start&quot;: 0.0,
+            &quot;duration&quot;: 1.0,
+            &quot;pitches&quot;: [60, 64, 67],
+        }]
+        drums = [{
+            &quot;start&quot;: 0.0,
+            &quot;duration&quot;: 0.1,
+            &quot;pitch&quot;: 51,
+            &quot;velocity&quot;: 56,
+        }]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / &quot;separate_channels.mid&quot;
+            with patch(&quot;generate_combined_melody.OUTPUT_MIDI&quot;, output_path):
+                export_midi(melody, comping, drum_events=drums)
+
+            midi_file = midi.MidiFile()
+            midi_file.open(str(output_path))
+            midi_file.read()
+            midi_file.close()
+            parsed = converter.parse(str(output_path))
+
+        note_channels = []
+        for track in midi_file.tracks:
+            channels = {
+                event.channel
+                for event in track.events
+                if event.type in (
+                    midi.ChannelVoiceMessages.NOTE_ON,
+                    midi.ChannelVoiceMessages.NOTE_OFF,
+                )
+                and event.parameter1 is not None
+            }
+            if channels:
+                note_channels.append(channels)
+
+        self.assertEqual(len(note_channels), 3)
+        self.assertEqual(note_channels[2], {10})
+        self.assertNotEqual(note_channels[0], note_channels[1])
+
+        track_velocities = []
+        for track in midi_file.tracks:
+            channels = {
+                event.channel
+                for event in track.events
+                if event.type == midi.ChannelVoiceMessages.NOTE_ON
+                and event.parameter2 &gt; 0
+            }
+            if not channels:
+                continue
+            track_velocities.append([
+                event.parameter2
+                for event in track.events
+                if event.type == midi.ChannelVoiceMessages.NOTE_ON
+                and event.parameter2 &gt; 0
+            ])
+
+        melody_notes = list(parsed.parts[0].flatten().notes)
+        backing_chords = list(parsed.parts[1].flatten().notes)
+        self.assertEqual(melody_notes[0].duration.quarterLength, 2.0)
+        self.assertEqual(backing_chords[0].duration.quarterLength, 1.0)
+        self.assertEqual(len(track_velocities), 3)
+        self.assertGreaterEqual(min(track_velocities[1]), 68)
+        self.assertEqual(track_velocities[2], [56])
+
+    def test_bassline_walks_chord_roots_and_uses_chromatic_approaches(self):
+        progression = {
+            &quot;sections&quot;: {
+                &quot;A&quot;: [
+                    {
+                        &quot;start&quot;: 0.0,
+                        &quot;duration&quot;: 4.0,
+                        &quot;root&quot;: 0,
+                        &quot;pitches&quot;: [60, 64, 67],
+                    },
+                    {
+                        &quot;start&quot;: 4.0,
+                        &quot;duration&quot;: 4.0,
+                        &quot;root&quot;: 7,
+                        &quot;pitches&quot;: [55, 59, 62, 65],
+                    },
+                ]
+            }
+        }
+
+        bass = generate_bassline(progression, [&quot;A&quot;], 2, 8)
+
+        self.assertEqual([event[&quot;start&quot;] for event in bass], list(map(float, range(8))))
+        self.assertEqual([event[&quot;pitch&quot;] % 12 for event in bass[::4]], [0, 7])
+        self.assertEqual(bass[2][&quot;pitch&quot;] % 12, 7)
+        self.assertIn(bass[3][&quot;pitch&quot;] % 12, {6, 8})
+        self.assertEqual(abs(bass[4][&quot;pitch&quot;] - bass[3][&quot;pitch&quot;]), 1)
+        self.assertTrue(all(36 &lt;= event[&quot;pitch&quot;] &lt;= 55 for event in bass))
+
+    def test_bassline_uses_chromatic_approach_before_midbar_chord_change(self):
+        progression = {
+            &quot;sections&quot;: {
+                &quot;A&quot;: [
+                    {
+                        &quot;start&quot;: 0.0,
+                        &quot;duration&quot;: 2.0,
+                        &quot;root&quot;: 0,
+                        &quot;pitches&quot;: [60, 64, 67],
+                    },
+                    {
+                        &quot;start&quot;: 2.0,
+                        &quot;duration&quot;: 2.0,
+                        &quot;root&quot;: 7,
+                        &quot;pitches&quot;: [55, 59, 62],
+                    },
+                ]
+            }
+        }
+
+        bass = generate_bassline(progression, [&quot;A&quot;], 1, 4)
+
+        self.assertIn(bass[1][&quot;pitch&quot;] % 12, {6, 8})
+        self.assertEqual(bass[2][&quot;pitch&quot;] % 12, 7)
+
+    def test_bassline_keeps_root_on_downbeat_before_one_beat_chord(self):
+        progression = {
+            &quot;sections&quot;: {
+                &quot;A&quot;: [
+                    {
+                        &quot;start&quot;: 0.0,
+                        &quot;duration&quot;: 1.0,
+                        &quot;root&quot;: 0,
+                        &quot;pitches&quot;: [60, 64, 67],
+                    },
+                    {
+                        &quot;start&quot;: 1.0,
+                        &quot;duration&quot;: 3.0,
+                        &quot;root&quot;: 7,
+                        &quot;pitches&quot;: [55, 59, 62],
+                    },
+                ]
+            }
+        }
+
+        bass = generate_bassline(progression, [&quot;A&quot;], 1, 4)
+
+        self.assertEqual(bass[0][&quot;pitch&quot;] % 12, 0)
+        self.assertEqual(bass[1][&quot;pitch&quot;] % 12, 7)
+
+    def test_bassline_varies_repeated_bars_over_sustained_chord(self):
+        progression = {
+            &quot;sections&quot;: {
+                &quot;A&quot;: [
+                    {
+                        &quot;start&quot;: 0.0,
+                        &quot;duration&quot;: 8.0,
+                        &quot;root&quot;: 0,
+                        &quot;pitches&quot;: [60, 64, 67],
+                    }
+                ]
+            }
+        }
+
+        bass = generate_bassline(progression, [&quot;A&quot;], 2, 8)
+        first_bar = [event[&quot;pitch&quot;] for event in bass[:4]]
+        second_bar = [event[&quot;pitch&quot;] for event in bass[4:]]
+        pitches = [event[&quot;pitch&quot;] for event in bass]
+
+        self.assertNotEqual(first_bar, second_bar)
+        self.assertTrue(all(
+            pitches[index] != pitches[index + 2]
+            or pitches[index + 1] != pitches[index + 3]
+            for index in range(len(pitches) - 3)
+        ))
+        self.assertEqual(bass[0][&quot;pitch&quot;] % 12, 0)
+        self.assertEqual(bass[4][&quot;pitch&quot;] % 12, 0)
+
+    def test_bassline_avoids_reanchoring_same_root_chord_event(self):
+        progression = {
+            &quot;sections&quot;: {
+                &quot;A&quot;: [
+                    {
+                        &quot;start&quot;: 0.0,
+                        &quot;duration&quot;: 2.0,
+                        &quot;root&quot;: 10,
+                        &quot;pitches&quot;: [53, 57, 58, 62],
+                    },
+                    {
+                        &quot;start&quot;: 2.0,
+                        &quot;duration&quot;: 2.0,
+                        &quot;root&quot;: 10,
+                        &quot;pitches&quot;: [53, 57, 58, 62],
+                    },
+                ]
+            }
+        }
+
+        bass = generate_bassline(progression, [&quot;A&quot;], 1, 4)
+
+        self.assertNotEqual(bass[1][&quot;pitch&quot;], bass[0][&quot;pitch&quot;])
+        self.assertEqual(bass[2][&quot;pitch&quot;] % 12, 5)
+
+    def test_export_includes_separate_bass_track(self):
+        melody = [{&quot;type&quot;: &quot;note&quot;, &quot;start&quot;: 0.0, &quot;duration&quot;: 1.0, &quot;pitch&quot;: 60}]
+        bass = [{&quot;start&quot;: 0.0, &quot;duration&quot;: 1.0, &quot;pitch&quot;: 40, &quot;velocity&quot;: 82}]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / &quot;bass_track.mid&quot;
+            with patch(&quot;generate_combined_melody.OUTPUT_MIDI&quot;, output_path):
+                export_midi(melody, [], bass_events=bass)
+
+            parsed = converter.parse(str(output_path))
+            midi_file = midi.MidiFile()
+            midi_file.open(str(output_path))
+            midi_file.read()
+            midi_file.close()
+
+        bass_parts = [
+            part for part in parsed.parts
+            if part.partName == &quot;Acoustic Bass&quot;
+        ]
+        self.assertEqual(len(bass_parts), 1)
+        self.assertEqual(
+            int(list(bass_parts[0].flatten().notes)[0].pitch.midi),
+            40,
+        )
+        bass_program_changes = [
+            event.data
+            for track in midi_file.tracks
+            if any(
+                event.type == midi.MetaEvents.SEQUENCE_TRACK_NAME
+                and event.data == b&quot;Acoustic Bass&quot;
+                for event in track.events
+            )
+            for event in track.events
+            if event.type == midi.ChannelVoiceMessages.PROGRAM_CHANGE
+        ]
+        self.assertTrue(bass_program_changes)
+        self.assertTrue(all(program == 32 for program in bass_program_changes))
+
+    def test_export_reattacks_same_pitch_before_it_exceeds_six_beats(self):
+        melody = [
+            {&quot;type&quot;: &quot;note&quot;, &quot;start&quot;: 0.0, &quot;duration&quot;: 4.0, &quot;pitch&quot;: 60},
+            {&quot;type&quot;: &quot;note&quot;, &quot;start&quot;: 4.0, &quot;duration&quot;: 3.0, &quot;pitch&quot;: 60},
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / &quot;bounded_note_duration.mid&quot;
+            with patch(&quot;generate_combined_melody.OUTPUT_MIDI&quot;, output_path):
+                export_midi(melody, [])
+
+            midi_file = midi.MidiFile()
+            midi_file.open(str(output_path))
+            midi_file.read()
+            midi_file.close()
+
+        melody_attacks = [
+            event
+            for track in midi_file.tracks
+            for event in track.events
+            if event.type == midi.ChannelVoiceMessages.NOTE_ON
+            and event.parameter1 == 60
+            and event.parameter2 &gt; 0
+        ]
+        self.assertEqual(len(melody_attacks), 2)
+
+    def test_drum_groove_plays_consistent_eighth_notes_for_each_feel(self):
+        swing = generate_drum_events(
+            8,
+            [&quot;A&quot;, &quot;B&quot;],
+            bars_per_section=1,
+            feel=&quot;swing&quot;,
+        )
+        swing_ride_onsets = {
+            event[&quot;start&quot;] for event in swing if event[&quot;pitch&quot;] == 51
+        }
+        expected_swing_ride_onsets = {
+            round(beat + offset, 6)
+            for beat in range(8)
+            for offset in (0.0, 2.0 / 3.0)
+        }
+        self.assertEqual(swing_ride_onsets, expected_swing_ride_onsets)
+
+        straight = generate_drum_events(
+            8,
+            [&quot;A&quot;, &quot;B&quot;],
+            bars_per_section=1,
+            feel=&quot;straight&quot;,
+        )
+        straight_ride_onsets = {
+            event[&quot;start&quot;] for event in straight if event[&quot;pitch&quot;] == 51
+        }
+        expected_straight_ride_onsets = {
+            round(beat + offset, 6)
+            for beat in range(8)
+            for offset in (0.0, 0.5)
+        }
+        self.assertEqual(straight_ride_onsets, expected_straight_ride_onsets)
+        self.assertGreaterEqual(
+            min(
+                event[&quot;velocity&quot;]
+                for event in swing
+                if event[&quot;pitch&quot;] == 51 and event[&quot;start&quot;] % 1 == 0
+            ),
+            70,
+        )
+        self.assertGreaterEqual(
+            min(
+                event[&quot;velocity&quot;]
+                for event in straight
+                if event[&quot;pitch&quot;] == 42
+            ),
+            50,
+        )
+
+        self.assertTrue(
+            all(
+                event[&quot;start&quot;] in expected_swing_ride_onsets
+                for event in swing
+            )
+        )
+        self.assertTrue(
+            all(
+                event[&quot;start&quot;] in expected_straight_ride_onsets
+                for event in straight
+            )
+        )
+        self.assertEqual(
+            {event[&quot;pitch&quot;] for event in swing},
+            {36, 37, 42, 51},
+        )
+        self.assertEqual(
+            {event[&quot;pitch&quot;] for event in straight},
+            {36, 37, 42, 51},
+        )
+
+    def test_rhythm_generator_uses_one_subdivision_grid_per_feel(self):
+        model = {
+            &quot;initial_event_counts&quot;: {&quot;note|3&quot;: 1},
+            &quot;global_event_counts&quot;: {
+                &quot;note|3&quot;: 1,
+                &quot;note|4&quot;: 1,
+                &quot;note|6&quot;: 1,
+                &quot;note|8&quot;: 1,
+                &quot;note|12&quot;: 1,
+            },
+            &quot;first_order_counts&quot;: {},
+            &quot;second_order_counts&quot;: {},
+            &quot;phase_event_counts&quot;: {},
+            &quot;phase_first_order_counts&quot;: {},
+            &quot;phase_second_order_counts&quot;: {},
+            &quot;feel_counts&quot;: {&quot;straight&quot;: 33, &quot;swing&quot;: 9},
+        }
+        generator = RhythmGenerator(model)
+        distribution = model[&quot;global_event_counts&quot;]
+
+        generator.set_feel(&quot;straight&quot;)
+        straight = generator.fitting_candidates(distribution, 48)
+        self.assertEqual(set(straight), {&quot;note|3&quot;, &quot;note|6&quot;, &quot;note|12&quot;})
+
+        generator.set_feel(&quot;swing&quot;)
+        swung = generator.fitting_candidates(distribution, 48)
+        self.assertEqual(set(swung), {&quot;note|4&quot;, &quot;note|8&quot;, &quot;note|12&quot;})
+
+    def test_generated_section_stays_on_selected_grid(self):
+        model = {
+            &quot;initial_event_counts&quot;: {&quot;note|12&quot;: 1},
+            &quot;global_event_counts&quot;: {
+                &quot;note|3&quot;: 1,
+                &quot;note|4&quot;: 1,
+                &quot;note|6&quot;: 1,
+                &quot;note|8&quot;: 1,
+                &quot;note|12&quot;: 1,
+            },
+            &quot;first_order_counts&quot;: {},
+            &quot;second_order_counts&quot;: {},
+            &quot;phase_event_counts&quot;: {},
+            &quot;phase_first_order_counts&quot;: {},
+            &quot;phase_second_order_counts&quot;: {},
+        }
+        generator = RhythmGenerator(model)
+
+        for feel, grid in ((&quot;straight&quot;, 3), (&quot;swing&quot;, 4)):
+            generator.set_feel(feel)
+            events = generator.generate_section(bars=4)
+            self.assertTrue(all(event[&quot;start_tick&quot;] % grid == 0 for event in events))
+            self.assertTrue(all(event[&quot;duration_ticks&quot;] % grid == 0 for event in events))
+
+    def test_long_notes_are_not_consecutive_and_are_capped_at_six_beats(self):
+        model = {
+            &quot;initial_event_counts&quot;: {&quot;note|36&quot;: 1},
+            &quot;global_event_counts&quot;: {
+                &quot;note|12&quot;: 1,
+                &quot;note|24&quot;: 1,
+                &quot;note|36&quot;: 100,
+                &quot;note|72&quot;: 10,
+                &quot;note|73&quot;: 10,
+                &quot;note|84&quot;: 1000,
+                &quot;rest|96&quot;: 1,
+            },
+            &quot;first_order_counts&quot;: {},
+            &quot;second_order_counts&quot;: {},
+            &quot;phase_event_counts&quot;: {},
+            &quot;phase_first_order_counts&quot;: {},
+            &quot;phase_second_order_counts&quot;: {},
+        }
+        generator = RhythmGenerator(model)
+        generator.set_feel(&quot;straight&quot;)
+
+        candidates_after_long = generator.fitting_candidates(
+            model[&quot;global_event_counts&quot;],
+            remaining_ticks=120,
+            previous_was_long_note=True,
+        )
+        self.assertNotIn(&quot;note|36&quot;, candidates_after_long)
+        self.assertNotIn(&quot;note|72&quot;, candidates_after_long)
+        self.assertNotIn(&quot;note|84&quot;, candidates_after_long)
+        self.assertIn(&quot;note|24&quot;, candidates_after_long)
+        self.assertNotIn(&quot;rest|96&quot;, candidates_after_long)
+
+        events = generator.generate_section(bars=4)
+        note_events = [event for event in events if event[&quot;type&quot;] == &quot;note&quot;]
+        self.assertTrue(
+            all(
+                event[&quot;duration_ticks&quot;] &lt;= 72
+                for event in note_events
+            )
+        )
+        self.assertTrue(
+            all(
+                not (
+                    first[&quot;type&quot;] == second[&quot;type&quot;] == &quot;note&quot;
+                    and first[&quot;duration_ticks&quot;] &gt; 24
+                    and second[&quot;duration_ticks&quot;] &gt; 24
+                )
+                for first, second in zip(events, events[1:])
+            )
+        )
+
+    def test_generated_melody_has_no_rest_longer_than_three_beats(self):
+        model = {
+            &quot;initial_event_counts&quot;: {&quot;rest|48&quot;: 1},
+            &quot;global_event_counts&quot;: {
+                &quot;note|12&quot;: 1,
+                &quot;rest|12&quot;: 1,
+                &quot;rest|24&quot;: 1,
+                &quot;rest|48&quot;: 100,
+            },
+            &quot;first_order_counts&quot;: {},
+            &quot;second_order_counts&quot;: {},
+            &quot;phase_event_counts&quot;: {},
+            &quot;phase_first_order_counts&quot;: {},
+            &quot;phase_second_order_counts&quot;: {},
+        }
+        generator = RhythmGenerator(model)
+        generator.set_feel(&quot;straight&quot;)
+
+        self.assertNotIn(
+            &quot;rest|48&quot;,
+            generator.fitting_candidates(model[&quot;global_event_counts&quot;], 48),
+        )
+        self.assertNotIn(
+            &quot;rest|24&quot;,
+            generator.fitting_candidates(
+                model[&quot;global_event_counts&quot;],
+                24,
+                previous_rest_ticks=24,
+            ),
+        )
+
+        events = generator.generate_section(bars=8)
+        consecutive_rest_ticks = 0
+        for event in events:
+            if event[&quot;type&quot;] == &quot;rest&quot;:
+                consecutive_rest_ticks += event[&quot;duration_ticks&quot;]
+                self.assertLessEqual(consecutive_rest_ticks, 36)
+            else:
+                consecutive_rest_ticks = 0
+
+    def test_auto_feel_uses_training_song_counts(self):
+        model = {&quot;feel_counts&quot;: {&quot;straight&quot;: 33, &quot;swing&quot;: 9}}
+        with patch(&quot;generate_combined_melody.random.choices&quot;, return_value=[&quot;swing&quot;]):
+            self.assertEqual(choose_rhythmic_feel(model), &quot;swing&quot;)
+        self.assertEqual(choose_rhythmic_feel(model, &quot;straight&quot;), &quot;straight&quot;)
+
+
+class SoloGenerationTests(unittest.TestCase):
+    def make_32_bar_melody(self):
+        section_order = [&quot;A&quot;, &quot;B&quot;, &quot;C&quot;, &quot;D&quot;]
+        melody = []
+        progression = {&quot;sections&quot;: {}}
+        for section_index, section in enumerate(section_order):
+            section_start = section_index * 32
+            progression[&quot;sections&quot;][section] = [{
+                &quot;start&quot;: 0.0,
+                &quot;duration&quot;: 32.0,
+                &quot;pitches&quot;: [60, 64, 67],
+            }]
+            for beat in range(32):
+                is_rest = beat % 8 in (2, 3)
+                melody.append({
+                    &quot;type&quot;: &quot;rest&quot; if is_rest else &quot;note&quot;,
+                    &quot;start&quot;: float(section_start + beat),
+                    &quot;duration&quot;: 1.0,
+                    &quot;pitch&quot;: None if is_rest else 60 + beat % 7,
+                    &quot;section&quot;: section,
+                    &quot;section_start&quot;: float(section_start),
+                    &quot;interval&quot;: None,
+                })
+        return melody, progression, section_order
+
+    def make_pitch_generator(self):
+        return PitchGenerator({
+            &quot;initial_pitch_counts&quot;: {&quot;60&quot;: 1},
+            &quot;global_interval_counts&quot;: {&quot;-2&quot;: 1, &quot;0&quot;: 1, &quot;2&quot;: 1},
+            &quot;first_order_counts&quot;: {},
+            &quot;second_order_counts&quot;: {},
+            &quot;chord_first_order_counts&quot;: {},
+            &quot;chord_second_order_counts&quot;: {},
+        })
+
+    class PatternRhythmGenerator:
+        PATTERNS = (
+            ((&quot;note&quot;, 1.0), (&quot;rest&quot;, 1.0), (&quot;note&quot;, 1.0), (&quot;note&quot;, 1.0)),
+            ((&quot;note&quot;, 0.5), (&quot;note&quot;, 0.5), (&quot;rest&quot;, 1.0), (&quot;note&quot;, 2.0)),
+            ((&quot;rest&quot;, 0.5), (&quot;note&quot;, 1.5), (&quot;note&quot;, 0.5), (&quot;rest&quot;, 0.5), (&quot;note&quot;, 1.0)),
+            ((&quot;note&quot;, 2.0), (&quot;rest&quot;, 0.5), (&quot;note&quot;, 1.5)),
+            ((&quot;note&quot;, 0.5), (&quot;rest&quot;, 0.5), (&quot;note&quot;, 2.0), (&quot;rest&quot;, 1.0)),
+        )
+
+        def __init__(self):
+            self.call_count = 0
+
+        def generate_section(self, bars):
+            pattern = self.PATTERNS[self.call_count % len(self.PATTERNS)]
+            self.call_count += 1
+            events = []
+            for bar in range(bars):
+                position = float(bar * 4)
+                for event_type, duration in pattern:
+                    events.append({
+                        &quot;type&quot;: event_type,
+                        &quot;start&quot;: position,
+                        &quot;duration&quot;: duration,
+                    })
+                    position += duration
+                if position != (bar + 1) * 4:
+                    raise AssertionError(&quot;Rhythm pattern must fill each bar.&quot;)
+            return events
+
+    def make_rhythm_generator(self):
+        return self.PatternRhythmGenerator()
+
+    def test_all_soloists_double_melody_during_melody_choruses(self):
+        melody, _, _ = self.make_32_bar_melody()
+        expected_ranges = {
+            &quot;trumpet&quot;: (60, 82),
+            &quot;trombone&quot;: (43, 67),
+            &quot;saxophone&quot;: (55, 79),
+        }
+        chorus_beats = 32 * 4
+        solos = {
+            name: [{
+                &quot;type&quot;: &quot;note&quot;,
+                &quot;start&quot;: index * chorus_beats,
+                &quot;duration&quot;: 1.0,
+                &quot;pitch&quot;: expected_ranges[name][0],
+                &quot;instrument&quot;: name,
+            }]
+            for index, name in enumerate(expected_ranges)
+        }
+        performance = build_alternating_performance(
+            melody,
+            solos,
+            [],
+        )
+
+        for name, (low, high) in expected_ranges.items():
+            track = performance[&quot;tracks&quot;][name]
+            for chorus_start in (0, 256, 512):
+                doubled_notes = [
+                    event for event in track
+                    if chorus_start &lt;= event[&quot;start&quot;] &lt; chorus_start + chorus_beats
+                    and event[&quot;type&quot;] == &quot;note&quot;
+                ]
+                self.assertEqual(
+                    len(doubled_notes),
+                    sum(event[&quot;type&quot;] == &quot;note&quot; for event in melody),
+                )
+                for source, doubled in zip(
+                    (event for event in melody if event[&quot;type&quot;] == &quot;note&quot;),
+                    doubled_notes,
+                ):
+                    self.assertEqual(
+                        doubled[&quot;start&quot;],
+                        source[&quot;start&quot;] + chorus_start,
+                    )
+                    self.assertEqual(doubled[&quot;duration&quot;], source[&quot;duration&quot;])
+                    self.assertGreaterEqual(doubled[&quot;pitch&quot;], low)
+                    self.assertLessEqual(doubled[&quot;pitch&quot;], high)
+                    self.assertEqual(
+                        (doubled[&quot;pitch&quot;] - source[&quot;pitch&quot;]) % 12,
+                        0,
+                    )
+
+            solo_start = {&quot;trumpet&quot;: 128, &quot;trombone&quot;: 384, &quot;saxophone&quot;: 640}[name]
+            solo_notes = [
+                event for event in track
+                if solo_start &lt;= event[&quot;start&quot;] &lt; solo_start + chorus_beats
+                and event[&quot;type&quot;] == &quot;note&quot;
+            ]
+            self.assertEqual(len(solo_notes), 1)
+            self.assertEqual(solo_notes[0][&quot;pitch&quot;], low)
+
+    def test_solos_use_distinct_rhythms_and_keep_the_32_bar_form(self):
+        melody, progression, section_order = self.make_32_bar_melody()
+        solos = generate_solo_events(
+            melody,
+            progression,
+            section_order,
+            bars_per_section=8,
+            rhythm_generator=self.make_rhythm_generator(),
+            pitch_generator=self.make_pitch_generator(),
+            key_pitch_classes={0, 2, 4, 5, 7, 9, 11},
+        )
+
+        self.assertEqual(set(solos), {&quot;trumpet&quot;, &quot;trombone&quot;, &quot;saxophone&quot;})
+        chorus_beats = 32 * 4
+        total_beats = chorus_beats * 3
+        for index, (name, events) in enumerate(solos.items()):
+            low, high = {
+                &quot;trumpet&quot;: (60, 82),
+                &quot;trombone&quot;: (43, 67),
+                &quot;saxophone&quot;: (55, 79),
+            }[name]
+            chorus_start = index * chorus_beats
+            chorus_end = chorus_start + chorus_beats
+            solo_chorus = [
+                event for event in events
+                if chorus_start &lt;= event[&quot;start&quot;] &lt; chorus_end
+            ]
+            self.assertEqual(
+                sum(event[&quot;duration&quot;] for event in solo_chorus),
+                chorus_beats,
+            )
+            cursor = chorus_start
+            for event in sorted(solo_chorus, key=lambda item: item[&quot;start&quot;]):
+                self.assertAlmostEqual(event[&quot;start&quot;], cursor)
+                cursor += event[&quot;duration&quot;]
+            self.assertAlmostEqual(cursor, chorus_end)
+            note_events = [
+                event for event in solo_chorus
+                if event[&quot;type&quot;] == &quot;note&quot;
+            ]
+            self.assertTrue(all(low &lt;= event[&quot;pitch&quot;] &lt;= high for event in note_events))
+            self.assertTrue(any(event[&quot;quoted_from_melody&quot;] for event in note_events))
+            self.assertTrue(any(not event[&quot;quoted_from_melody&quot;] for event in note_events))
+            self.assertTrue(any(
+                event[&quot;pitch&quot;] != event[&quot;source_pitch&quot;]
+                for event in note_events
+                if not event[&quot;quoted_from_melody&quot;]
+            ))
+        self.assertEqual(
+            max(event[&quot;start&quot;] + event[&quot;duration&quot;] for event in solos[&quot;saxophone&quot;]),
+            total_beats,
+        )
+        rhythm_fingerprints = []
+        for index, name in enumerate((&quot;trumpet&quot;, &quot;trombone&quot;, &quot;saxophone&quot;)):
+            chorus_start = index * chorus_beats
+            rhythm_fingerprints.append(tuple(
+                (event[&quot;start&quot;] - chorus_start, event[&quot;duration&quot;], event[&quot;type&quot;])
+                for event in solos[name]
+                if chorus_start &lt;= event[&quot;start&quot;] &lt; chorus_start + chorus_beats
+            ))
+        self.assertEqual(len(set(rhythm_fingerprints)), 3)
+
+    def test_solos_limit_rests_and_avoid_repeated_adjacent_pitches(self):
+        melody, progression, section_order = self.make_32_bar_melody()
+        for event in melody:
+            if event[&quot;type&quot;] == &quot;note&quot;:
+                event[&quot;pitch&quot;] = 60
+
+        class LongRestRhythmGenerator:
+            def generate_section(self, bars):
+                return [
+                    event
+                    for bar in range(bars)
+                    for event in (
+                        {
+                            &quot;type&quot;: &quot;note&quot;,
+                            &quot;start&quot;: float(bar * 4),
+                            &quot;duration&quot;: 1.0,
+                        },
+                        {
+                            &quot;type&quot;: &quot;rest&quot;,
+                            &quot;start&quot;: float(bar * 4 + 1),
+                            &quot;duration&quot;: 3.0,
+                        },
+                    )
+                ]
+
+        class RepeatedPitchGenerator:
+            def generate_melody_led_pitch(self, *args, **kwargs):
+                return 60, 0
+
+        solos = generate_solo_events(
+            melody,
+            progression,
+            section_order,
+            bars_per_section=8,
+            rhythm_generator=LongRestRhythmGenerator(),
+            pitch_generator=RepeatedPitchGenerator(),
+        )
+
+        chorus_beats = 32 * 4
+        for instrument_index, events in enumerate(solos.values()):
+            chorus_start = instrument_index * chorus_beats
+            solo_chorus = [
+                event for event in events
+                if chorus_start &lt;= event[&quot;start&quot;] &lt; chorus_start + chorus_beats
+            ]
+            longest_rest = 0.0
+            current_rest = 0.0
+            for event in solo_chorus:
+                if event[&quot;type&quot;] == &quot;rest&quot;:
+                    current_rest += event[&quot;duration&quot;]
+                    longest_rest = max(longest_rest, current_rest)
+                else:
+                    current_rest = 0.0
+            self.assertLessEqual(longest_rest, 1.0)
+
+            note_pitches = [
+                event[&quot;pitch&quot;]
+                for event in solo_chorus
+                if event[&quot;type&quot;] == &quot;note&quot;
+            ]
+            self.assertTrue(all(
+                previous != current
+                for previous, current in zip(note_pitches, note_pitches[1:])
+            ))
+
+    def test_solo_midi_has_three_instrument_tracks_and_piano_backing(self):
+        solos = {
+            &quot;trumpet&quot;: [
+                {&quot;type&quot;: &quot;rest&quot;, &quot;start&quot;: 0.0, &quot;duration&quot;: 127.0},
+                {
+                    &quot;type&quot;: &quot;note&quot;,
+                    &quot;start&quot;: 127.0,
+                    &quot;duration&quot;: 1.0,
+                    &quot;pitch&quot;: 65,
+                    &quot;velocity&quot;: 88,
+                },
+                {&quot;type&quot;: &quot;rest&quot;, &quot;start&quot;: 128.0, &quot;duration&quot;: 256.0},
+            ],
+            &quot;trombone&quot;: [
+                {&quot;type&quot;: &quot;rest&quot;, &quot;start&quot;: 0.0, &quot;duration&quot;: 128.0},
+                {
+                    &quot;type&quot;: &quot;note&quot;,
+                    &quot;start&quot;: 255.0,
+                    &quot;duration&quot;: 1.0,
+                    &quot;pitch&quot;: 55,
+                    &quot;velocity&quot;: 86,
+                },
+                {&quot;type&quot;: &quot;rest&quot;, &quot;start&quot;: 256.0, &quot;duration&quot;: 128.0},
+            ],
+            &quot;saxophone&quot;: [
+                {&quot;type&quot;: &quot;rest&quot;, &quot;start&quot;: 0.0, &quot;duration&quot;: 256.0},
+                {
+                    &quot;type&quot;: &quot;note&quot;,
+                    &quot;start&quot;: 383.0,
+                    &quot;duration&quot;: 1.0,
+                    &quot;pitch&quot;: 69,
+                    &quot;velocity&quot;: 88,
+                },
+            ],
+        }
+        comping = [{
+            &quot;start&quot;: 127.0,
+            &quot;duration&quot;: 1.0,
+            &quot;pitches&quot;: [60, 64, 67],
+        }]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / &quot;separate_solos.mid&quot;
+            with patch(&quot;generate_combined_melody.OUTPUT_SOLOS_MIDI&quot;, output_path):
+                export_solo_midi(solos, comping)
+            midi_file = midi.MidiFile()
+            midi_file.open(str(output_path))
+            midi_file.read()
+            midi_file.close()
+            parsed = converter.parse(str(output_path))
+
+        solo_programs = {}
+        track_names = set()
+        for track in midi_file.tracks:
+            names = [
+                event.data.decode(&quot;ascii&quot;)
+                for event in track.events
+                if event.type == midi.MetaEvents.SEQUENCE_TRACK_NAME
+            ]
+            if names:
+                track_names.add(names[0])
+            if not names or names[0] not in {
+                &quot;Trumpet&quot;,
+                &quot;Trombone&quot;,
+                &quot;Alto Saxophone&quot;,
+            }:
+                continue
+            solo_programs[names[0]] = [
+                event.data
+                for event in track.events
+                if event.type == midi.ChannelVoiceMessages.PROGRAM_CHANGE
+            ]
+
+        self.assertEqual(
+            solo_programs,
+            {
+                &quot;Trumpet&quot;: [56, 56],
+                &quot;Trombone&quot;: [57, 57],
+                &quot;Alto Saxophone&quot;: [65, 65],
+            },
+        )
+        self.assertIn(&quot;Piano&quot;, track_names)
+        self.assertGreaterEqual(parsed.highestTime, 32 * 4 * 3)
+        piano_parts = [
+            part for part in parsed.parts
+            if part.partName == &quot;Piano&quot;
+        ]
+        piano_onsets = {
+            float(element.offset)
+            for part in piano_parts
+            for element in part.flatten().notes
+        }
+        self.assertTrue({127.0, 255.0, 383.0}.issubset(piano_onsets))
+
+    def test_individual_solo_midis_contain_one_isolated_horn_chorus(self):
+        solos = {
+            &quot;trumpet&quot;: [
+                {&quot;type&quot;: &quot;rest&quot;, &quot;start&quot;: 0.0, &quot;duration&quot;: 127.0},
+                {
+                    &quot;type&quot;: &quot;note&quot;,
+                    &quot;start&quot;: 127.0,
+                    &quot;duration&quot;: 1.0,
+                    &quot;pitch&quot;: 65,
+                    &quot;velocity&quot;: 88,
+                },
+                {&quot;type&quot;: &quot;rest&quot;, &quot;start&quot;: 128.0, &quot;duration&quot;: 256.0},
+            ],
+            &quot;trombone&quot;: [
+                {&quot;type&quot;: &quot;rest&quot;, &quot;start&quot;: 0.0, &quot;duration&quot;: 128.0},
+                {
+                    &quot;type&quot;: &quot;note&quot;,
+                    &quot;start&quot;: 255.0,
+                    &quot;duration&quot;: 1.0,
+                    &quot;pitch&quot;: 55,
+                    &quot;velocity&quot;: 86,
+                },
+                {&quot;type&quot;: &quot;rest&quot;, &quot;start&quot;: 256.0, &quot;duration&quot;: 128.0},
+            ],
+            &quot;saxophone&quot;: [
+                {&quot;type&quot;: &quot;rest&quot;, &quot;start&quot;: 0.0, &quot;duration&quot;: 256.0},
+                {
+                    &quot;type&quot;: &quot;note&quot;,
+                    &quot;start&quot;: 383.0,
+                    &quot;duration&quot;: 1.0,
+                    &quot;pitch&quot;: 69,
+                    &quot;velocity&quot;: 88,
+                },
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_paths = {
+                name: Path(temp_dir) / f&quot;{name}_solo.mid&quot;
+                for name in solos
+            }
+            export_individual_solo_midis(
+                solos,
+                bpm=132,
+                output_paths=output_paths,
+            )
+
+            expected = {
+                &quot;trumpet&quot;: (&quot;Trumpet&quot;, 65, 56),
+                &quot;trombone&quot;: (&quot;Trombone&quot;, 55, 57),
+                &quot;saxophone&quot;: (&quot;Alto Saxophone&quot;, 69, 65),
+            }
+            for solo_name, (part_name, pitch, program) in expected.items():
+                parsed = converter.parse(str(output_paths[solo_name]))
+                self.assertEqual(len(parsed.parts), 1)
+                self.assertEqual(parsed.parts[0].partName, part_name)
+                notes = list(parsed.parts[0].flatten().notes)
+                self.assertEqual(
+                    [(int(item.pitch.midi), float(item.offset)) for item in notes],
+                    [(pitch, 127.0)],
+                )
+                self.assertAlmostEqual(parsed.highestTime, 128.0)
+
+                midi_file = midi.MidiFile()
+                midi_file.open(str(output_paths[solo_name]))
+                midi_file.read()
+                midi_file.close()
+                programs = [
+                    event.data
+                    for track in midi_file.tracks
+                    for event in track.events
+                    if event.type == midi.ChannelVoiceMessages.PROGRAM_CHANGE
+                ]
+                self.assertEqual(programs, [program, program])
+
+    def test_solo_generation_rejects_non_32_bar_melodies(self):
+        melody, progression, section_order = self.make_32_bar_melody()
+        with self.assertRaisesRegex(ValueError, &quot;requires a 32-bar melody&quot;):
+            generate_solo_events(
+                melody,
+                progression,
+                section_order,
+                bars_per_section=4,
+                rhythm_generator=self.make_rhythm_generator(),
+                pitch_generator=self.make_pitch_generator(),
+            )
+
+    def test_alternating_performance_orders_full_choruses(self):
+        melody, progression, section_order = self.make_32_bar_melody()
+        solos = generate_solo_events(
+            melody,
+            progression,
+            section_order,
+            bars_per_section=8,
+            rhythm_generator=self.make_rhythm_generator(),
+            pitch_generator=self.make_pitch_generator(),
+        )
+        comping = [{
+            &quot;start&quot;: 127.0,
+            &quot;duration&quot;: 1.0,
+            &quot;pitches&quot;: [60, 64, 67],
+        }]
+        bass = [{
+            &quot;start&quot;: 0.0,
+            &quot;duration&quot;: 1.0,
+            &quot;pitch&quot;: 40,
+            &quot;velocity&quot;: 82,
+        }]
+        drums = [{
+            &quot;start&quot;: 0.0,
+            &quot;duration&quot;: 0.1,
+            &quot;pitch&quot;: 51,
+            &quot;velocity&quot;: 56,
+        }]
+
+        performance = build_alternating_performance(
+            melody,
+            solos,
+            comping,
+            bass_events=bass,
+            drum_events=drums,
+        )
+
+        self.assertEqual(performance[&quot;total_bars&quot;], 224)
+        self.assertEqual(performance[&quot;total_beats&quot;], 896)
+        self.assertEqual(
+            [(item[&quot;role&quot;], item[&quot;instrument&quot;], item[&quot;start_bar&quot;])
+             for item in performance[&quot;sequence&quot;]],
+            [
+                (&quot;melody&quot;, &quot;melody&quot;, 1),
+                (&quot;solo&quot;, &quot;trumpet&quot;, 33),
+                (&quot;melody&quot;, &quot;melody&quot;, 65),
+                (&quot;solo&quot;, &quot;trombone&quot;, 97),
+                (&quot;melody&quot;, &quot;melody&quot;, 129),
+                (&quot;solo&quot;, &quot;saxophone&quot;, 161),
+                (&quot;melody&quot;, &quot;melody&quot;, 193),
+            ],
+        )
+        melody_track = performance[&quot;tracks&quot;][&quot;melody&quot;]
+        self.assertEqual(
+            [
+                event[&quot;start&quot;]
+                for event in melody_track
+                if event[&quot;type&quot;] == &quot;note&quot;
+                and event[&quot;start&quot;] in (0, 256, 512, 768)
+            ],
+            [0, 256, 512, 768],
+        )
+        for solo_name in (&quot;trumpet&quot;, &quot;trombone&quot;, &quot;saxophone&quot;):
+            final_chorus_notes = [
+                event for event in performance[&quot;tracks&quot;][solo_name]
+                if event[&quot;type&quot;] == &quot;note&quot;
+                and 768 &lt;= event[&quot;start&quot;] &lt; 896
+            ]
+            self.assertEqual(
+                len(final_chorus_notes),
+                sum(event[&quot;type&quot;] == &quot;note&quot; for event in melody),
+            )
+        for solo_name, chorus_start in (
+            (&quot;trumpet&quot;, 128),
+            (&quot;trombone&quot;, 384),
+            (&quot;saxophone&quot;, 640),
+        ):
+            first_note = next(
+                event for event in performance[&quot;tracks&quot;][solo_name]
+                if event[&quot;type&quot;] == &quot;note&quot;
+                and chorus_start &lt;= event[&quot;start&quot;] &lt; chorus_start + 128
+            )
+            self.assertGreaterEqual(first_note[&quot;start&quot;], chorus_start)
+            self.assertLess(first_note[&quot;start&quot;], chorus_start + 4)
+        self.assertEqual(
+            [event[&quot;start&quot;] for event in performance[&quot;comping_events&quot;]],
+            [127, 255, 383, 511, 639, 767, 895],
+        )
+        self.assertEqual(
+            [event[&quot;start&quot;] for event in performance[&quot;bass_events&quot;]],
+            [0, 128, 256, 384, 512, 640, 768],
+        )
+        self.assertEqual(
+            [event[&quot;start&quot;] for event in performance[&quot;drum_events&quot;]],
+            [0, 128, 256, 384, 512, 640, 768],
+        )
+
+    def test_alternating_performance_midi_has_full_duration_and_tracks(self):
+        melody, progression, section_order = self.make_32_bar_melody()
+        solos = generate_solo_events(
+            melody,
+            progression,
+            section_order,
+            bars_per_section=8,
+            rhythm_generator=self.make_rhythm_generator(),
+            pitch_generator=self.make_pitch_generator(),
+        )
+        performance = build_alternating_performance(
+            melody,
+            solos,
+            [{
+                &quot;start&quot;: 127.0,
+                &quot;duration&quot;: 1.0,
+                &quot;pitches&quot;: [60, 64, 67],
+            }],
+            bass_events=[{
+                &quot;start&quot;: 0.0,
+                &quot;duration&quot;: 1.0,
+                &quot;pitch&quot;: 40,
+                &quot;velocity&quot;: 82,
+            }],
+            drum_events=[{
+                &quot;start&quot;: 0.0,
+                &quot;duration&quot;: 0.1,
+                &quot;pitch&quot;: 51,
+                &quot;velocity&quot;: 56,
+            }],
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / &quot;alternating.mid&quot;
+            with patch(
+                &quot;generate_combined_melody.OUTPUT_COMBINED_PERFORMANCE_MIDI&quot;,
+                output_path,
+            ):
+                export_alternating_performance_midi(performance)
+            parsed = converter.parse(str(output_path))
+
+        self.assertGreaterEqual(parsed.highestTime, 896)
+        parsed_part_names = [part.partName for part in parsed.parts]
+        self.assertEqual(len(parsed_part_names), 7)
+        self.assertEqual(
+            set(parsed_part_names),
+            {
+                &quot;Trumpet&quot;,
+                &quot;Trombone&quot;,
+                &quot;Alto Saxophone&quot;,
+                &quot;Piano&quot;,
+                &quot;Acoustic Bass&quot;,
+                &quot;Percussion&quot;,
+            },
+        )
+        self.assertEqual(parsed_part_names.count(&quot;Piano&quot;), 2)
+        self.assertIn(&quot;Acoustic Bass&quot;, parsed_part_names)
+        self.assertIn(&quot;Percussion&quot;, parsed_part_names)
+
+
+if __name__ == &quot;__main__&quot;:
+    unittest.main()
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

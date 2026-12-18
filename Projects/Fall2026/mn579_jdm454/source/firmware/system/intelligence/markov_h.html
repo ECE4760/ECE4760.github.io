@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>markov.h | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>markov.h</h1>
+<p class="source-path"><code>firmware/system/intelligence/markov.h</code></p>
+<pre class="source-pre" tabindex="0" aria-label="markov.h source"><code data-lang="c">/*
+ * markov.h
+ *
+ * Shared sparse Markov model representation &amp; deterministic sampling 
+ * interface, while model-specific token interpretation remains the 
+ * responsibility of individual generation modules;
+ *
+ * Defines...
+ *  &gt; Context records (10 B)
+ *  &gt; Weighted outcome records (4 B)
+ *  &gt; Read-only model table descriptors
+ *  &gt; Seeded random state (4 B)
+ *  &gt; Context lookup &amp; weighted sampling interfaces
+ *
+ */
+
+#ifndef MARKOV_H
+#define MARKOV_H
+
+#include &lt;stdint.h&gt;
+#include &lt;stdbool.h&gt;
+
+// ========================================
+// === MODEL CONFIGURATION
+// ========================================
+// Reserved context value (unused context field)
+#define MARKOV_NO_CONTEXT INT16_MIN
+
+// ========================================
+// === WEIGHTED OUTCOME
+// ========================================
+typedef struct {
+    int16_t value;      // model-specific numeric token
+    uint16_t weight;    // learned impact (weighting)
+} markov_outcome_t;
+
+// ========================================
+// === CONTEXT DISTRIBUTION
+// ========================================
+// ≤ 3 conditioning values identify distribution;
+// Eg.: &gt; Previous melodic interval
+//      &gt; Two previous melodic intervals
+//      &gt; Chord + two previous intervals
+//      &gt; Beat phase + two previous rhythm tokens
+typedef struct {
+    int16_t context[3]; // conditioning values
+    uint16_t offset;    // outcome starting value
+    uint16_t count;     // outcome range
+} markov_context_t;
+
+// ========================================
+// === MARKOV TABLE
+// ========================================
+// Model data remains constant in flash 
+// (no dynamic allocation or parsing)
+typedef struct {
+    const markov_context_t *contexts;
+    const markov_outcome_t *outcomes;
+
+    uint16_t context_count;
+    uint16_t outcome_count;
+} markov_table_t;
+
+// int16_t (2 bytes) x 2 = 4
+_Static_assert(
+    sizeof(markov_outcome_t) == 4,
+    &quot;Unexpected Markov outcome size&quot;
+);
+
+// int16_t (2 bytes) x 5 = 10
+_Static_assert(
+    sizeof(markov_context_t) == 10,
+    &quot;Unexpected Markov context size&quot;
+);
+
+
+// ========================================
+// === RANDOM STATE
+// ========================================
+// Random state for deterministic generation
+// Same seed &amp; sequence of calls -&gt; same generated output
+typedef struct {
+    uint32_t state;
+} markov_rng_t;
+
+// ========================================
+// === RANDOM NUMBER GENERATION
+// ========================================
+void markov_seed(markov_rng_t *rng, uint32_t seed);
+
+uint32_t markov_random(markov_rng_t *rng);
+
+uint32_t markov_random_bounded(
+    markov_rng_t *rng,
+    uint32_t bound
+);
+
+// ========================================
+// === CONTEXT LOOKUP
+// ========================================
+// Binary search, dictionary-sorted contexts
+// (Unused context fields = MARKOV_NO_CONTEXT)
+const markov_context_t *markov_find_context(
+    const markov_table_t *table,
+    int16_t context0,
+    int16_t context1,
+    int16_t context2
+);
+
+// ========================================
+// === WEIGHTED OUTCOME SELECTION
+// ========================================
+// Select outcome according to original learned counts
+// --&gt; Returns false if context/distribution unavailable
+bool markov_sample(
+    const markov_table_t *table,
+    markov_rng_t *rng,
+    int16_t context0,
+    int16_t context1,
+    int16_t context2,
+    int16_t *value
+);
+
+
+#endif
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

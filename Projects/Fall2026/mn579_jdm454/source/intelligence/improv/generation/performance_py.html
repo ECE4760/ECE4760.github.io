@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>performance.py | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>performance.py</h1>
+<p class="source-path"><code>intelligence/improv/generation/performance.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="performance.py source"><code data-lang="python">&quot;&quot;&quot;Seven-chorus arrangement and MIDI exports, independent of head generation.&quot;&quot;&quot;
+from pathlib import Path
+from copy import deepcopy
+from music21 import stream, note, instrument, meter, tempo
+from common.music import pitch_in_range
+from common.midi_io import separate_midi_part_channels
+from .profiles import SOLO_CHORUS_BARS, SOLO_INSTRUMENTS
+
+MIDI_INSTRUMENTS = {&quot;trumpet&quot;: instrument.Trumpet, &quot;trombone&quot;: instrument.Trombone,
+                    &quot;saxophone&quot;: instrument.AltoSaxophone}
+
+BEATS_PER_BAR = 4
+TICKS_PER_BEAT = 12
+MELODY_VELOCITY = 105
+COMPING_VELOCITY = 76
+CHORD_CHANGE_VELOCITY = 68
+BASS_VELOCITY = 82
+DRUM_NOTE_LENGTH = 0.1
+OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
+OUTPUT_SOLOS_MIDI = OUTPUT_DIR / 'generated_solos.mid'
+OUTPUT_COMBINED_PERFORMANCE_MIDI = OUTPUT_DIR / 'generated_combined_performance.mid'
+OUTPUT_INDIVIDUAL_SOLO_MIDIS = {
+    name: OUTPUT_DIR / f'generated_{name}_solo.mid' for name in SOLO_INSTRUMENTS
+}
+
+def export_solo_midi(
+    solo_events,
+    comping_events,
+    bpm=120,
+    chorus_beats=SOLO_CHORUS_BARS * BEATS_PER_BAR,
+    output_path=None,
+):
+    &quot;&quot;&quot;Write three consecutive horn choruses with repeated piano comping.&quot;&quot;&quot;
+    if chorus_beats != SOLO_CHORUS_BARS * BEATS_PER_BAR:
+        raise ValueError(
+            f&quot;Solo MIDI requires {SOLO_CHORUS_BARS} bars per instrument.&quot;
+        )
+
+    score = stream.Score()
+    score.insert(0, tempo.MetronomeMark(number=bpm))
+    time_signature = meter.TimeSignature(&quot;4/4&quot;)
+
+    for solo_name, events in solo_events.items():
+        instrument_spec = SOLO_INSTRUMENTS[solo_name]
+        solo_part = stream.Part()
+        solo_part.partName = f&quot;{solo_name.title()} Solo&quot;
+        solo_part.insert(0, MIDI_INSTRUMENTS[solo_name]())
+        solo_part.insert(0, time_signature)
+        for event in events:
+            if event[&quot;type&quot;] == &quot;rest&quot;:
+                solo_note = note.Rest(
+                    quarterLength=float(event[&quot;duration&quot;])
+                )
+            else:
+                solo_note = note.Note(
+                    int(event[&quot;pitch&quot;]),
+                    quarterLength=float(event[&quot;duration&quot;]),
+                )
+                solo_note.volume.velocity = int(
+                    event.get(&quot;velocity&quot;, instrument_spec[&quot;velocity&quot;])
+                )
+            solo_part.insert(float(event[&quot;start&quot;]), solo_note)
+        score.insert(0, solo_part)
+
+    from music21 import chord as chord_module
+
+    comping_part = stream.Part()
+    comping_part.partName = &quot;Piano Comping&quot;
+    comping_part.insert(0, instrument.Piano())
+    comping_part.insert(0, time_signature)
+    for chorus_index in range(len(SOLO_INSTRUMENTS)):
+        chorus_start = chorus_index * chorus_beats
+        for event in comping_events:
+            pitches = event.get(&quot;pitches&quot;, [])
+            if not pitches:
+                continue
+            comping_chord = chord_module.Chord(pitches)
+            comping_chord.quarterLength = float(event[&quot;duration&quot;])
+            comping_chord.volume.velocity = (
+                CHORD_CHANGE_VELOCITY
+                if event.get(&quot;is_forced_chord_change&quot;)
+                else COMPING_VELOCITY
+            )
+            comping_part.insert(
+                chorus_start + float(event[&quot;start&quot;]),
+                comping_chord,
+            )
+    score.insert(0, comping_part)
+
+    score.write(&quot;midi&quot;, fp=str(output_path or OUTPUT_SOLOS_MIDI))
+    separate_midi_part_channels(output_path or OUTPUT_SOLOS_MIDI)
+
+    print(&quot;\nSolo MIDI exported:&quot;)
+    print(&quot; 3 consecutive 32-bar horn choruses&quot;)
+    print(&quot; Piano comping: Yes&quot;)
+
+
+def export_individual_solo_midis(
+    solo_events,
+    bpm=120,
+    output_paths=None,
+):
+    &quot;&quot;&quot;Write each horn's 32-bar solo as a separate, soloist-only MIDI.&quot;&quot;&quot;
+    output_paths = output_paths or OUTPUT_INDIVIDUAL_SOLO_MIDIS
+    chorus_beats = SOLO_CHORUS_BARS * BEATS_PER_BAR
+
+    for instrument_index, solo_name in enumerate(SOLO_INSTRUMENTS):
+        if solo_name not in solo_events:
+            raise ValueError(f&quot;Missing generated events for {solo_name} solo.&quot;)
+        if solo_name not in output_paths:
+            raise ValueError(f&quot;Missing MIDI output path for {solo_name} solo.&quot;)
+
+        chorus_start = instrument_index * chorus_beats
+        chorus_end = chorus_start + chorus_beats
+        solo_part = stream.Part()
+        solo_part.partName = f&quot;{solo_name.title()} Solo&quot;
+        solo_part.insert(0, MIDI_INSTRUMENTS[solo_name]())
+        solo_part.insert(0, meter.TimeSignature(&quot;4/4&quot;))
+
+        for event in solo_events[solo_name]:
+            event_start = float(event[&quot;start&quot;])
+            if not chorus_start &lt;= event_start &lt; chorus_end:
+                continue
+            duration = min(
+                float(event[&quot;duration&quot;]),
+                chorus_end - event_start,
+            )
+            if event[&quot;type&quot;] == &quot;rest&quot;:
+                solo_note = note.Rest(quarterLength=duration)
+            else:
+                solo_note = note.Note(
+                    int(event[&quot;pitch&quot;]),
+                    quarterLength=duration,
+                )
+                solo_note.volume.velocity = int(
+                    event.get(
+                        &quot;velocity&quot;,
+                        SOLO_INSTRUMENTS[solo_name][&quot;velocity&quot;],
+                    )
+                )
+            solo_part.insert(event_start - chorus_start, solo_note)
+
+        score = stream.Score()
+        score.insert(0, tempo.MetronomeMark(number=bpm))
+        score.insert(0, solo_part)
+        output_path = Path(output_paths[solo_name])
+        score.write(&quot;midi&quot;, fp=str(output_path))
+        separate_midi_part_channels(output_path)
+        print(f&quot; {solo_name.title()} solo MIDI: {output_path.name}&quot;)
+
+
+def shift_performance_event(event, beat_offset):
+    shifted = deepcopy(event)
+    shifted[&quot;start&quot;] = round(float(event[&quot;start&quot;]) + beat_offset, 6)
+    if &quot;start_tick&quot; in shifted:
+        shifted[&quot;start_tick&quot;] = round(
+            shifted[&quot;start&quot;] * TICKS_PER_BEAT
+        )
+    if &quot;section_start&quot; in shifted:
+        shifted[&quot;section_start&quot;] = (
+            float(shifted[&quot;section_start&quot;]) + beat_offset
+        )
+    if &quot;measure_number&quot; in shifted:
+        shifted[&quot;measure_number&quot;] += round(
+            beat_offset / BEATS_PER_BAR
+        )
+    return shifted
+
+
+def transpose_melody_events_for_instrument(
+    melody_events,
+    solo_name,
+    beat_offset,
+):
+    &quot;&quot;&quot;Copy melody events into a soloist's range at a performance offset.&quot;&quot;&quot;
+    instrument_spec = SOLO_INSTRUMENTS[solo_name]
+    transposed_events = []
+    for melody_event in melody_events:
+        event = shift_performance_event(melody_event, beat_offset)
+        event[&quot;instrument&quot;] = solo_name
+        if melody_event[&quot;type&quot;] == &quot;note&quot;:
+            source_pitch = int(melody_event[&quot;pitch&quot;])
+            event[&quot;source_pitch&quot;] = source_pitch
+            event[&quot;pitch&quot;] = pitch_in_range(
+                source_pitch,
+                instrument_spec[&quot;range&quot;],
+            )
+        else:
+            event[&quot;pitch&quot;] = None
+        transposed_events.append(event)
+    return transposed_events
+
+
+def build_alternating_performance(
+    melody_events,
+    solo_events,
+    comping_events,
+    bass_events=None,
+    drum_events=None,
+    chorus_beats=SOLO_CHORUS_BARS * BEATS_PER_BAR,
+):
+    &quot;&quot;&quot;Arrange melody, horns, and repeated rhythm section in seven choruses.&quot;&quot;&quot;
+    expected_beats = SOLO_CHORUS_BARS * BEATS_PER_BAR
+    if chorus_beats != expected_beats:
+        raise ValueError(
+            f&quot;Alternating performance requires {SOLO_CHORUS_BARS}-bar &quot;
+            &quot;choruses.&quot;
+        )
+
+    ordered_instruments = tuple(SOLO_INSTRUMENTS)
+    missing_instruments = set(ordered_instruments) - set(solo_events)
+    if missing_instruments:
+        raise ValueError(
+            &quot;Missing solo events for: &quot;
+            + &quot;, &quot;.join(sorted(missing_instruments))
+        )
+
+    melody_end = max(
+        float(event[&quot;start&quot;]) + float(event[&quot;duration&quot;])
+        for event in melody_events
+    )
+    if abs(melody_end - chorus_beats) &gt; 0.0001:
+        raise ValueError(
+            f&quot;Melody duration must be {chorus_beats:g} beats; &quot;
+            f&quot;got {melody_end:g}.&quot;
+        )
+
+    total_segments = 2 * len(ordered_instruments) + 1
+    track_events = {&quot;melody&quot;: []}
+    track_events.update({name: [] for name in ordered_instruments})
+    sequence = []
+
+    for instrument_index, solo_name in enumerate(ordered_instruments):
+        melody_segment = instrument_index * 2
+        solo_segment = melody_segment + 1
+        melody_offset = melody_segment * chorus_beats
+        solo_offset = solo_segment * chorus_beats
+        source_solo_start = instrument_index * chorus_beats
+        source_solo_end = source_solo_start + chorus_beats
+
+        track_events[&quot;melody&quot;].extend(
+            shift_performance_event(event, melody_offset)
+            for event in melody_events
+        )
+        for doubled_instrument in ordered_instruments:
+            track_events[doubled_instrument].extend(
+                transpose_melody_events_for_instrument(
+                    melody_events,
+                    doubled_instrument,
+                    melody_offset,
+                )
+            )
+        sequence.extend((
+            {
+                &quot;segment&quot;: melody_segment + 1,
+                &quot;role&quot;: &quot;melody&quot;,
+                &quot;instrument&quot;: &quot;melody&quot;,
+                &quot;start_bar&quot;: melody_segment * SOLO_CHORUS_BARS + 1,
+                &quot;bars&quot;: SOLO_CHORUS_BARS,
+            },
+            {
+                &quot;segment&quot;: solo_segment + 1,
+                &quot;role&quot;: &quot;solo&quot;,
+                &quot;instrument&quot;: solo_name,
+                &quot;start_bar&quot;: solo_segment * SOLO_CHORUS_BARS + 1,
+                &quot;bars&quot;: SOLO_CHORUS_BARS,
+            },
+        ))
+
+        for event in solo_events[solo_name]:
+            event_start = float(event[&quot;start&quot;])
+            event_end = event_start + float(event[&quot;duration&quot;])
+            if (
+                event_start &lt; source_solo_start - 0.0001
+                or event_start &gt;= source_solo_end - 0.0001
+            ):
+                continue
+            if event_end &gt; source_solo_end + 0.0001:
+                raise ValueError(
+                    f&quot;{solo_name} event crosses its 32-bar solo boundary.&quot;
+                )
+            track_events[solo_name].append(
+                shift_performance_event(
+                    event,
+                    solo_offset - source_solo_start,
+                )
+            )
+
+    final_melody_offset = (total_segments - 1) * chorus_beats
+    track_events[&quot;melody&quot;].extend(
+        shift_performance_event(event, final_melody_offset)
+        for event in melody_events
+    )
+    for solo_name in ordered_instruments:
+        track_events[solo_name].extend(
+            transpose_melody_events_for_instrument(
+                melody_events,
+                solo_name,
+                final_melody_offset,
+            )
+        )
+    sequence.append({
+        &quot;segment&quot;: total_segments,
+        &quot;role&quot;: &quot;melody&quot;,
+        &quot;instrument&quot;: &quot;melody&quot;,
+        &quot;start_bar&quot;: (total_segments - 1) * SOLO_CHORUS_BARS + 1,
+        &quot;bars&quot;: SOLO_CHORUS_BARS,
+    })
+
+    comping_timeline = []
+    bass_timeline = []
+    drums_timeline = []
+    for segment_index in range(total_segments):
+        offset = segment_index * chorus_beats
+        comping_timeline.extend(
+            shift_performance_event(event, offset)
+            for event in comping_events
+        )
+        bass_timeline.extend(
+            shift_performance_event(event, offset)
+            for event in (bass_events or [])
+        )
+        drums_timeline.extend(
+            shift_performance_event(event, offset)
+            for event in (drum_events or [])
+        )
+
+    return {
+        &quot;chorus_bars&quot;: SOLO_CHORUS_BARS,
+        &quot;total_bars&quot;: total_segments * SOLO_CHORUS_BARS,
+        &quot;total_beats&quot;: total_segments * chorus_beats,
+        &quot;sequence&quot;: sequence,
+        &quot;tracks&quot;: track_events,
+        &quot;comping_events&quot;: comping_timeline,
+        &quot;bass_events&quot;: bass_timeline,
+        &quot;drum_events&quot;: drums_timeline,
+    }
+
+
+def export_alternating_performance_midi(performance, bpm=120, output_path=None):
+    &quot;&quot;&quot;Export melody and solo choruses in sequence with repeated piano comping.&quot;&quot;&quot;
+    score = stream.Score()
+    score.insert(0, tempo.MetronomeMark(number=bpm))
+    time_signature = meter.TimeSignature(&quot;4/4&quot;)
+
+    melody_part = stream.Part()
+    melody_part.partName = &quot;Melody&quot;
+    melody_part.insert(0, instrument.Piano())
+    melody_part.insert(0, time_signature)
+    for event in performance[&quot;tracks&quot;][&quot;melody&quot;]:
+        if event[&quot;type&quot;] == &quot;rest&quot;:
+            obj = note.Rest(quarterLength=float(event[&quot;duration&quot;]))
+        else:
+            obj = note.Note(
+                int(event[&quot;pitch&quot;]),
+                quarterLength=float(event[&quot;duration&quot;]),
+            )
+            obj.volume.velocity = MELODY_VELOCITY
+        melody_part.insert(float(event[&quot;start&quot;]), obj)
+    score.insert(0, melody_part)
+
+    for solo_name, instrument_spec in SOLO_INSTRUMENTS.items():
+        solo_part = stream.Part()
+        solo_part.partName = f&quot;{solo_name.title()} Solo&quot;
+        solo_part.insert(0, MIDI_INSTRUMENTS[solo_name]())
+        solo_part.insert(0, time_signature)
+        for event in performance[&quot;tracks&quot;][solo_name]:
+            if event[&quot;type&quot;] == &quot;rest&quot;:
+                obj = note.Rest(quarterLength=float(event[&quot;duration&quot;]))
+            else:
+                obj = note.Note(
+                    int(event[&quot;pitch&quot;]),
+                    quarterLength=float(event[&quot;duration&quot;]),
+                )
+                obj.volume.velocity = int(
+                    event.get(&quot;velocity&quot;, instrument_spec[&quot;velocity&quot;])
+                )
+            solo_part.insert(float(event[&quot;start&quot;]), obj)
+        score.insert(0, solo_part)
+
+    from music21 import chord as chord_module
+
+    piano_part = stream.Part()
+    piano_part.partName = &quot;Piano Comping&quot;
+    piano_part.insert(0, instrument.Piano())
+    piano_part.insert(0, time_signature)
+    for event in performance[&quot;comping_events&quot;]:
+        pitches = event.get(&quot;pitches&quot;, [])
+        if not pitches:
+            continue
+        obj = chord_module.Chord(pitches)
+        obj.quarterLength = float(event[&quot;duration&quot;])
+        obj.volume.velocity = (
+            CHORD_CHANGE_VELOCITY
+            if event.get(&quot;is_forced_chord_change&quot;)
+            else COMPING_VELOCITY
+        )
+        piano_part.insert(float(event[&quot;start&quot;]), obj)
+    score.insert(0, piano_part)
+
+    if performance.get(&quot;bass_events&quot;):
+        bass_part = stream.Part()
+        bass_part.partName = &quot;Acoustic Bass&quot;
+        bass_part.insert(0, instrument.AcousticBass())
+        bass_part.insert(0, time_signature)
+        for event in performance[&quot;bass_events&quot;]:
+            obj = note.Note(
+                int(event[&quot;pitch&quot;]),
+                quarterLength=float(event[&quot;duration&quot;]),
+            )
+            obj.volume.velocity = int(
+                event.get(&quot;velocity&quot;, BASS_VELOCITY)
+            )
+            bass_part.insert(float(event[&quot;start&quot;]), obj)
+        score.insert(0, bass_part)
+
+    if performance.get(&quot;drum_events&quot;):
+        drum_part = stream.Part()
+        drum_part.partName = &quot;Drums&quot;
+        drum_part.insert(0, instrument.Percussion())
+        drum_part.insert(0, time_signature)
+        for event in performance[&quot;drum_events&quot;]:
+            obj = note.Note(
+                int(event[&quot;pitch&quot;]),
+                quarterLength=float(event.get(&quot;duration&quot;, DRUM_NOTE_LENGTH)),
+            )
+            obj.volume.velocity = int(event[&quot;velocity&quot;])
+            drum_part.insert(float(event[&quot;start&quot;]), obj)
+        score.insert(0, drum_part)
+
+    score.write(&quot;midi&quot;, fp=str(output_path or OUTPUT_COMBINED_PERFORMANCE_MIDI))
+    separate_midi_part_channels(output_path or OUTPUT_COMBINED_PERFORMANCE_MIDI)
+    print(&quot;\nAlternating melody/solo MIDI exported:&quot;)
+    print(
+        &quot; Melody, trumpet, melody, trombone, melody, saxophone, melody&quot;
+    )
+    print(&quot; Total duration:&quot;, performance[&quot;total_bars&quot;], &quot;bars&quot;)
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

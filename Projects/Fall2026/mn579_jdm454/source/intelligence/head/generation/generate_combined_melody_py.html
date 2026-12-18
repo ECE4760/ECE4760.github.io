@@ -1,0 +1,2046 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>generate_combined_melody.py | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>generate_combined_melody.py</h1>
+<p class="source-path"><code>intelligence/head/generation/generate_combined_melody.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="generate_combined_melody.py source"><code data-lang="python">
+import json
+import random
+import argparse
+from pathlib import Path
+from collections import Counter
+from functools import lru_cache
+from copy import deepcopy
+
+from music21 import stream, note, instrument, meter, tempo, midi
+
+import generate_chord_progression
+
+# Support direct execution from head/generation and imports from the test suite.
+import sys
+INTELLIGENCE_DIR = Path(__file__).resolve().parents[2]
+if str(INTELLIGENCE_DIR) not in sys.path:
+    sys.path.insert(0, str(INTELLIGENCE_DIR))
+from common.models import weighted_choice, decode_key, normalize_counts, RhythmGenerator, PitchGenerator
+from common.music import pitch_in_range, find_active_chord
+from common.midi_io import separate_midi_part_channels
+from improv.generation.profiles import SOLO_CHORUS_BARS, SOLO_INSTRUMENTS, SOLO_STYLE
+from improv.generation.solo_generator import generate_solo_events
+from improv.generation.performance import (
+    build_alternating_performance, shift_performance_event,
+    transpose_melody_events_for_instrument,
+)
+from improv.generation import performance as solo_exports
+
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
+BASE_DIR = Path(__file__).resolve().parent
+
+MELODY_MODEL_FILE = BASE_DIR.parent / &quot;models&quot; / &quot;melody_markov_model.json&quot;
+RHYTHM_MODEL_FILE = BASE_DIR.parent / &quot;models&quot; / &quot;rhythm_markov_model.json&quot;
+COMPING_MODEL_FILE = BASE_DIR.parent / &quot;models&quot; / &quot;comping_markov_model.json&quot;
+OUTPUT_COMPING_JSON = BASE_DIR.parent / &quot;output&quot; / &quot;generated_comping.json&quot;
+
+OUTPUT_JSON = BASE_DIR.parent / &quot;output&quot; / &quot;generated_melody.json&quot;
+OUTPUT_BASS_JSON = BASE_DIR.parent / &quot;output&quot; / &quot;generated_bassline.json&quot;
+OUTPUT_SOLOS_JSON = INTELLIGENCE_DIR / &quot;improv&quot; / &quot;output&quot; / &quot;generated_solos.json&quot;
+OUTPUT_MIDI = BASE_DIR.parent / &quot;output&quot; / &quot;generated_melody.mid&quot;
+OUTPUT_SOLOS_MIDI = INTELLIGENCE_DIR / &quot;improv&quot; / &quot;output&quot; / &quot;generated_solos.mid&quot;
+OUTPUT_INDIVIDUAL_SOLO_MIDIS = {
+    &quot;trumpet&quot;: INTELLIGENCE_DIR / &quot;improv&quot; / &quot;output&quot; / &quot;generated_trumpet_solo.mid&quot;,
+    &quot;trombone&quot;: INTELLIGENCE_DIR / &quot;improv&quot; / &quot;output&quot; / &quot;generated_trombone_solo.mid&quot;,
+    &quot;saxophone&quot;: INTELLIGENCE_DIR / &quot;improv&quot; / &quot;output&quot; / &quot;generated_saxophone_solo.mid&quot;,
+}
+OUTPUT_COMBINED_PERFORMANCE_JSON = (
+    INTELLIGENCE_DIR / &quot;improv&quot; / &quot;output&quot; / &quot;generated_combined_performance.json&quot;
+)
+OUTPUT_COMBINED_PERFORMANCE_MIDI = (
+    INTELLIGENCE_DIR / &quot;improv&quot; / &quot;output&quot; / &quot;generated_combined_performance.mid&quot;
+)
+
+TICKS_PER_BEAT = 12
+BEATS_PER_BAR = 4
+TICKS_PER_BAR = TICKS_PER_BEAT * BEATS_PER_BAR
+
+MIN_PITCH = 48
+MAX_PITCH = 84
+PITCH_CLASS_NAMES = (
+    &quot;C&quot;, &quot;C#&quot;, &quot;D&quot;, &quot;Eb&quot;, &quot;E&quot;, &quot;F&quot;,
+    &quot;F#&quot;, &quot;G&quot;, &quot;Ab&quot;, &quot;A&quot;, &quot;Bb&quot;, &quot;B&quot;,
+)
+KEY_ROOTS = {
+    &quot;c&quot;: 0, &quot;b#&quot;: 0,
+    &quot;c#&quot;: 1, &quot;db&quot;: 1,
+    &quot;d&quot;: 2,
+    &quot;d#&quot;: 3, &quot;eb&quot;: 3,
+    &quot;e&quot;: 4, &quot;fb&quot;: 4,
+    &quot;e#&quot;: 5, &quot;f&quot;: 5,
+    &quot;f#&quot;: 6, &quot;gb&quot;: 6,
+    &quot;g&quot;: 7,
+    &quot;g#&quot;: 8, &quot;ab&quot;: 8,
+    &quot;a&quot;: 9,
+    &quot;a#&quot;: 10, &quot;bb&quot;: 10,
+    &quot;b&quot;: 11, &quot;cb&quot;: 11,
+}
+MAJOR_SCALE_INTERVALS = (0, 2, 4, 5, 7, 9, 11)
+MINOR_SCALE_INTERVALS = (0, 2, 3, 5, 7, 8, 10)
+
+# Set a seed for reproducible generations, or None for randomness.
+RANDOM_SEED = None
+
+# The MIDI contains only the melody by default.
+INCLUDE_CHORDS_IN_MIDI = True
+
+MELODY_VELOCITY = 105
+COMPING_VELOCITY = 76
+CHORD_CHANGE_VELOCITY = 68
+
+# Keep comping attacks predictable and at least one beat apart.
+COMPING_GRID_BEATS = 1.0
+COMPING_MIN_ATTACK_GAP_BEATS = 1.0
+
+DRUM_KICK = 36
+DRUM_SIDE_STICK = 37
+DRUM_SNARE = 38
+DRUM_CLOSED_HIHAT = 42
+DRUM_RIDE = 51
+DRUM_NOTE_LENGTH = 0.1
+BASS_MIN_PITCH = 36
+BASS_MAX_PITCH = 55
+BASS_VELOCITY = 82
+
+
+# ============================================================
+# GENERAL HELPERS
+# ============================================================
+
+def load_json(path):
+    if not path.exists():
+        raise FileNotFoundError(f&quot;Could not find: {path}&quot;)
+
+    with open(path, &quot;r&quot;, encoding=&quot;utf-8&quot;) as f:
+        return json.load(f)
+
+
+# ============================================================
+# RHYTHM GENERATOR
+# ============================================================
+
+
+# ============================================================
+# PITCH GENERATOR
+# ============================================================
+
+
+def parse_tonal_center(key_name):
+    parts = key_name.strip().split()
+    if len(parts) not in (1, 2):
+        raise ValueError(
+            &quot;Key must be a root such as C, F#, or Bb, optionally followed &quot;
+            &quot;by 'major' or 'minor'.&quot;
+        )
+
+    root = parts[0].lower()
+    if root not in KEY_ROOTS:
+        raise ValueError(f&quot;Unsupported key root: {parts[0]}&quot;)
+
+    mode = parts[1].lower() if len(parts) == 2 else &quot;major&quot;
+    if mode not in {&quot;major&quot;, &quot;minor&quot;}:
+        raise ValueError(f&quot;Unsupported key mode: {mode}&quot;)
+
+    tonic = KEY_ROOTS[root]
+    intervals = (
+        MAJOR_SCALE_INTERVALS
+        if mode == &quot;major&quot;
+        else MINOR_SCALE_INTERVALS
+    )
+    canonical_name = f&quot;{PITCH_CLASS_NAMES[tonic]} {mode}&quot;
+    return canonical_name, {
+        (tonic + interval) % 12 for interval in intervals
+    }
+
+
+def infer_tonal_center(progression, section_order):
+    root_durations = Counter()
+    mode_durations = Counter()
+    first_root = None
+
+    for section in section_order:
+        for chord_event in progression.get(&quot;sections&quot;, {}).get(section, []):
+            root = chord_event.get(&quot;root&quot;)
+            if root is None:
+                continue
+            root = int(root) % 12
+            duration = max(0.0, float(chord_event.get(&quot;duration&quot;, 0.0)))
+            if duration == 0:
+                continue
+            if first_root is None:
+                first_root = root
+            root_durations[root] += duration
+            quality = str(chord_event.get(&quot;quality&quot;, &quot;&quot;)).lower()
+            mode = &quot;minor&quot; if &quot;minor&quot; in quality else &quot;major&quot;
+            mode_durations[(root, mode)] += duration
+
+    if not root_durations:
+        raise ValueError(
+            &quot;Cannot infer a tonal center: the chord progression has no &quot;
+            &quot;rooted chord events.&quot;
+        )
+
+    tonic = max(
+        root_durations,
+        key=lambda root: (root_durations[root], root == first_root),
+    )
+    minor_weight = mode_durations[(tonic, &quot;minor&quot;)]
+    major_weight = mode_durations[(tonic, &quot;major&quot;)]
+    mode = &quot;minor&quot; if minor_weight &gt; major_weight else &quot;major&quot;
+    return parse_tonal_center(
+        f&quot;{PITCH_CLASS_NAMES[tonic]} {mode}&quot;
+    )
+
+
+def resolve_tonal_center(key_name, progression, section_order):
+    if key_name.strip().lower() in {&quot;auto&quot;, &quot;infer&quot;}:
+        return infer_tonal_center(progression, section_order)
+    return parse_tonal_center(key_name)
+
+
+def enforce_key_aware_melody(events, chords, key_pitch_classes):
+    &quot;&quot;&quot;Keep chord tones and resolved chromatic notes; correct other outsiders.&quot;&quot;&quot;
+    note_events = [event for event in events if event[&quot;type&quot;] == &quot;note&quot;]
+    if not note_events:
+        return
+
+    key_pitch_classes = set(key_pitch_classes)
+    for index, event in enumerate(note_events):
+        original_pitch = int(event[&quot;pitch&quot;])
+        original_pitch_class = original_pitch % 12
+        chord = find_active_chord(chords, float(event[&quot;start&quot;]))
+        chord_pitch_classes = {
+            int(pitch) % 12
+            for pitch in (chord.get(&quot;pitches&quot;, []) if chord else [])
+        }
+
+        if (
+            original_pitch_class in key_pitch_classes
+            or original_pitch_class in chord_pitch_classes
+        ):
+            continue
+
+        previous_event = note_events[index - 1] if index &gt; 0 else None
+        next_event = (
+            note_events[index + 1]
+            if index + 1 &lt; len(note_events)
+            else None
+        )
+        if previous_event is not None and next_event is not None:
+            previous_pitch = int(previous_event[&quot;pitch&quot;])
+            next_pitch = int(next_event[&quot;pitch&quot;])
+            is_stepwise = (
+                abs(original_pitch - previous_pitch) &lt;= 2
+                and abs(next_pitch - original_pitch) &lt;= 2
+            )
+            previous_is_tonal = previous_pitch % 12 in key_pitch_classes
+            next_is_tonal = next_pitch % 12 in key_pitch_classes
+            is_passing_or_neighbor = (
+                previous_is_tonal
+                and next_is_tonal
+                and is_stepwise
+                and (
+                    min(previous_pitch, next_pitch)
+                    &lt; original_pitch
+                    &lt; max(previous_pitch, next_pitch)
+                    or previous_pitch == next_pitch
+                )
+            )
+            if is_passing_or_neighbor:
+                continue
+
+        candidates = [
+            pitch
+            for pitch in range(MIN_PITCH, MAX_PITCH + 1)
+            if pitch % 12 in key_pitch_classes
+        ]
+        previous_direction = (
+            original_pitch - int(previous_event[&quot;pitch&quot;])
+            if previous_event is not None
+            else 0
+        )
+
+        def correction_score(candidate):
+            candidate_direction = (
+                candidate - int(previous_event[&quot;pitch&quot;])
+                if previous_event is not None
+                else 0
+            )
+            reverses_contour = (
+                previous_direction != 0
+                and (
+                    candidate_direction == 0
+                    or (previous_direction &gt; 0)
+                    != (candidate_direction &gt; 0)
+                )
+            )
+            chord_penalty = (
+                0 if candidate % 12 in chord_pitch_classes else 1
+            )
+            return (
+                abs(candidate - original_pitch),
+                chord_penalty,
+                candidate &gt; original_pitch,
+                reverses_contour,
+                abs(candidate - int(previous_event[&quot;pitch&quot;]))
+                if previous_event is not None
+                else 0,
+            )
+
+        event[&quot;pitch&quot;] = min(candidates, key=correction_score)
+
+    previous_pitch = None
+    for event in events:
+        if event[&quot;type&quot;] != &quot;note&quot;:
+            continue
+        event[&quot;interval&quot;] = (
+            int(event[&quot;pitch&quot;]) - previous_pitch
+            if previous_pitch is not None
+            else None
+        )
+        previous_pitch = int(event[&quot;pitch&quot;])
+
+
+# ============================================================
+# CHORD LOOKUP
+# ============================================================
+
+
+# ============================================================
+# COMPING GENERATOR
+# ============================================================
+
+class CompingGenerator:
+
+    def __init__(self, model):
+
+        self.initial_gaps = model[&quot;initial_gap_counts&quot;]
+        self.global_gaps = model[&quot;global_gap_counts&quot;]
+
+        self.first_order = model[&quot;first_order_counts&quot;]
+        self.second_order = model[&quot;second_order_counts&quot;]
+
+        self.phase_gaps = model[&quot;phase_gap_counts&quot;]
+        self.phase_first = model[&quot;phase_first_order_counts&quot;]
+        self.phase_second = model[&quot;phase_second_order_counts&quot;]
+
+        self.ticks_per_beat = model[&quot;ticks_per_beat&quot;]
+        self.ticks_per_bar = model[&quot;ticks_per_bar&quot;]
+        self.grid_ticks = round(
+            COMPING_GRID_BEATS * self.ticks_per_beat
+        )
+
+    def find_context(self, table, expected):
+
+        for key, distribution in table.items():
+
+            decoded = decode_key(key)
+
+            if isinstance(decoded, dict) and decoded == expected:
+                return distribution
+
+        return {}
+
+    def get_second_order(self, previous_two, previous_one):
+
+        key = json.dumps([previous_two, previous_one])
+
+        result = self.second_order.get(key)
+
+        if result:
+            return result
+
+        for stored_key, distribution in self.second_order.items():
+
+            if decode_key(stored_key) == [
+                previous_two,
+                previous_one
+            ]:
+                return distribution
+
+        return {}
+
+    def get_phase_first(self, previous_one, phase):
+
+        return self.find_context(
+            self.phase_first,
+            {
+                &quot;prev_gap&quot;: previous_one,
+                &quot;phase&quot;: phase
+            }
+        )
+
+    def get_phase_second(
+        self,
+        previous_two,
+        previous_one,
+        phase
+    ):
+
+        return self.find_context(
+            self.phase_second,
+            {
+                &quot;prev_two&quot;: previous_two,
+                &quot;prev_one&quot;: previous_one,
+                &quot;phase&quot;: phase
+            }
+        )
+
+    def get_gap_distribution(
+        self,
+        previous_two,
+        previous_one,
+        phase
+    ):
+
+        # First attack interval of a section.
+        if previous_one is None:
+
+            return (
+                self.phase_gaps.get(str(phase), {})
+                or self.initial_gaps
+                or self.global_gaps
+            )
+
+        # Hierarchical Markov backoff.
+        distributions = [
+            self.get_phase_second(
+                previous_two,
+                previous_one,
+                phase
+            ),
+
+            self.get_second_order(
+                previous_two,
+                previous_one
+            ),
+
+            self.get_phase_first(
+                previous_one,
+                phase
+            ),
+
+            self.first_order.get(previous_one, {}),
+
+            self.phase_gaps.get(str(phase), {}),
+
+            self.global_gaps
+        ]
+
+        for distribution in distributions:
+
+            if distribution:
+                return distribution
+
+        return {}
+
+    def choose_gap(
+        self,
+        previous_two,
+        previous_one,
+        phase,
+        remaining_ticks
+    ):
+
+        distribution = self.get_gap_distribution(
+            previous_two,
+            previous_one,
+            phase
+        )
+
+        # Do not generate a new attack at or beyond the
+        # end of the section.
+        candidates = {}
+
+        for token, count in distribution.items():
+
+            try:
+                gap = int(token.split(&quot;|&quot;)[1])
+            except (ValueError, IndexError):
+                continue
+
+            if 0 &lt; gap &lt; remaining_ticks:
+                candidates[token] = count
+
+        if not candidates:
+            return None
+
+        return weighted_choice(candidates)
+
+    def generate_section(self, chords, bars):
+
+        section_ticks = (
+            bars * BEATS_PER_BAR * self.ticks_per_beat
+        )
+
+        # ----------------------------------------------------
+        # Generate learned attack positions.
+        # ----------------------------------------------------
+
+        markov_starts = set()
+        current_tick = 0
+
+        previous_two = None
+        previous_one = None
+
+        while current_tick &lt; section_ticks:
+
+            phase = current_tick % self.ticks_per_bar
+            remaining = section_ticks - current_tick
+
+            gap_token = self.choose_gap(
+                previous_two,
+                previous_one,
+                phase,
+                remaining
+            )
+
+            if gap_token is None:
+                break
+
+            gap_ticks = int(gap_token.split(&quot;|&quot;)[1])
+
+            next_tick = current_tick + gap_ticks
+
+            if next_tick &gt;= section_ticks:
+                break
+
+            snapped_tick = round(
+                next_tick / self.grid_ticks
+            ) * self.grid_ticks
+
+            if 0 &lt; snapped_tick &lt; section_ticks:
+                markov_starts.add(snapped_tick)
+
+            previous_two = previous_one
+            previous_one = gap_token
+
+            current_tick = next_tick
+
+        # ----------------------------------------------------
+        # Force a chord attack at every harmonic change.
+        # This prevents an old chord from continuing over
+        # a new chord change.
+        # ----------------------------------------------------
+
+        chord_change_ticks = set()
+
+        for chord_event in chords:
+
+            tick = round(
+                float(chord_event[&quot;start&quot;])
+                * self.ticks_per_beat
+            )
+
+            if 0 &lt;= tick &lt; section_ticks:
+                snapped_tick = round(
+                    tick / self.grid_ticks
+                ) * self.grid_ticks
+
+                if 0 &lt;= snapped_tick &lt; section_ticks:
+                    chord_change_ticks.add(snapped_tick)
+
+        attack_ticks = sorted(
+            markov_starts
+            | chord_change_ticks
+            | {0}
+        )
+
+        minimum_gap_ticks = round(
+            COMPING_MIN_ATTACK_GAP_BEATS
+            * self.ticks_per_beat
+        )
+
+        simplified_attack_ticks = []
+
+        for start_tick in attack_ticks:
+            if not simplified_attack_ticks:
+                simplified_attack_ticks.append(start_tick)
+                continue
+
+            previous_tick = simplified_attack_ticks[-1]
+
+            if start_tick - previous_tick &gt;= minimum_gap_ticks:
+                simplified_attack_ticks.append(start_tick)
+
+        attack_ticks = simplified_attack_ticks
+
+        # ----------------------------------------------------
+        # Generate chord events.
+        # ----------------------------------------------------
+
+        chord_start_ticks = sorted(
+            chord_change_ticks
+        )
+
+        events = []
+
+        for index, start_tick in enumerate(attack_ticks):
+
+            start_beat = (
+                start_tick / self.ticks_per_beat
+            )
+
+            # Find the active harmony at this attack.
+            active_chord = find_active_chord(
+                chords,
+                start_beat
+            )
+
+            if not active_chord:
+                continue
+
+            pitches = active_chord.get(&quot;pitches&quot;, [])
+
+            if not pitches:
+                continue
+
+            # Chord must end before the next comping attack.
+            if index + 1 &lt; len(attack_ticks):
+                next_attack_tick = attack_ticks[index + 1]
+            else:
+                next_attack_tick = section_ticks
+
+            # It must also end before the next chord change.
+            future_changes = [
+                tick
+                for tick in chord_start_ticks
+                if tick &gt; start_tick
+            ]
+
+            if future_changes:
+                next_change_tick = future_changes[0]
+            else:
+                next_change_tick = section_ticks
+
+            maximum_duration = min(
+                next_attack_tick,
+                next_change_tick,
+                section_ticks
+            ) - start_tick
+
+            if maximum_duration &lt;= 0:
+                continue
+
+            # Sustain each chord until the next comping attack or
+            # harmonic change, rather than cutting it short.
+            duration_ticks = maximum_duration
+
+            if duration_ticks &lt;= 0:
+                continue
+
+            events.append({
+                &quot;type&quot;: &quot;chord&quot;,
+                &quot;start&quot;: start_beat,
+                &quot;start_tick&quot;: start_tick,
+                &quot;duration&quot;: (
+                    duration_ticks / self.ticks_per_beat
+                ),
+                &quot;duration_ticks&quot;: duration_ticks,
+                &quot;pitches&quot;: list(pitches),
+                &quot;root&quot;: active_chord.get(&quot;root&quot;),
+                &quot;root_name&quot;: active_chord.get(&quot;root_name&quot;),
+                &quot;family&quot;: active_chord.get(&quot;family&quot;),
+                &quot;quality&quot;: active_chord.get(&quot;quality&quot;),
+                &quot;section&quot;: active_chord.get(&quot;section&quot;),
+                &quot;is_forced_chord_change&quot;: (
+                    start_tick in chord_change_ticks
+                )
+            })
+
+        return events
+
+    def generate_complete_comping(self, progression):
+
+        sections = progression.get(&quot;sections&quot;, {})
+
+        if not sections:
+            raise ValueError(
+                &quot;No sections found in chord progression.&quot;
+            )
+
+        section_order = get_section_order(progression)
+
+        if not section_order:
+            raise ValueError(
+                &quot;Could not determine comping form.&quot;
+            )
+
+        unique_sections = list(dict.fromkeys(section_order))
+
+        # Generate each unique section only once.
+        templates = {}
+
+        print(&quot;\nGenerating comping sections...&quot;)
+
+        for section in unique_sections:
+
+            print(f&quot;Generating comping section {section}...&quot;)
+
+            chords = sorted(
+                sections[section],
+                key=lambda event: event[&quot;start&quot;]
+            )
+
+            bars = get_bars_per_section(
+                progression,
+                section
+            )
+
+            templates[section] = self.generate_section(
+                chords,
+                bars
+            )
+
+        # Assemble the full form. Repeated sections use
+        # identical comping patterns, shifted in time.
+        all_events = []
+
+        current_start = 0.0
+        instance_number = 0
+
+        for section in section_order:
+
+            instance_number += 1
+
+            bars = get_bars_per_section(
+                progression,
+                section
+            )
+
+            shift_ticks = round(
+                current_start * self.ticks_per_beat
+            )
+
+            for original_event in templates[section]:
+
+                event = deepcopy(original_event)
+
+                event[&quot;start&quot;] = (
+                    original_event[&quot;start&quot;] + current_start
+                )
+
+                event[&quot;start_tick&quot;] = (
+                    original_event[&quot;start_tick&quot;] + shift_ticks
+                )
+
+                event[&quot;section&quot;] = section
+                event[&quot;section_instance&quot;] = instance_number
+
+                all_events.append(event)
+
+            current_start += bars * BEATS_PER_BAR
+
+        all_events.sort(key=lambda event: event[&quot;start&quot;])
+
+        return all_events, current_start
+
+# ============================================================
+# COMBINED MELODY GENERATOR
+# ============================================================
+
+def generate_section_melody(
+    rhythm_generator,
+    pitch_generator,
+    bars,
+    section_start
+):
+
+    rhythm_events = rhythm_generator.generate_section(bars)
+
+    melody_events = []
+
+    previous_pitch = None
+    previous_two = None
+    previous_one = None
+
+    for rhythm_event in rhythm_events:
+
+        global_start = (
+            section_start + rhythm_event[&quot;start&quot;]
+        )
+
+        event = deepcopy(rhythm_event)
+
+        event[&quot;start&quot;] = global_start
+
+        event[&quot;section_start&quot;] = section_start
+
+        event[&quot;active_chord&quot;] = None
+
+        if rhythm_event[&quot;type&quot;] == &quot;rest&quot;:
+
+            event[&quot;pitch&quot;] = None
+            event[&quot;interval&quot;] = None
+
+        else:
+
+            pitch, interval = pitch_generator.generate_melody_led_pitch(
+                previous_pitch,
+                previous_two,
+                previous_one,
+            )
+
+            event[&quot;pitch&quot;] = pitch
+            event[&quot;interval&quot;] = interval
+
+            if interval is not None:
+                previous_two = previous_one
+                previous_one = interval
+
+            previous_pitch = pitch
+
+        melody_events.append(event)
+
+    return melody_events
+
+
+def choose_rhythmic_feel(model, requested_feel=&quot;auto&quot;):
+    if requested_feel in {&quot;swing&quot;, &quot;straight&quot;}:
+        return requested_feel
+    if requested_feel != &quot;auto&quot;:
+        raise ValueError(f&quot;Unsupported rhythmic feel: {requested_feel}&quot;)
+
+    counts = normalize_counts(model.get(&quot;feel_counts&quot;, {}))
+    if not counts.get(&quot;swing&quot;) and not counts.get(&quot;straight&quot;):
+        raise ValueError(
+            &quot;Rhythm model has no confident swing/straight training counts. &quot;
+            &quot;Retrain with train_all_models.py.&quot;
+        )
+    return weighted_choice(counts)
+
+
+def generate_drum_events(
+    total_beats,
+    section_order,
+    bars_per_section,
+    feel,
+    seed=None,
+    progression=None,
+):
+    &quot;&quot;&quot;Create a steady, feel-aware jazz drum groove without training data.&quot;&quot;&quot;
+    if feel not in {&quot;swing&quot;, &quot;straight&quot;}:
+        raise ValueError(f&quot;Unsupported rhythmic feel: {feel}&quot;)
+    if bars_per_section &lt;= 0:
+        raise ValueError(&quot;bars_per_section must be positive.&quot;)
+
+    beats_per_section = bars_per_section * BEATS_PER_BAR
+    expected_beats = len(section_order) * beats_per_section
+    if abs(float(total_beats) - expected_beats) &gt; 0.0001:
+        raise ValueError(
+            &quot;Drum form duration does not match the section order and bar count.&quot;
+        )
+
+    subdivisions = (0.0, 2.0 / 3.0) if feel == &quot;swing&quot; else (0.0, 0.5)
+    events = []
+
+    def add_drum(start, pitch, velocity):
+        events.append({
+            &quot;start&quot;: round(float(start), 6),
+            &quot;duration&quot;: DRUM_NOTE_LENGTH,
+            &quot;pitch&quot;: pitch,
+            &quot;velocity&quot;: max(1, min(127, round(velocity))),
+        })
+
+    for section_index, section in enumerate(section_order):
+        section_start = section_index * beats_per_section
+        dynamic = 0.92 + min(section_index, 3) * 0.035
+
+        for bar_index in range(bars_per_section):
+            bar_start = section_start + bar_index * BEATS_PER_BAR
+            for beat in range(BEATS_PER_BAR):
+                beat_start = bar_start + beat
+
+                for subdivision_index, offset in enumerate(subdivisions):
+                    velocity = (76 if subdivision_index == 0 else 61) * dynamic
+                    add_drum(beat_start + offset, DRUM_RIDE, velocity)
+
+                if beat in (0, 2):
+                    add_drum(beat_start, DRUM_KICK, 68 * dynamic)
+                elif beat in (1, 3):
+                    add_drum(beat_start, DRUM_SIDE_STICK, 68 * dynamic)
+                    add_drum(beat_start, DRUM_CLOSED_HIHAT, 55 * dynamic)
+
+    return sorted(events, key=lambda event: (event[&quot;start&quot;], event[&quot;pitch&quot;]))
+
+
+# ============================================================
+# FORM AND SECTION GENERATION
+# Supports the chord JSON structure:
+# {
+#     &quot;form&quot;: &quot;ABAB&quot;,
+#     &quot;bars_per_section&quot;: 8,
+#     &quot;sections&quot;: {
+#         &quot;A&quot;: [...],
+#         &quot;B&quot;: [...]
+#     }
+# }
+# ============================================================
+
+def get_section_order(progression):
+
+    form = progression.get(&quot;form&quot;)
+
+    if not form:
+        raise ValueError(&quot;Chord progression has no form field.&quot;)
+
+    # Handles both &quot;ABAB&quot; and &quot;A B A B&quot;.
+    return [
+        character
+        for character in form
+        if character.isalpha()
+    ]
+
+
+def get_bars_per_section(progression, section):
+
+    bars = progression.get(&quot;bars_per_section&quot;, 8)
+
+    if isinstance(bars, dict):
+        return int(bars.get(section, 8))
+
+    return int(bars)
+
+
+def generate_bassline(progression, section_order, bars_per_section, total_beats):
+    &quot;&quot;&quot;Create a quarter-note walking line from chord tones and approach notes.&quot;&quot;&quot;
+    sections = progression.get(&quot;sections&quot;, {})
+    beats_per_section = bars_per_section * BEATS_PER_BAR
+    chord_timeline = []
+
+    for section_index, section_name in enumerate(section_order):
+        section_chords = sections.get(section_name)
+        if not section_chords:
+            raise ValueError(f&quot;No chord events found for section {section_name}.&quot;)
+        chord_timeline.append((section_index * beats_per_section, section_chords))
+
+    def active_chord_at(beat):
+        section_index = min(
+            int(beat // beats_per_section),
+            len(chord_timeline) - 1,
+        )
+        section_start, section_chords = chord_timeline[section_index]
+        chord_event = find_active_chord(section_chords, beat - section_start)
+        if chord_event is None:
+            raise ValueError(f&quot;No active chord at beat {beat:g}.&quot;)
+        return chord_event
+
+    def chord_pitch_classes(chord_event):
+        pitch_classes = {
+            int(pitch) % 12 for pitch in chord_event.get(&quot;pitches&quot;, [])
+        }
+        root = chord_event.get(&quot;root&quot;)
+        if root is not None:
+            pitch_classes.add(int(root) % 12)
+        if not pitch_classes:
+            raise ValueError(
+                f&quot;Chord at beat {chord_event.get('start')} has no pitches or root.&quot;
+            )
+        return pitch_classes
+
+    def root_pitch_class(chord_event):
+        root = chord_event.get(&quot;root&quot;)
+        return (
+            int(root) % 12
+            if root is not None
+            else min(chord_pitch_classes(chord_event))
+        )
+
+    def bass_register_pitches(pitch_class):
+        first = BASS_MIN_PITCH + (
+            (pitch_class - BASS_MIN_PITCH) % 12
+        )
+        return list(range(first, BASS_MAX_PITCH + 1, 12))
+
+    candidate_sets = []
+    beat_roots = []
+    beat_count = int(total_beats)
+
+    for beat in range(beat_count):
+        chord_event = active_chord_at(beat)
+        root = root_pitch_class(chord_event)
+        chord_tones = chord_pitch_classes(chord_event)
+        beat_in_bar = beat % BEATS_PER_BAR
+        previous_chord = active_chord_at(beat - 1) if beat &gt; 0 else None
+        chord_changed = (
+            previous_chord is None
+            or previous_chord.get(&quot;start&quot;) != chord_event.get(&quot;start&quot;)
+            or previous_chord.get(&quot;root&quot;) != chord_event.get(&quot;root&quot;)
+        )
+        root_changed = (
+            previous_chord is None
+            or previous_chord.get(&quot;root&quot;) != chord_event.get(&quot;root&quot;)
+        )
+        desired_pitch_classes = set(chord_tones)
+
+        if root_changed or beat_in_bar == 0:
+            desired_pitch_classes = {root}
+        elif beat_in_bar == 2:
+            fifth = (root + 7) % 12
+            desired_pitch_classes = (
+                {fifth} if fifth in chord_tones else chord_tones
+            )
+        else:
+            desired_pitch_classes.update(
+                (root + interval) % 12
+                for interval in (2, 4, 5, 9, 10)
+            )
+
+        next_chord = (
+            active_chord_at(beat + 1)
+            if beat + 1 &lt; beat_count
+            else None
+        )
+        next_root = (
+            root_pitch_class(next_chord)
+            if next_chord is not None
+            else None
+        )
+        if (
+            next_root is not None
+            and next_root != root
+            and beat_in_bar != 0
+            and not chord_changed
+        ):
+            approaches = {(next_root - 1) % 12, (next_root + 1) % 12}
+            desired_pitch_classes = approaches &amp; chord_tones or approaches
+
+        candidates = sorted({
+            pitch
+            for pitch_class in desired_pitch_classes
+            for pitch in bass_register_pitches(pitch_class)
+        })
+        candidate_sets.append(candidates)
+        beat_roots.append(root)
+
+    # Keep several plausible continuations so a locally smooth choice does not
+    # force the bass into a repeated two-note or one-bar pattern.
+    beam = [(0, ())]
+    for beat, candidates in enumerate(candidate_sets):
+        continuations = []
+        for score, pitches in beam:
+            for candidate in candidates:
+                candidate_score = score
+                if pitches:
+                    movement = abs(candidate - pitches[-1])
+                    candidate_score += movement
+                    if movement &gt; 7:
+                        candidate_score += 4
+                    if candidate == pitches[-1]:
+                        candidate_score += 6
+                    if (
+                        len(pitches) &gt;= 2
+                        and candidate == pitches[-2]
+                        and candidate != pitches[-1]
+                    ):
+                        candidate_score += 5
+                    if (
+                        beat % BEATS_PER_BAR == BEATS_PER_BAR - 1
+                        and len(pitches) &gt;= 7
+                        and pitches[-3:] == pitches[-7:-4]
+                        and candidate == pitches[-4]
+                    ):
+                        candidate_score += 8
+                continuations.append(
+                    (candidate_score, pitches + (candidate,))
+                )
+        beam = sorted(continuations)[:128]
+
+    selected_pitches = beam[0][1]
+    events = []
+    for beat, (pitch, root) in enumerate(zip(selected_pitches, beat_roots)):
+
+        events.append({
+            &quot;type&quot;: &quot;note&quot;,
+            &quot;start&quot;: float(beat),
+            &quot;duration&quot;: 1.0,
+            &quot;pitch&quot;: int(pitch),
+            &quot;velocity&quot;: BASS_VELOCITY,
+            &quot;root&quot;: root,
+        })
+
+    return events
+
+
+def generate_complete_melody(
+    rhythm_generator,
+    pitch_generator,
+    form,
+    bars_per_section
+):
+
+    section_order = get_section_order({&quot;form&quot;: form})
+
+    if not section_order:
+        raise ValueError(&quot;Could not determine the form.&quot;)
+
+    unique_sections = list(dict.fromkeys(section_order))
+
+    section_templates = {}
+
+    print(&quot;\nGenerating unique melody sections...&quot;)
+
+    # Generate each unique section once using section-local time.
+    for section in unique_sections:
+
+        print(f&quot;Generating section {section}...&quot;)
+
+        bars = bars_per_section
+
+        section_templates[section] = generate_section_melody(
+            rhythm_generator,
+            pitch_generator,
+            bars,
+            0.0
+        )
+
+    all_events, total_beats = assemble_melody(
+        section_templates,
+        section_order,
+        bars_per_section,
+    )
+    return all_events, section_order, total_beats, section_templates
+
+
+def assemble_melody(section_templates, section_order, bars_per_section):
+    all_events = []
+    current_start = 0.0
+    current_bar = 0
+
+    for section in section_order:
+        section_duration = bars_per_section * BEATS_PER_BAR
+        for original_event in section_templates[section]:
+            event = deepcopy(original_event)
+            event[&quot;start&quot;] = original_event[&quot;start&quot;] + current_start
+            event[&quot;start_tick&quot;] = (
+                original_event[&quot;start_tick&quot;]
+                + int(current_start * TICKS_PER_BEAT)
+            )
+            event[&quot;measure_number&quot;] = (
+                original_event[&quot;measure_number&quot;] + current_bar
+            )
+            event[&quot;section_start&quot;] = current_start
+            event[&quot;section&quot;] = section
+            all_events.append(event)
+
+        current_start += section_duration
+        current_bar += bars_per_section
+
+    return all_events, current_start
+
+
+def condition_melody_on_harmony(
+    section_templates,
+    section_order,
+    progression,
+    pitch_generator,
+    bars_per_section,
+    key_pitch_classes=None,
+):
+    conditioned_sections = {}
+    previous_pitch = None
+    previous_two = None
+    previous_one = None
+
+    for section_index, section in enumerate(section_order):
+        if section in conditioned_sections:
+            events = deepcopy(conditioned_sections[section])
+            for event in events:
+                if event[&quot;type&quot;] != &quot;note&quot;:
+                    continue
+                pitch = event[&quot;pitch&quot;]
+                interval = (
+                    pitch - previous_pitch
+                    if previous_pitch is not None
+                    else None
+                )
+                event[&quot;interval&quot;] = interval
+                if interval is not None:
+                    previous_two = previous_one
+                    previous_one = interval
+                previous_pitch = pitch
+            continue
+
+        events = deepcopy(section_templates[section])
+        section_chords = progression[&quot;sections&quot;][section]
+        final_note_context = None
+
+        for event in events:
+            if event[&quot;type&quot;] != &quot;note&quot;:
+                continue
+
+            final_note_context = (
+                previous_pitch,
+                previous_two,
+                previous_one,
+            )
+            active_chord = find_active_chord(
+                section_chords,
+                float(event[&quot;start&quot;]),
+            )
+            chord_pitches = active_chord.get(&quot;pitches&quot;, []) if active_chord else []
+            pitch, interval = pitch_generator.generate_melody_led_pitch(
+                previous_pitch,
+                previous_two,
+                previous_one,
+                chord_pitches=chord_pitches,
+                strong_beat=abs(float(event[&quot;start&quot;]) % 1.0) &lt; 1e-6,
+                key_pitch_classes=key_pitch_classes,
+            )
+            event[&quot;pitch&quot;] = pitch
+            event[&quot;interval&quot;] = interval
+            if interval is not None:
+                previous_two = previous_one
+                previous_one = interval
+            previous_pitch = pitch
+
+        if key_pitch_classes:
+            enforce_key_aware_melody(
+                events,
+                section_chords,
+                key_pitch_classes,
+            )
+            note_pitches = [
+                int(event[&quot;pitch&quot;])
+                for event in events
+                if event[&quot;type&quot;] == &quot;note&quot;
+            ]
+            previous_pitch = note_pitches[-1] if note_pitches else None
+            interval_history = [
+                current - previous
+                for previous, current in zip(
+                    note_pitches,
+                    note_pitches[1:],
+                )
+            ]
+            previous_two = (
+                interval_history[-2]
+                if len(interval_history) &gt;= 2
+                else None
+            )
+            previous_one = (
+                interval_history[-1]
+                if interval_history
+                else None
+            )
+
+        if section_index + 1 &lt; len(section_order):
+            next_section = section_order[section_index + 1]
+            next_events = conditioned_sections.get(next_section)
+            next_note = next(
+                (
+                    event for event in next_events or []
+                    if event[&quot;type&quot;] == &quot;note&quot;
+                ),
+                None,
+            )
+            final_note = next(
+                (
+                    event for event in reversed(events)
+                    if event[&quot;type&quot;] == &quot;note&quot;
+                ),
+                None,
+            )
+            if next_note is not None and final_note is not None:
+                final_chord = find_active_chord(
+                    section_chords,
+                    float(final_note[&quot;start&quot;]),
+                )
+                chord_pitch_classes = {
+                    int(pitch) % 12
+                    for pitch in (
+                        final_chord.get(&quot;pitches&quot;, [])
+                        if final_chord
+                        else []
+                    )
+                }
+                if chord_pitch_classes:
+                    prior_note = next(
+                        (
+                            event for event in reversed(events)
+                            if event[&quot;type&quot;] == &quot;note&quot;
+                            and event is not final_note
+                        ),
+                        None,
+                    )
+                    reference_pitch = (
+                        prior_note[&quot;pitch&quot;]
+                        if prior_note is not None
+                        else final_note_context[0]
+                    )
+                    target_pitch = next_note[&quot;pitch&quot;]
+                    final_note[&quot;pitch&quot;] = min(
+                        (
+                            pitch
+                            for pitch in range(MIN_PITCH, MAX_PITCH + 1)
+                            if pitch % 12 in chord_pitch_classes
+                        ),
+                        key=lambda pitch: (
+                            abs(pitch - target_pitch)
+                            + 0.25 * abs(pitch - reference_pitch)
+                            if reference_pitch is not None
+                            else abs(pitch - target_pitch)
+                        ),
+                    )
+                    final_note[&quot;interval&quot;] = (
+                        final_note[&quot;pitch&quot;] - reference_pitch
+                        if reference_pitch is not None
+                        else None
+                    )
+                    previous_pitch = final_note[&quot;pitch&quot;]
+                    if final_note[&quot;interval&quot;] is not None:
+                        previous_two = final_note_context[1]
+                        previous_one = final_note[&quot;interval&quot;]
+
+        conditioned_sections[section] = events
+
+    final_section = section_order[-1]
+    final_events = deepcopy(conditioned_sections[final_section])
+    final_note_indices = [
+        index for index, event in enumerate(final_events)
+        if event[&quot;type&quot;] == &quot;note&quot;
+    ]
+    if final_note_indices:
+        final_index = final_note_indices[-1]
+        final_event = final_events[final_index]
+        final_chord = find_active_chord(
+            progression[&quot;sections&quot;][final_section],
+            float(final_event[&quot;start&quot;]),
+        )
+        chord_pitch_classes = {
+            int(pitch) % 12
+            for pitch in (final_chord.get(&quot;pitches&quot;, []) if final_chord else [])
+        }
+        if chord_pitch_classes:
+            note_events = [
+                event for event in final_events[:final_index + 1]
+                if event[&quot;type&quot;] == &quot;note&quot;
+            ]
+            previous_event = note_events[-2] if len(note_events) &gt; 1 else None
+            earlier_event = note_events[-3] if len(note_events) &gt; 2 else None
+            reference_pitch = (
+                previous_event[&quot;pitch&quot;]
+                if previous_event is not None
+                else final_event[&quot;pitch&quot;]
+            )
+            root = final_chord.get(&quot;root&quot;)
+            root_pitch_class = int(root) % 12 if root is not None else None
+            quality = str(final_chord.get(&quot;quality&quot;, &quot;&quot;)).lower()
+            third_interval = (
+                3 if any(name in quality for name in (&quot;minor&quot;, &quot;diminished&quot;))
+                else 4
+            )
+            preferred_pitch_classes = set()
+            if root_pitch_class is not None:
+                preferred_pitch_classes.add(root_pitch_class)
+                third_pitch_class = (root_pitch_class + third_interval) % 12
+                if third_pitch_class in chord_pitch_classes:
+                    preferred_pitch_classes.add(third_pitch_class)
+            if not preferred_pitch_classes:
+                preferred_pitch_classes = chord_pitch_classes
+
+            final_candidates = [
+                pitch for pitch in range(MIN_PITCH, MAX_PITCH + 1)
+                if pitch % 12 in chord_pitch_classes
+            ]
+            final_event[&quot;pitch&quot;] = min(
+                final_candidates,
+                key=lambda pitch: (
+                    abs(pitch - reference_pitch)
+                    + (
+                        0 if pitch % 12 == root_pitch_class else
+                        2 if pitch % 12 in preferred_pitch_classes else 8
+                    ),
+                    0 if pitch % 12 == root_pitch_class else 1,
+                ),
+            )
+
+            if previous_event is not None:
+                previous_chord = find_active_chord(
+                    progression[&quot;sections&quot;][final_section],
+                    float(previous_event[&quot;start&quot;]),
+                )
+                previous_chord_pitch_classes = {
+                    int(pitch) % 12
+                    for pitch in (
+                        previous_chord.get(&quot;pitches&quot;, [])
+                        if previous_chord
+                        else []
+                    )
+                }
+                target_pitch = final_event[&quot;pitch&quot;]
+                approach_candidates = [
+                    pitch
+                    for pitch in range(MIN_PITCH, MAX_PITCH + 1)
+                    if pitch % 12 in previous_chord_pitch_classes
+                    and 0 &lt; abs(target_pitch - pitch) &lt;= 2
+                ]
+                if approach_candidates:
+                    original_previous_pitch = previous_event[&quot;pitch&quot;]
+                    previous_event[&quot;pitch&quot;] = min(
+                        approach_candidates,
+                        key=lambda pitch: (
+                            abs(pitch - original_previous_pitch),
+                            abs(target_pitch - pitch),
+                        ),
+                    )
+                    previous_event[&quot;interval&quot;] = (
+                        previous_event[&quot;pitch&quot;] - earlier_event[&quot;pitch&quot;]
+                        if earlier_event is not None
+                        else None
+                    )
+
+            final_event[&quot;interval&quot;] = (
+                final_event[&quot;pitch&quot;] - previous_event[&quot;pitch&quot;]
+                if previous_event is not None
+                else None
+            )
+
+    all_events = []
+    section_duration = bars_per_section * BEATS_PER_BAR
+    for occurrence_index, section in enumerate(section_order):
+        events = (
+            final_events
+            if occurrence_index == len(section_order) - 1
+            else conditioned_sections[section]
+        )
+        section_start = occurrence_index * section_duration
+        bar_offset = occurrence_index * bars_per_section
+        for original_event in events:
+            event = deepcopy(original_event)
+            event[&quot;start&quot;] = original_event[&quot;start&quot;] + section_start
+            event[&quot;start_tick&quot;] = (
+                original_event[&quot;start_tick&quot;]
+                + int(section_start * TICKS_PER_BEAT)
+            )
+            event[&quot;measure_number&quot;] = (
+                original_event[&quot;measure_number&quot;] + bar_offset
+            )
+            event[&quot;section_start&quot;] = section_start
+            event[&quot;section&quot;] = section
+            all_events.append(event)
+
+    return all_events, len(section_order) * section_duration
+
+
+# ============================================================
+# VALIDATION
+# ============================================================
+
+def validate_melody(events, total_beats):
+
+    if not events:
+        raise ValueError(&quot;Generated melody is empty.&quot;)
+
+    events = sorted(events, key=lambda e: e[&quot;start&quot;])
+
+    previous_end = 0.0
+
+    for index, event in enumerate(events):
+
+        start = float(event[&quot;start&quot;])
+        duration = float(event[&quot;duration&quot;])
+        end = start + duration
+
+        if duration &lt;= 0:
+            raise ValueError(f&quot;Nonpositive duration: {event}&quot;)
+
+        if abs(start - previous_end) &gt; 0.0001:
+            raise ValueError(
+                f&quot;Gap or overlap at event {index}: &quot;
+                f&quot;expected {previous_end}, got {start}&quot;
+            )
+
+        if event[&quot;type&quot;] == &quot;note&quot;:
+
+            if event[&quot;pitch&quot;] is None:
+                raise ValueError(&quot;Note event has no pitch.&quot;)
+
+            if not MIN_PITCH &lt;= event[&quot;pitch&quot;] &lt;= MAX_PITCH:
+                raise ValueError(
+                    f&quot;Pitch outside range: {event['pitch']}&quot;
+                )
+
+        elif event[&quot;type&quot;] == &quot;rest&quot;:
+
+            if event[&quot;pitch&quot;] is not None:
+                raise ValueError(&quot;Rest event has a pitch.&quot;)
+
+        else:
+            raise ValueError(
+                f&quot;Unknown event type: {event['type']}&quot;
+            )
+
+        previous_end = end
+
+    if abs(previous_end - total_beats) &gt; 0.0001:
+        raise ValueError(
+            f&quot;Melody ends at {previous_end}, &quot;
+            f&quot;but progression ends at {total_beats}.&quot;
+        )
+
+    # Verify no simultaneous melody onsets.
+    onsets = [round(e[&quot;start&quot;], 6) for e in events]
+
+    if len(onsets) != len(set(onsets)):
+        raise ValueError(&quot;Duplicate melody event onsets detected.&quot;)
+
+    print(&quot;\nValidation passed:&quot;)
+    print(&quot; All events are sequential.&quot;)
+    print(&quot; No overlaps or gaps.&quot;)
+    print(&quot; No simultaneous melody notes.&quot;)
+    print(&quot; All pitches are within range.&quot;)
+    print(&quot; Total duration matches the chord progression.&quot;)
+
+
+# ============================================================
+# MIDI EXPORT
+# ============================================================
+
+
+def export_midi(
+    events,
+    comping_events,
+    bpm=120,
+    drum_events=None,
+    bass_events=None,
+):
+
+    score = stream.Score()
+    score.insert(0, tempo.MetronomeMark(number=bpm))
+    export_time_signature = meter.TimeSignature(&quot;4/4&quot;)
+
+    # --------------------------------------------------------
+    # TRACK 1: MELODY
+    # --------------------------------------------------------
+
+    melody_part = stream.Part()
+    melody_part.partName = &quot;Melody&quot;
+    melody_instrument = instrument.Piano()
+    melody_instrument.midiChannel = 0
+    melody_part.insert(0, melody_instrument)
+    melody_part.insert(0, export_time_signature)
+
+    melody_events = []
+
+    for event in events:
+        if (
+            melody_events
+            and event[&quot;type&quot;] == &quot;note&quot;
+            and melody_events[-1][&quot;type&quot;] == &quot;note&quot;
+            and event[&quot;pitch&quot;] == melody_events[-1][&quot;pitch&quot;]
+            and abs(
+                event[&quot;start&quot;]
+                - (
+                    melody_events[-1][&quot;start&quot;]
+                    + melody_events[-1][&quot;duration&quot;]
+                )
+            ) &lt; 0.0001
+        ):
+            merged_duration = (
+                event[&quot;start&quot;]
+                + event[&quot;duration&quot;]
+                - melody_events[-1][&quot;start&quot;]
+            )
+            if (
+                merged_duration
+                &lt;= RhythmGenerator.MAX_NOTE_DURATION_TICKS
+                / TICKS_PER_BEAT
+            ):
+                melody_events[-1][&quot;duration&quot;] = merged_duration
+                continue
+
+        melody_events.append(event.copy())
+
+    for event in melody_events:
+
+        if event[&quot;type&quot;] == &quot;rest&quot;:
+            obj = note.Rest(
+                quarterLength=event[&quot;duration&quot;]
+            )
+        else:
+            obj = note.Note(
+                event[&quot;pitch&quot;],
+                quarterLength=event[&quot;duration&quot;]
+            )
+            obj.volume.velocity = MELODY_VELOCITY
+
+        melody_part.insert(event[&quot;start&quot;], obj)
+
+    score.insert(0, melody_part)
+
+    if bass_events:
+        bass_part = stream.Part()
+        bass_part.partName = &quot;Acoustic Bass&quot;
+        bass_instrument = instrument.AcousticBass()
+        bass_instrument.midiChannel = 2
+        bass_part.insert(0, bass_instrument)
+        bass_part.insert(0, export_time_signature)
+        for event in bass_events:
+            bass_note = note.Note(
+                int(event[&quot;pitch&quot;]),
+                quarterLength=float(event[&quot;duration&quot;]),
+            )
+            bass_note.volume.velocity = int(
+                event.get(&quot;velocity&quot;, BASS_VELOCITY)
+            )
+            bass_part.insert(float(event[&quot;start&quot;]), bass_note)
+        score.insert(0, bass_part)
+
+    # --------------------------------------------------------
+    # TRACK 2: PIANO COMPING
+    # --------------------------------------------------------
+
+    if INCLUDE_CHORDS_IN_MIDI:
+
+        from music21 import chord as chord_module
+
+        comping_part = stream.Part()
+        comping_part.partName = &quot;Piano Comping&quot;
+        comping_instrument = instrument.Piano()
+        comping_instrument.midiChannel = 1
+        comping_part.insert(0, comping_instrument)
+        comping_part.insert(0, export_time_signature)
+
+        for event in comping_events:
+
+            pitches = event.get(&quot;pitches&quot;, [])
+
+            if not pitches:
+                continue
+
+            obj = chord_module.Chord(pitches)
+            obj.quarterLength = event[&quot;duration&quot;]
+            obj.volume.velocity = (
+                CHORD_CHANGE_VELOCITY
+                if event.get(&quot;is_forced_chord_change&quot;)
+                else COMPING_VELOCITY
+            )
+
+            comping_part.insert(event[&quot;start&quot;], obj)
+
+        score.insert(0, comping_part)
+
+    if drum_events:
+        drum_part = stream.Part()
+        drum_part.partName = &quot;Drums&quot;
+        drum_instrument = instrument.Percussion()
+        drum_instrument.midiChannel = 9
+        drum_part.insert(0, drum_instrument)
+        drum_part.insert(0, export_time_signature)
+
+        for event in drum_events:
+            obj = note.Note(
+                int(event[&quot;pitch&quot;]),
+                quarterLength=float(event.get(&quot;duration&quot;, DRUM_NOTE_LENGTH)),
+            )
+            obj.volume.velocity = int(event[&quot;velocity&quot;])
+            drum_part.insert(float(event[&quot;start&quot;]), obj)
+
+        score.insert(0, drum_part)
+
+    score.write(&quot;midi&quot;, fp=str(OUTPUT_MIDI))
+    separate_midi_part_channels(OUTPUT_MIDI)
+
+    print(&quot;\nMIDI exported:&quot;)
+    print(&quot; Melody track: Yes&quot;)
+    print(
+        &quot; Piano comping track:&quot;,
+        &quot;Yes&quot; if INCLUDE_CHORDS_IN_MIDI else &quot;No&quot;
+    )
+    print(&quot; Bass track:&quot;, &quot;Yes&quot; if bass_events else &quot;No&quot;)
+    print(&quot; Drum track:&quot;, &quot;Yes&quot; if drum_events else &quot;No&quot;)
+
+
+# ============================================================
+# SUMMARY
+# ============================================================
+
+def print_summary(events, section_order, total_beats):
+
+    notes = [
+        event for event in events
+        if event[&quot;type&quot;] == &quot;note&quot;
+    ]
+
+    rests = [
+        event for event in events
+        if event[&quot;type&quot;] == &quot;rest&quot;
+    ]
+
+    durations = Counter(
+        (
+            event[&quot;type&quot;],
+            event[&quot;duration&quot;]
+        )
+        for event in events
+    )
+
+    print(&quot;\n========== GENERATION SUMMARY ==========&quot;)
+
+    print(&quot;Form:&quot;, &quot; &quot;.join(section_order))
+    print(f&quot;Total length: {total_beats:.2f} beats&quot;)
+    print(&quot;Total events:&quot;, len(events))
+    print(&quot;Notes:&quot;, len(notes))
+    print(&quot;Rests:&quot;, len(rests))
+
+    print(
+        f&quot;Note percentage: &quot;
+        f&quot;{len(notes) / len(events) * 100:.1f}%&quot;
+    )
+
+    print(
+        f&quot;Rest percentage: &quot;
+        f&quot;{len(rests) / len(events) * 100:.1f}%&quot;
+    )
+
+    print(&quot;\nGenerated rhythmic events:&quot;)
+
+    for (event_type, duration), count in durations.most_common():
+
+        print(
+            f&quot; {event_type} {duration:.3f} beats: {count}&quot;
+        )
+
+    print(&quot;========================================&quot;)
+
+
+# ============================================================
+# MAIN
+# ============================================================
+
+
+def export_solo_midi(solo_events, comping_events, bpm=120, chorus_beats=128):
+    return solo_exports.export_solo_midi(solo_events, comping_events, bpm,
+        chorus_beats, output_path=OUTPUT_SOLOS_MIDI)
+
+def export_individual_solo_midis(solo_events, bpm=120, output_paths=None):
+    return solo_exports.export_individual_solo_midis(solo_events, bpm,
+        output_paths=output_paths or OUTPUT_INDIVIDUAL_SOLO_MIDIS)
+
+def export_alternating_performance_midi(performance, bpm=120):
+    return solo_exports.export_alternating_performance_midi(performance, bpm,
+        output_path=OUTPUT_COMBINED_PERFORMANCE_MIDI)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description=&quot;Generate a jazz chorus with melody and piano backing.&quot;
+    )
+    parser.add_argument(
+        &quot;--form&quot;,
+        choices=generate_chord_progression.AVAILABLE_FORMS,
+        default=generate_chord_progression.DEFAULT_FORM,
+        help=&quot;Chorus form (default: AABA).&quot;,
+    )
+    parser.add_argument(
+        &quot;--seed&quot;,
+        type=int,
+        default=RANDOM_SEED,
+        help=&quot;Random seed for repeatable output.&quot;,
+    )
+    parser.add_argument(
+        &quot;--bpm&quot;,
+        type=int,
+        default=generate_chord_progression.TEMPO_BPM,
+        help=&quot;Tempo in quarter notes per minute.&quot;,
+    )
+    parser.add_argument(
+        &quot;--feel&quot;,
+        choices=(&quot;auto&quot;, &quot;swing&quot;, &quot;straight&quot;),
+        default=&quot;auto&quot;,
+        help=&quot;Choose one feel for the whole chorus (default: weighted from training songs).&quot;,
+    )
+    parser.add_argument(
+        &quot;--key&quot;,
+        default=&quot;auto&quot;,
+        help=(
+            &quot;Tonal center (for example C, F#, or 'Bb minor'). &quot;
+            &quot;Defaults to inference from the generated chord progression.&quot;
+        ),
+    )
+    parser.add_argument(
+        &quot;--no-solos&quot;,
+        action=&quot;store_true&quot;,
+        help=&quot;Keep the full lead melody without generated horn solo passages.&quot;,
+    )
+    args = parser.parse_args(argv)
+    OUTPUT_JSON.parent.mkdir(parents=True, exist_ok=True)
+    if not args.no_solos:
+        OUTPUT_SOLOS_JSON.parent.mkdir(parents=True, exist_ok=True)
+    if args.bpm &lt;= 0:
+        parser.error(&quot;--bpm must be a positive integer.&quot;)
+
+    if args.seed is not None:
+        random.seed(args.seed)
+    generate_chord_progression.TEMPO_BPM = args.bpm
+
+    print(&quot;Loading melody model...&quot;)
+    melody_model = load_json(MELODY_MODEL_FILE)
+
+    print(&quot;Loading rhythm model...&quot;)
+    rhythm_model = load_json(RHYTHM_MODEL_FILE)
+
+    print(&quot;Loading chord model...&quot;)
+    chord_model = load_json(generate_chord_progression.MODEL_FILE)
+    if &quot;joint_transition_counts&quot; not in chord_model:
+        raise ValueError(
+            &quot;The chord model does not contain joint transition data. &quot;
+            &quot;Run train_chord_markov.py first.&quot;
+        )
+
+    print(&quot;Loading comping model...&quot;)
+    comping_model = load_json(COMPING_MODEL_FILE)
+
+    rhythm_generator = RhythmGenerator(rhythm_model)
+    rhythmic_feel = choose_rhythmic_feel(rhythm_model, args.feel)
+    rhythm_generator.set_feel(rhythmic_feel)
+    pitch_generator = PitchGenerator(melody_model)
+    comping_generator = CompingGenerator(comping_model)
+
+    print(&quot;\nRhythm vocabulary:&quot;, len(rhythm_generator.vocabulary))
+    print(&quot;Selected rhythmic feel:&quot;, rhythmic_feel)
+    print(&quot;Melody pitch range:&quot;, MIN_PITCH, &quot;-&quot;, MAX_PITCH)
+
+    form = args.form or generate_chord_progression.choose_form()
+    events, section_order, total_beats, melody_sections = generate_complete_melody(
+        rhythm_generator,
+        pitch_generator,
+        form,
+        generate_chord_progression.BARS_PER_SECTION
+    )
+
+    print(&quot;\nGenerating harmony to support the melody...&quot;)
+    progression = generate_chord_progression.generate_progression(
+        chord_model,
+        form=form,
+        melody_sections=melody_sections
+    )
+    tonal_center, key_pitch_classes = resolve_tonal_center(
+        args.key,
+        progression,
+        section_order,
+    )
+    print(&quot;Selected tonal center:&quot;, tonal_center)
+    events, total_beats = condition_melody_on_harmony(
+        melody_sections,
+        section_order,
+        progression,
+        pitch_generator,
+        generate_chord_progression.BARS_PER_SECTION,
+        key_pitch_classes=key_pitch_classes,
+    )
+    solo_events = {name: [] for name in SOLO_INSTRUMENTS}
+    if not args.no_solos:
+        solo_events = generate_solo_events(
+            events,
+            progression,
+            section_order,
+            generate_chord_progression.BARS_PER_SECTION,
+            rhythm_generator,
+            pitch_generator,
+            key_pitch_classes=key_pitch_classes,
+            seed=args.seed,
+        )
+
+    bass_events = generate_bassline(
+        progression,
+        section_order,
+        generate_chord_progression.BARS_PER_SECTION,
+        total_beats,
+    )
+    generate_chord_progression.print_progression(progression)
+    generate_chord_progression.export_json(progression)
+    generate_chord_progression.export_midi(progression)
+
+    for event in events:
+        section_chords = progression[&quot;sections&quot;][event[&quot;section&quot;]]
+        local_start = event[&quot;start&quot;] - event[&quot;section_start&quot;]
+        chord_event = find_active_chord(section_chords, local_start)
+        event[&quot;active_chord&quot;] = (
+            f'{chord_event.get(&quot;root_name&quot;, &quot;&quot;)} '
+            f'{chord_event.get(&quot;quality&quot;, &quot;&quot;)}'.strip()
+            if chord_event else None
+        )
+
+    comping_events, comping_total_beats = (
+        comping_generator.generate_complete_comping(progression)
+    )
+
+    if abs(comping_total_beats - total_beats) &gt; 0.0001:
+        raise ValueError(
+            &quot;Comping duration does not match melody duration.&quot;
+        )
+
+    drum_events = generate_drum_events(
+        total_beats,
+        section_order,
+        generate_chord_progression.BARS_PER_SECTION,
+        rhythmic_feel,
+        seed=args.seed,
+        progression=progression,
+    )
+
+    validate_melody(events, total_beats)
+
+    output = {
+        &quot;description&quot;: (
+            &quot;Jazz chorus with chord-conditioned Markov melody, &quot;
+            &quot;Markov harmony, learned piano comping, and generated drums.&quot;
+        ),
+        &quot;form&quot;: progression.get(&quot;form&quot;),
+        &quot;feel&quot;: rhythmic_feel,
+        &quot;key&quot;: tonal_center,
+        &quot;section_order&quot;: section_order,
+        &quot;total_beats&quot;: total_beats,
+        &quot;ticks_per_beat&quot;: TICKS_PER_BEAT,
+        &quot;pitch_range&quot;: [MIN_PITCH, MAX_PITCH],
+        &quot;bass_events&quot;: bass_events,
+        &quot;drum_events&quot;: drum_events,
+        &quot;events&quot;: events
+    }
+ 
+    with open(OUTPUT_JSON, &quot;w&quot;, encoding=&quot;utf-8&quot;) as f:
+        json.dump(output, f, indent=4)
+
+    bass_output = {
+        &quot;description&quot;: (
+            &quot;Procedurally generated walking bassline using chord roots, &quot;
+            &quot;chord tones, and chromatic approaches.&quot;
+        ),
+        &quot;form&quot;: progression.get(&quot;form&quot;),
+        &quot;total_beats&quot;: total_beats,
+        &quot;pitch_range&quot;: [BASS_MIN_PITCH, BASS_MAX_PITCH],
+        &quot;events&quot;: bass_events,
+    }
+    with open(OUTPUT_BASS_JSON, &quot;w&quot;, encoding=&quot;utf-8&quot;) as f:
+        json.dump(bass_output, f, indent=4)
+
+    export_midi(
+        events,
+        comping_events,
+        progression.get(&quot;tempo&quot;, 120),
+        drum_events=drum_events,
+        bass_events=bass_events,
+    )
+
+    if not args.no_solos:
+        solo_output = {
+            &quot;description&quot;: (
+                &quot;Three consecutive 32-bar horn solos with independently &quot;
+                &quot;generated rhythms, instrument-specific phrasing, selected &quot;
+                &quot;melody quotes, and the same chord progression.&quot;
+            ),
+            &quot;form&quot;: progression.get(&quot;form&quot;),
+            &quot;feel&quot;: rhythmic_feel,
+            &quot;key&quot;: tonal_center,
+            &quot;chorus_bars&quot;: SOLO_CHORUS_BARS,
+            &quot;total_bars&quot;: SOLO_CHORUS_BARS * len(SOLO_INSTRUMENTS),
+            &quot;total_beats&quot;: total_beats * len(SOLO_INSTRUMENTS),
+            &quot;chorus_order&quot;: list(SOLO_INSTRUMENTS),
+            &quot;chord_progression&quot;: progression,
+            &quot;events&quot;: solo_events,
+        }
+        with open(OUTPUT_SOLOS_JSON, &quot;w&quot;, encoding=&quot;utf-8&quot;) as f:
+            json.dump(solo_output, f, indent=4)
+        export_solo_midi(
+            solo_events,
+            comping_events,
+            progression.get(&quot;tempo&quot;, 120),
+        )
+        export_individual_solo_midis(
+            solo_events,
+            progression.get(&quot;tempo&quot;, 120),
+        )
+        combined_performance = build_alternating_performance(
+            events,
+            solo_events,
+            comping_events,
+            bass_events=bass_events,
+            drum_events=drum_events,
+        )
+        combined_output = {
+            &quot;description&quot;: (
+                &quot;Alternating melody and horn solo choruses. All three horns &quot;
+                &quot;double the melody in their practical ranges during melody &quot;
+                &quot;choruses.&quot;
+            ),
+            &quot;form&quot;: progression.get(&quot;form&quot;),
+            &quot;feel&quot;: rhythmic_feel,
+            &quot;key&quot;: tonal_center,
+            &quot;chord_progression&quot;: progression,
+            **combined_performance,
+        }
+        with open(
+            OUTPUT_COMBINED_PERFORMANCE_JSON,
+            &quot;w&quot;,
+            encoding=&quot;utf-8&quot;,
+        ) as f:
+            json.dump(combined_output, f, indent=4)
+        export_alternating_performance_midi(
+            combined_performance,
+            progression.get(&quot;tempo&quot;, 120),
+        )
+
+    print_summary(events, section_order, total_beats)
+
+    comping_output = {
+        &quot;description&quot;: (
+            &quot;Generated piano comping using the trained &quot;
+            &quot;comping Markov model.&quot;
+        ),
+        &quot;form&quot;: progression.get(&quot;form&quot;),
+        &quot;feel&quot;: rhythmic_feel,
+        &quot;total_beats&quot;: comping_total_beats,
+        &quot;events&quot;: comping_events
+    }
+
+    with open(OUTPUT_COMPING_JSON, &quot;w&quot;, encoding=&quot;utf-8&quot;) as f:
+        json.dump(comping_output, f, indent=4)
+
+    print(&quot;\nComping attacks:&quot;, len(comping_events))
+    print(&quot;Comping JSON:&quot;, OUTPUT_COMPING_JSON.name)
+
+    print(&quot;\nFiles generated:&quot;)
+    print(&quot; &quot;, OUTPUT_JSON.name)
+    print(&quot; &quot;, OUTPUT_BASS_JSON.name)
+    print(&quot; &quot;, OUTPUT_COMPING_JSON.name)
+    print(&quot; &quot;, OUTPUT_MIDI.name)
+    if not args.no_solos:
+        print(&quot; &quot;, OUTPUT_SOLOS_JSON.name)
+        print(&quot; &quot;, OUTPUT_SOLOS_MIDI.name)
+        print(
+            &quot; &quot;,
+            *(path.name for path in OUTPUT_INDIVIDUAL_SOLO_MIDIS.values()),
+            sep=&quot;\n  &quot;,
+        )
+        print(&quot; &quot;, OUTPUT_COMBINED_PERFORMANCE_JSON.name)
+        print(&quot; &quot;, OUTPUT_COMBINED_PERFORMANCE_MIDI.name)
+
+
+if __name__ == &quot;__main__&quot;:
+    main()
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

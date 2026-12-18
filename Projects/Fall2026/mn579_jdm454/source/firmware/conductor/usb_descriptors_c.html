@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>usb_descriptors.c | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>usb_descriptors.c</h1>
+<p class="source-path"><code>firmware/conductor/usb_descriptors.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="usb_descriptors.c source"><code data-lang="c">
+/*
+ * usb_descriptors.c
+ * USB device identification and UAC2 stereo audio descriptors
+ * 
+ * 
+ * REFERENCES / CREDIT:
+ *  - TinyUSB documentation: https://docs.tinyusb.org/
+ *  - TinyUSB Audio Test Microphone example:
+ *    https://github.com/hathach/tinyusb/tree/master/examples/device/audio_test
+ *  - USB descriptor definitions and macros:
+ *    https://github.com/hathach/tinyusb/blob/master/src/device/usbd.h
+ *
+ * Adapted from TinyUSB's USB Audio Class 2.0 microphone
+ * example and descriptor definitions. The original example
+ * provides a reference for USB enumeration and audio
+ * interface configuration
+ * 
+ */
+
+#include &lt;string.h&gt;
+#include &quot;tusb.h&quot;
+#include &quot;usb_device_config.h&quot;
+
+// ========================================
+// === USB STRING DESCRIPTOR INDICES
+// ========================================
+enum {
+    STRID_LANGID = 0,
+    STRID_MANUFACTURER,
+    STRID_PRODUCT,
+    STRID_SERIAL,
+    STRID_COUNT
+};
+
+// ========================================
+// === DEVICE IDENTIFICATION
+//     Standard USB device descriptor;
+//     Requested by host (PC) during enumeration, before interface read
+// ========================================
+static const tusb_desc_device_t desc_device = {
+    .bLength            = sizeof(tusb_desc_device_t),   // STD descriptor length
+    .bDescriptorType    = TUSB_DESC_DEVICE,             // STD descriptor type
+    .bcdUSB             = 0x0200,                       // USB 2.0
+
+    // Class must support Audio Control &amp; Audio Streaming interfaces
+    .bDeviceClass       = TUSB_CLASS_MISC,
+    .bDeviceSubClass    = MISC_SUBCLASS_COMMON,     // Common class for Audio Control &amp; Streaming
+    .bDeviceProtocol    = MISC_PROTOCOL_IAD,        // Interface Association Descriptor (IAD)
+    .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
+
+    .idVendor           = USB_VID,
+    .idProduct          = USB_PID,
+    .bcdDevice          = USB_DEVICE_VERSION,
+
+    .iManufacturer      = STRID_MANUFACTURER,
+    .iProduct           = STRID_PRODUCT,
+    .iSerialNumber      = STRID_SERIAL,
+
+    .bNumConfigurations = 1
+};
+
+// Invoked when received GET DEVICE DESCRIPTOR
+// Application return pointer to descriptor
+uint8_t const * tud_descriptor_device_cb(void) {
+    return (uint8_t const *) &amp;desc_device;
+}
+
+// ========================================
+// === AUDIO INTERFACE CONFIGURATION
+//     Divided into two interfaces...
+//      (1) Audio Control (AC):
+//          Describes audio topology, clock, &amp; terminals
+//      (2) Audio Streaming (AS):
+//          Describes actual PCM format &amp; USB endpoint
+// ========================================
+enum {
+    ITF_NUM_AUDIO_CONTROL   = USB_AUDIO_CONTROL_ITF,
+    ITF_NUM_AUDIO_STREAMING = USB_AUDIO_STREAMING_ITF,
+    ITF_NUM_CDC_CONTROL     = USB_CDC_CONTROL_ITF,
+    ITF_NUM_CDC_DATA        = USB_CDC_DATA_ITF,
+    ITF_NUM_TOTAL
+};
+
+// ========================================
+// === DESCRIPTOR LENGTH CALCULATIONS
+// ========================================
+// Audio Control descriptor length (sum of all AC sub-descriptors)
+// { clock source + input terminal + output terminal }
+#define AUDIO_AC_TOTAL_LEN ( \
+    TUD_AUDIO_DESC_CLK_SRC_LEN + \
+    TUD_AUDIO_DESC_INPUT_TERM_LEN + \
+    TUD_AUDIO_DESC_OUTPUT_TERM_LEN)
+
+// Complete UAC2 function descriptor length
+// { IAD + AC + AS + AS-ISO }
+#define AUDIO_FUNCTION_DESC_LEN ( \
+    TUD_AUDIO_DESC_IAD_LEN + \
+    TUD_AUDIO_DESC_STD_AC_LEN + \
+    TUD_AUDIO_DESC_CS_AC_LEN + \
+    AUDIO_AC_TOTAL_LEN + \
+    2 * TUD_AUDIO_DESC_STD_AS_INT_LEN + \
+    TUD_AUDIO_DESC_CS_AS_INT_LEN + \
+    TUD_AUDIO_DESC_TYPE_I_FORMAT_LEN + \
+    TUD_AUDIO_DESC_STD_AS_ISO_EP_LEN + \
+    TUD_AUDIO_DESC_CS_AS_ISO_EP_LEN)
+
+// Entire USB config. descriptor length
+#define CONFIG_TOTAL_LEN ( \
+    TUD_CONFIG_DESC_LEN + \
+    AUDIO_FUNCTION_DESC_LEN + \
+    TUD_CDC_DESC_LEN)
+
+// ========================================
+// === CONFIGURATION DESCRIPTOR
+//     - Describes interfaces &amp; endpoints available 
+//       to host after selecting the device config
+// ========================================
+static const uint8_t desc_configuration[] = {
+    TUD_CONFIG_DESCRIPTOR(
+        USB_CONFIG_NUMBER,      // Config. #
+        ITF_NUM_TOTAL,          // Interface count
+        0,                      // String index
+        CONFIG_TOTAL_LEN,       // Total length
+        0x00,                   // Attribute
+        USB_CONFIG_POWER_MA     // Power (mA)
+    ),
+
+    // IAD groups AC &amp; AS 
+    // (start at interface 0, span 2, no endpoints)
+    TUD_AUDIO_DESC_IAD(ITF_NUM_AUDIO_CONTROL, 2, 0),
+
+    // Standard AC interface descriptor 
+    // (interface 0, alt 0, no endpoints)
+    TUD_AUDIO_DESC_STD_AC(ITF_NUM_AUDIO_CONTROL, 0, 0),
+    TUD_AUDIO_DESC_CS_AC(0x0200, AUDIO_FUNC_MICROPHONE, AUDIO_AC_TOTAL_LEN, 0),
+
+    // Fixed 48 kHz clock source
+    TUD_AUDIO_DESC_CLK_SRC(
+        USB_AUDIO_CLOCK_ID,                                     // CLK src ID
+        AUDIO_CLOCK_SOURCE_ATT_INT_FIX_CLK,                     // CLK src attr (internal, fixed)
+        (AUDIO_CTRL_R &lt;&lt; AUDIO_CLOCK_SOURCE_CTRL_CLK_FRQ_POS) |
+        (AUDIO_CTRL_R &lt;&lt; AUDIO_CLOCK_SOURCE_CTRL_CLK_VAL_POS),  // CLK frq/valid ctrl (read-only)
+        USB_AUDIO_INPUT_TERM_ID,                                // Terminal ID (CLK src input)
+        0                                                       // No association
+    ),
+
+    // Stereo input terminal
+    TUD_AUDIO_DESC_INPUT_TERM(
+        USB_AUDIO_INPUT_TERM_ID,            // IN-term ID
+        AUDIO_TERM_TYPE_IN_GENERIC_MIC,     // IN-term type (microphone)
+        0,                                  // No association
+        USB_AUDIO_CLOCK_ID,                 // CLK src ID
+        AUDIO_OUTPUT_CHANNELS,              // Stereo channels
+        USB_AUDIO_CHANNEL_CONFIG,           // Channel config (L / R)
+        0,                                  // No channel names
+        0,                                  // No controls
+        0                                   // No string index
+    ),
+
+    // USB streaming output terminal
+    TUD_AUDIO_DESC_OUTPUT_TERM(
+        USB_AUDIO_OUTPUT_TERM_ID,           // OUT-term ID
+        AUDIO_TERM_TYPE_USB_STREAMING,      // OUT-term type (USB streaming)
+        0,                                  // No association
+        USB_AUDIO_INPUT_TERM_ID,            // Src ID (stereo IN-term)
+        USB_AUDIO_CLOCK_ID,                 // CLK src ID
+        0,                                  // No controls
+        0                                   // No string index
+    ),
+
+    // Alternate Setting 0 (Streaming Interface)
+    // [INACTIVE] No bandwidth allocated (not streaming)
+    TUD_AUDIO_DESC_STD_AS_INT(
+        ITF_NUM_AUDIO_STREAMING,
+        USB_AUDIO_ALT_INACTIVE,
+        0,
+        0
+    ),
+
+    // Alternate Setting 1 (Streaming Interface)
+    // [ACTIVE] One isochronous IN endpoint
+    TUD_AUDIO_DESC_STD_AS_INT(
+        ITF_NUM_AUDIO_STREAMING,
+        USB_AUDIO_ALT_ACTIVE,
+        1,  // number of active endpoints
+        0
+    ),
+
+    // Stereo PCM streaming format
+    TUD_AUDIO_DESC_CS_AS_INT(
+        USB_AUDIO_OUTPUT_TERM_ID,         // Terminal ID (OUT-term)
+        AUDIO_CTRL_NONE,                  // No controls
+        AUDIO_FORMAT_TYPE_I,              // Format type I (PCM)
+        AUDIO_DATA_FORMAT_TYPE_I_PCM,     // PCM data format
+        AUDIO_OUTPUT_CHANNELS,            // Stereo channels
+        USB_AUDIO_CHANNEL_CONFIG,         // Channel config (L / R)
+        0                                 // No string index
+    ),
+
+    // Signed 16-bit PCM samples
+    TUD_AUDIO_DESC_TYPE_I_FORMAT(
+        CFG_TUD_AUDIO_FUNC_1_N_BYTES_PER_SAMPLE_TX,
+        AUDIO_SAMPLE_BITS
+    ),
+
+    // Isochronous audio data endpoint
+    TUD_AUDIO_DESC_STD_AS_ISO_EP(
+        USB_AUDIO_EP_IN,                    // 0x81 (endpoint 1, IN)
+        TUSB_XFER_ISOCHRONOUS |
+        TUSB_ISO_EP_ATT_ASYNCHRONOUS |
+        TUSB_ISO_EP_ATT_DATA,               // EP synchronization type
+        CFG_TUD_AUDIO_EP_SZ_IN,             // Max packet size accepted
+        1                                   // transfer every 1ms
+    ),
+
+    TUD_AUDIO_DESC_CS_AS_ISO_EP(
+        AUDIO_CS_AS_ISO_DATA_EP_ATT_NON_MAX_PACKETS_OK,
+        AUDIO_CTRL_NONE,
+        AUDIO_CS_AS_ISO_DATA_EP_LOCK_DELAY_UNIT_UNDEFINED,
+        0
+    ),
+
+    // === CDC SERIAL INTERFACE ===
+    // Bidirectional host control alongside UAC2
+    TUD_CDC_DESCRIPTOR(
+        ITF_NUM_CDC_CONTROL,
+        0,
+        USB_CDC_EP_NOTIFICATION,
+        USB_CDC_EP_NOTIFICATION_SZ,
+        USB_CDC_EP_OUT,
+        USB_CDC_EP_IN,
+        USB_CDC_EP_DATA_SZ
+    )
+};
+
+// ========================================
+// === DESCRIPTOR SIZE VERIFICATION
+// ========================================
+// Verify descriptor byte array matches total length advertised to host (PC)
+_Static_assert(
+    sizeof(desc_configuration) == CONFIG_TOTAL_LEN,
+    &quot;Incorrect USB configuration descriptor size&quot;
+);
+
+_Static_assert(
+    AUDIO_FUNCTION_DESC_LEN == CFG_TUD_AUDIO_FUNC_1_DESC_LEN,
+    &quot;Audio function descriptor length mismatch&quot;
+);
+
+// Called when host requests configuration
+uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
+    (void)index;
+    return desc_configuration;
+}
+
+// ========================================
+// === STRING DESCRIPTORS
+// === (human readable information)
+// ========================================
+static const char *string_desc[] = {
+    NULL,
+    &quot;Pocket Artificial IntelliJazz&quot;,
+    &quot;pAI Stereo&quot;,
+    &quot;PAI-001&quot;
+};
+
+static uint16_t desc_string[32];
+
+// Invoked when received GET STRING DESCRIPTOR request
+// Application return pointer to descriptor, whose contents must exist long enough for transfer to complete
+uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
+    (void)langid;
+
+    if (index == STRID_LANGID) {
+        desc_string[1] = 0x0409;
+        desc_string[0] = (TUSB_DESC_STRING &lt;&lt; 8) | 4;
+        return desc_string;
+    }
+
+    if (index &gt;= STRID_COUNT) return NULL;
+
+    const char *str = string_desc[index];
+    size_t length = strlen(str);
+
+    if (length &gt; 31) length = 31;
+
+    for (size_t i = 0; i &lt; length; i++) {
+        desc_string[i + 1] = (uint16_t)str[i];
+    }
+
+    desc_string[0] = (TUSB_DESC_STRING &lt;&lt; 8) | (2 * length + 2);
+    return desc_string;
+}
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

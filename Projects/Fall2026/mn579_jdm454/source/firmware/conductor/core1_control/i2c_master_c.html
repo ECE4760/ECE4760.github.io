@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>i2c_master.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>i2c_master.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/i2c_master.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="i2c_master.c source"><code data-lang="c">/*
+ * i2c_master.c
+ *
+ * Conductor I2C master...
+ *  - Initializes shared control bus
+ *  - Maps instrument IDs to secondary addresses
+ *  - Serializes &amp; transmits protocol packets
+ *  - Uses bounded TX timeouts
+ * 
+ * USE PRODCEDURE...
+ *  (1) Conductor constructs packer: 
+ *      i2c_packet_t packet = {...}
+ *  (2) Send to instrument:
+ *      i2c_master_result_t result = {...}
+ * 
+ */
+
+#include &quot;i2c_master.h&quot;
+#include &quot;performance_state.h&quot;
+#include &lt;string.h&gt;
+#include &quot;pico/stdlib.h&quot;
+#include &quot;hardware/i2c.h&quot;
+#include &quot;conductor_config.h&quot;
+
+// ========================================
+// === I2C CONFIGURATION
+// ========================================
+#define I2C_BAUD_RATE           100000
+#define I2C_TX_TIMEOUT_US       10000
+#define I2C_RESPONSE_TIMEOUT_US 100000
+
+// ========================================
+// === INITIALIZATION
+// ========================================
+void i2c_master_init(void) {
+    // Initialize conductor as I2C master
+    i2c_init(AGENT_I2C_PORT, I2C_BAUD_RATE);
+
+    // Assign SDA / SCL pins
+    gpio_set_function(AGENT_PIN_SDA, GPIO_FUNC_I2C);
+    gpio_set_function(AGENT_PIN_SCL, GPIO_FUNC_I2C);
+}
+
+// ========================================
+// === TX PROTOCOL PACKET
+// ========================================
+i2c_master_result_t i2c_master_send_packet(
+    instrument_id_t instrument,
+    const i2c_packet_t *packet
+) {
+    // === VALIDATE INPUTS ===
+    if (packet == NULL) {
+        return I2C_MASTER_INVALID_ARGUMENT;
+    }
+
+    // Resolve instrument's unique secondary address
+    uint8_t address;
+    if (!i2c_agent_address(instrument, &amp;address)) {
+        return I2C_MASTER_INVALID_ARGUMENT;
+    }
+
+    // Verify protocol version &amp; payload size
+    if (!i2c_packet_valid(packet)) {
+        return I2C_MASTER_INVALID_PACKET;
+    }
+
+    // === SERIALIZE PACKET ===
+    uint8_t buffer[I2C_MAX_PACKET_SIZE];
+    buffer[0] = packet-&gt;version;
+    buffer[1] = packet-&gt;command;
+    buffer[2] = packet-&gt;sequence;
+    buffer[3] = packet-&gt;length;
+
+    // Copy only valid payload bytes
+    for (uint8_t i = 0; i &lt; packet-&gt;length; i++) {
+        buffer[I2C_HEADER_SIZE + i] = packet-&gt;payload[i];
+    }
+
+    // Actual TX size excludes unused payload bytes
+    uint32_t packet_size = I2C_HEADER_SIZE + packet-&gt;length;
+
+    // === TX TO AGENT ===
+    int written = i2c_write_timeout_us(
+        AGENT_I2C_PORT,
+        address,
+        buffer,
+        packet_size,
+        false,                  // STOP after transaction
+        I2C_TX_TIMEOUT_US
+    );
+
+    // === EVALUATE RESULT ===
+    if (written == PICO_ERROR_TIMEOUT) {
+        return I2C_MASTER_TIMEOUT;
+    }
+
+    if ((written &lt; 0) || (uint32_t)written != packet_size) {
+        return I2C_MASTER_TRANSMISSION_ERROR;
+    }
+
+    return I2C_MASTER_OK;
+}
+
+// ========================================
+// === COMMAND SEQUENCE
+// ========================================
+static uint8_t next_sequence = 0;
+
+// ========================================
+// === COMMAND / RESPONSE EXCHANGE
+// ========================================
+static i2c_master_result_t i2c_master_exchange(
+    instrument_id_t instrument,
+    const i2c_packet_t *packet,
+    uint8_t expected_command,
+    uint8_t *response,
+    uint8_t response_size
+) {
+    uint8_t address;
+    if (!i2c_agent_address(instrument, &amp;address)) {
+        return I2C_MASTER_INVALID_ARGUMENT;
+    }
+
+    // Send command once
+    i2c_master_result_t result = i2c_master_send_packet(instrument, packet);
+    if (result != I2C_MASTER_OK) { return result; }
+
+    uint64_t start_time = time_us_64();
+    // Wait until command processing complete
+    uint32_t timeout_us=packet-&gt;command==CMD_CONTEXT_END ? 1000000u : I2C_RESPONSE_TIMEOUT_US;
+    while ((time_us_64() - start_time) &lt; timeout_us) {
+        sleep_us(500);
+
+        // Read response from agent
+        int received = i2c_read_timeout_us(
+            AGENT_I2C_PORT,     // I2C port
+            address,            // secondary address
+            response,           // destination buffer
+            response_size,      // # of bytes to read
+            false,              // STOP after transaction
+            I2C_TX_TIMEOUT_US   // timeout for each read attempt
+        );
+
+        if (received == PICO_ERROR_TIMEOUT) {
+            return I2C_MASTER_TIMEOUT;
+        }
+        if (received != response_size) {
+            return I2C_MASTER_TRANSMISSION_ERROR;
+        }
+
+        // Verify response version &amp; sequence
+        if ((response[0] != I2C_PROTOCOL_VERSION) ||
+            (response[2] != packet-&gt;sequence)) {
+            continue;
+        }
+
+        // === ACK / NACK RESPONSE ===
+        if ((response[1] == CMD_ACK) ||
+            (response[1] == CMD_NACK)) {
+            // Verify response payload &amp; command
+            if ((response[3] != I2C_ACK_PAYLOAD_SIZE) ||
+                (response[4] != packet-&gt;command) ||
+                (response[6] != (uint8_t)instrument)) {
+                return I2C_MASTER_INVALID_RESPONSE;
+            }
+            // Check for NACK result
+            if (response[1] == CMD_NACK) {
+                // Agent still processing command
+                if (response[5] == I2C_RESULT_BUSY) {
+                    continue;
+                }
+
+                return I2C_MASTER_COMMAND_REJECTED;
+            }
+            // Verify ACK result
+            if ((expected_command != CMD_ACK) ||
+                (response[5] != I2C_RESULT_OK)) {
+                return I2C_MASTER_INVALID_RESPONSE;
+            }
+
+            return I2C_MASTER_OK;
+        }
+
+        // === STATUS RESPONSE ===
+        if ((expected_command == CMD_STATUS) &amp;&amp;
+            (response[1] == CMD_STATUS)) {
+            // Verify response payload &amp; instrument
+            if ((response[3] != I2C_STATUS_PAYLOAD_SIZE) ||
+                (response[4] != (uint8_t)instrument)) {
+                return I2C_MASTER_INVALID_RESPONSE;
+            }
+
+            return I2C_MASTER_OK;           // valid status response
+        }
+        return I2C_MASTER_INVALID_RESPONSE; // unexpected response type
+    }
+    return I2C_MASTER_TIMEOUT;              // timeout waiting for response
+}
+
+// ========================================
+// === SEND ACKNOWLEDGED COMMAND
+// ========================================
+i2c_master_result_t i2c_master_command(
+    instrument_id_t instrument,
+    const i2c_packet_t *packet
+) {
+    uint8_t response[I2C_ACK_RESPONSE_SIZE];
+    return i2c_master_exchange(
+        instrument,
+        packet,
+        CMD_ACK,
+        response,
+        sizeof(response)
+    );
+}
+
+
+// ========================================
+// === PING
+// ========================================
+i2c_master_result_t i2c_master_ping(
+    instrument_id_t instrument
+) {
+    i2c_packet_t packet = {
+        .version = I2C_PROTOCOL_VERSION,
+        .command = CMD_PING,
+        .sequence = next_sequence++,
+        .length = 0,
+    };
+    
+    return i2c_master_command(instrument, &amp;packet);
+}
+
+// ========================================
+// === GET AGENT STATUS
+// ========================================
+i2c_master_result_t i2c_master_get_status(
+    instrument_id_t instrument,
+    i2c_agent_status_t *status
+) {
+    // Validate status pointer
+    if (status == NULL) {
+        return I2C_MASTER_INVALID_ARGUMENT;
+    }
+
+    // Prepare status request packet
+    i2c_packet_t packet = {
+        .version = I2C_PROTOCOL_VERSION,
+        .command = CMD_GET_STATUS,
+        .sequence = next_sequence++,
+        .length = 0
+    };
+
+    // Exchange command &amp; await response
+    uint8_t response[I2C_STATUS_RESPONSE_SIZE];
+    i2c_master_result_t result =
+        i2c_master_exchange(
+            instrument,
+            &amp;packet,
+            CMD_STATUS,
+            response,
+            sizeof(response)
+        );
+
+    if (result != I2C_MASTER_OK) { return result; }
+
+    if (response[5] &gt; AGENT_STATUS_ERROR) {
+        return I2C_MASTER_INVALID_RESPONSE;
+    }
+
+    status-&gt;status = (agent_status_t)response[5];
+    memcpy(&amp;status-&gt;head_id, &amp;response[6], 2);
+    memcpy(&amp;status-&gt;received_events, &amp;response[8], 2);
+
+    return I2C_MASTER_OK;
+}
+
+// ========================================
+// === LOAD INSTRUMENT HEAD
+// ========================================
+i2c_master_result_t i2c_master_load_head(
+    const head_track_t *track,
+    uint16_t head_id,
+    uint32_t duration_ticks
+) {
+    // Validate track metadata
+    if ((track == NULL) ||
+        (duration_ticks == 0) ||
+        (track-&gt;event_count &gt; HEAD_MAX_EVENTS_PER_TRACK) ||
+        (track-&gt;event_count % 2 != 0) ||
+        ((track-&gt;event_count &gt; 0) &amp;&amp;
+         (track-&gt;events == NULL))) {
+
+        return I2C_MASTER_INVALID_ARGUMENT;
+    }
+
+    instrument_id_t instrument = track-&gt;instrument;
+
+    i2c_packet_t packet = { 
+        .version = I2C_PROTOCOL_VERSION 
+    };
+
+    i2c_master_result_t result;
+
+    // === LOAD BEGIN ===
+    packet.command = CMD_LOAD_BEGIN;
+    packet.sequence = next_sequence++;
+    packet.length = I2C_LOAD_BEGIN_SIZE;
+
+    memcpy(&amp;packet.payload[0], &amp;head_id, 2);
+    memcpy(&amp;packet.payload[2], &amp;duration_ticks, 4);
+    memcpy(&amp;packet.payload[6], &amp;track-&gt;event_count, 2);
+
+    result = i2c_master_command(instrument, &amp;packet);
+
+    if (result != I2C_MASTER_OK) {
+        return result;
+    }
+
+    // === LOAD DATA ===
+    // Maximum complete events per packet
+    const uint16_t events_per_packet =
+        (I2C_MAX_PAYLOAD - I2C_LOAD_INDEX_SIZE) / sizeof(head_event_t);
+
+    uint16_t event_index = 0;
+    while (event_index &lt; track-&gt;event_count) {
+        if (performance_state_get() == SYSTEM_STATE_STOPPING) {
+            return I2C_MASTER_TRANSFER_ERROR;
+        }
+        uint16_t remaining = track-&gt;event_count - event_index;
+        uint16_t event_count = (remaining &gt; events_per_packet) 
+                                ? events_per_packet : remaining;
+
+        // Total data size in bytes
+        uint16_t data_size = event_count * sizeof(head_event_t);
+
+        // Prepare packet with index &amp; event data
+        packet.command = CMD_LOAD_DATA;
+        packet.sequence = next_sequence++;
+        packet.length = I2C_LOAD_INDEX_SIZE + data_size;
+
+        // Copy index &amp; complete musical events
+        memcpy(packet.payload, &amp;event_index, I2C_LOAD_INDEX_SIZE);
+        memcpy(
+            &amp;packet.payload[I2C_LOAD_INDEX_SIZE],
+            &amp;track-&gt;events[event_index],
+            data_size
+        );
+
+        result = i2c_master_command(instrument, &amp;packet);
+        if (result != I2C_MASTER_OK) {
+            return result;
+        }
+
+        event_index += event_count;
+    }
+
+    // === LOAD END ===
+    // Prepare packet with index &amp; event data
+    packet.command = CMD_LOAD_END;
+    packet.sequence = next_sequence++;
+    packet.length = I2C_LOAD_END_SIZE;
+
+    memcpy(packet.payload, &amp;head_id, 2);
+
+    result = i2c_master_command(instrument, &amp;packet);
+    if (result != I2C_MASTER_OK) {
+        return result;
+    }
+
+    // === VERIFY READINESS ===
+    i2c_agent_status_t status;
+
+    result = i2c_master_get_status(instrument, &amp;status);
+    if (result != I2C_MASTER_OK) {
+        return result;
+    }
+
+    if ((status.status != AGENT_STATUS_READY) ||
+        (status.head_id != head_id) ||
+        (status.received_events != track-&gt;event_count)) {
+
+        return I2C_MASTER_TRANSFER_ERROR;
+    }
+
+    return I2C_MASTER_OK;
+}
+
+// ========================================
+// === START PLAYBACK
+// ========================================
+i2c_master_result_t i2c_master_start_at(
+    instrument_id_t instrument,
+    uint64_t origin_sample,
+    uint16_t tempo_bpm
+) {
+    if (tempo_bpm == 0) {
+        return I2C_MASTER_INVALID_ARGUMENT;
+    }
+
+    i2c_packet_t packet = {
+        .version = I2C_PROTOCOL_VERSION,
+        .command = CMD_START_AT,
+        .sequence = next_sequence++,
+        .length = I2C_START_AT_SIZE
+    };
+
+    memcpy(&amp;packet.payload[0], &amp;origin_sample, 8);
+    memcpy(&amp;packet.payload[8], &amp;tempo_bpm, 2);
+
+    return i2c_master_command(instrument, &amp;packet);
+}
+
+// ========================================
+// === PREPARE NEXT SECTION
+// ========================================
+i2c_master_result_t i2c_master_prepare_section(
+    instrument_id_t instrument,
+    uint64_t origin_sample,
+    agent_mode_t mode
+) {
+    i2c_packet_t packet = {
+        .version = I2C_PROTOCOL_VERSION,
+        .command = CMD_PREPARE_SECTION,
+        .sequence = next_sequence++,
+        .length = I2C_PREPARE_SECTION_SIZE
+    };
+
+    memcpy(packet.payload, &amp;origin_sample, 8);
+    packet.payload[8] = (uint8_t)mode;
+
+    return i2c_master_command(instrument, &amp;packet);
+}
+
+i2c_master_result_t i2c_master_load_solo_context(instrument_id_t instrument,
+    const chord_progression_t *progression, uint32_t seed, uint16_t key_mask,
+    music_feel_t feel) {
+    if (!progression || !progression-&gt;chords || !progression-&gt;chord_count ||
+        progression-&gt;chord_count&gt;CHORD_PROGRESSION_MAX_CHORDS) return I2C_MASTER_INVALID_ARGUMENT;
+    i2c_packet_t packet={.version=I2C_PROTOCOL_VERSION,.command=CMD_SET_CONTEXT,
+        .sequence=next_sequence++,.length=9};
+    memcpy(packet.payload,&amp;seed,4); memcpy(packet.payload+4,&amp;key_mask,2);
+    packet.payload[6]=(uint8_t)feel;
+    memcpy(packet.payload+7,&amp;progression-&gt;chord_count,2);
+    i2c_master_result_t result=i2c_master_command(instrument,&amp;packet);
+    if (result != I2C_MASTER_OK) return result;
+    for (uint16_t index=0;index&lt;progression-&gt;chord_count;) {
+        if (performance_state_get()==SYSTEM_STATE_STOPPING) return I2C_MASTER_TRANSFER_ERROR;
+        uint16_t count=progression-&gt;chord_count-index;
+        if (count&gt;3) count=3;
+        packet.command=CMD_CONTEXT_CHORDS; packet.sequence=next_sequence++;
+        packet.length=2+9*count;
+        memcpy(packet.payload,&amp;index,2);
+        for (uint16_t i=0;i&lt;count;i++) {
+            const chord_t *chord=&amp;progression-&gt;chords[index+i];
+            if (chord-&gt;duration_ticks&gt;UINT16_MAX) return I2C_MASTER_INVALID_ARGUMENT;
+            uint8_t *data=packet.payload+2+9*i;
+            uint16_t duration=(uint16_t)chord-&gt;duration_ticks;
+            memcpy(data,&amp;chord-&gt;start_tick,4); memcpy(data+4,&amp;duration,2);
+            memcpy(data+6,&amp;chord-&gt;pitch_mask,2); data[8]=chord-&gt;root;
+        }
+        result=i2c_master_command(instrument,&amp;packet);
+        if (result != I2C_MASTER_OK) return result;
+        index+=count;
+    }
+    if (performance_state_get()==SYSTEM_STATE_STOPPING) return I2C_MASTER_TRANSFER_ERROR;
+    packet.command=CMD_CONTEXT_END; packet.sequence=next_sequence++; packet.length=0;
+    return i2c_master_command(instrument,&amp;packet);
+}
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

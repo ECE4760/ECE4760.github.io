@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tonal_center.c | pAI</title>
+<link rel="stylesheet" href="../../../../../../style.css">
+<link rel="stylesheet" href="../../../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>tonal_center.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/intelligence/generation/tonal_center.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="tonal_center.c source"><code data-lang="c">/*
+ * tonal_center.c
+ *
+ * Musical key resolution &amp; tonal pitch-class representation;
+ *
+ * Responsibilities...
+ *  &gt; Validate explicitly requested musical key
+ *  &gt; Infer tonic from duration-weighted chord roots
+ *  &gt; Infer major / minor mode from chord qualities
+ *  &gt; Construct transposed major / minor scale masks
+ *
+ * Dependencies...
+ *  &gt; performance_config: requested key configuration
+ *  &gt; chord_types: generated harmonic progression
+ *
+ * ChatGPT-assisted C translation &amp; embedded adaptation of
+ * tonal center inference in generate_combined_melody.py
+ * 
+ */
+
+#include &quot;tonal_center.h&quot;
+
+#include &lt;stddef.h&gt;
+#include &lt;string.h&gt;
+#include &lt;stdlib.h&gt;
+
+#define NC MARKOV_NO_CONTEXT
+#define BEAT MUSIC_TICKS_PER_QUARTER
+
+// ========================================
+// === TONAL CENTER RESOLUTION
+// ========================================
+// Adapted from infer_tonal_center() in original generate_combined_melody.py
+// - select most sustained chord root
+// - favor first root in case of tie
+// - infer mode from chord qualities
+bool chord_resolve_key(
+    const performance_config_t *config,
+    const chord_progression_t *progression,
+    musical_key_t *key
+) {
+    if (!config || !key) return false;
+
+    // Explicitly requested tonal center
+    if (!config-&gt;auto_key) {
+        if (config-&gt;key.root &gt;= 12 ||
+            (config-&gt;key.mode != MUSIC_MODE_MAJOR &amp;&amp;
+             config-&gt;key.mode != MUSIC_MODE_MINOR)) {
+            return false;
+        }
+
+        *key = config-&gt;key;
+        return true;
+    }
+
+    if (!progression || !progression-&gt;chords ||
+        (progression-&gt;chord_count == 0)) {
+        return false;
+    }
+
+    uint32_t root_duration[12] = {0};
+    uint32_t minor_duration[12] = {0};
+
+    // Preserve first-encounter order for tied roots
+    uint16_t first_seen[12];
+    for (uint8_t pc = 0; pc &lt; 12; pc++) {
+        first_seen[pc] = UINT16_MAX;
+    }
+
+    uint8_t first_root = progression-&gt;chords[0].root;
+    for (uint16_t i = 0; i &lt; progression-&gt;chord_count; i++) {
+        const chord_t *chord = &amp;progression-&gt;chords[i];
+
+        uint8_t root = chord-&gt;root;
+        if (root &gt;= 12) return false;
+        if (chord-&gt;duration_ticks == 0) continue;
+
+        if (first_seen[root] == UINT16_MAX) {
+            first_seen[root] = i;
+        }
+
+        root_duration[root] += chord-&gt;duration_ticks;
+
+        if (chord-&gt;quality_flags &amp; CHORD_FLAG_MINOR) {
+            minor_duration[root] += chord-&gt;duration_ticks;
+        }
+    }
+
+    if (first_root &gt;= 12) return false;
+
+    uint8_t tonic = first_root;
+    for (uint8_t pc = 0; pc &lt; 12; pc++) {
+        if (root_duration[pc] &gt; root_duration[tonic]) {
+            tonic = pc;
+        } else if (
+            (root_duration[pc] == root_duration[tonic]) &amp;&amp; 
+            (tonic != first_root) &amp;&amp; 
+            ((pc == first_root) || (first_seen[pc] &lt; first_seen[tonic]))
+        ) {
+            tonic = pc;
+        }
+    }
+
+    if (root_duration[tonic] == 0) return false;
+
+    uint32_t major_duration =
+        root_duration[tonic] - minor_duration[tonic];
+
+    key-&gt;root = tonic;
+    key-&gt;mode = (minor_duration[tonic] &gt; major_duration)
+                ? MUSIC_MODE_MINOR
+                : MUSIC_MODE_MAJOR;
+
+    return true;
+}
+
+// ========================================
+// === MUSICAL KEY PITCH-CLASS MASK
+// ========================================
+// Major:         0, 2, 4, 5, 7, 9, 11
+// Natural minor: 0, 2, 3, 5, 7, 8, 10
+uint16_t chord_key_mask(musical_key_t key) {
+    const uint16_t major_mask = 0xAB5;
+    const uint16_t minor_mask = 0x5AD;
+
+    uint16_t mask = (key.mode == MUSIC_MODE_MINOR)
+                    ? minor_mask
+                    : major_mask;
+
+    return chord_transpose_mask(mask, key.root);
+}
+</code></pre>
+</main>
+<script src="../../../../../source_view.js"></script>
+</body>
+</html>

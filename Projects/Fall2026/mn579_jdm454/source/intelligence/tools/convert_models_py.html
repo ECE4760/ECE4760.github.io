@@ -1,0 +1,792 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>convert_models.py | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>convert_models.py</h1>
+<p class="source-path"><code>intelligence/tools/convert_models.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="convert_models.py source"><code data-lang="python">
+&quot;&quot;&quot;
+convert_models.py
+
+ChatGPT-assisted implementation of offline model conversion
+based on the original Python-trained Markov model schemas.
+
+Run from Final_Project:
+    python3 intelligence/tools/convert_models.py
+
+Original trained JSON models remain unchanged.
+&quot;&quot;&quot;
+
+import json
+from pathlib import Path
+from decimal import Decimal
+
+# ========================================
+# === DIRECTORY CONFIGURATION
+# ========================================
+
+ROOT = Path(__file__).resolve().parents[2]
+
+HEAD_MODELS = ROOT / &quot;intelligence/head/models&quot;
+
+CONDUCTOR_MODELS = (
+    ROOT / &quot;firmware/conductor/core1_control/intelligence/models&quot;
+)
+
+NO_CONTEXT = -32768
+UINT16_MAX = 65535
+MODEL_TICKS_PER_BEAT = 12
+FIRMWARE_TICKS_PER_BEAT = 480
+
+# ========================================
+# === SHARED CONVERSION UTILITIES
+# ========================================
+
+def load_json(path):
+    with path.open() as file:
+        return json.load(file)
+
+
+def checked_int(value, minimum, maximum):
+    result = int(value)
+
+    if not minimum &lt;= result &lt;= maximum:
+        raise ValueError(f&quot;Value out of range: {value}&quot;)
+
+    return result
+
+
+def pitch_class_mask(pitches):
+    # Bit n represents pitch class n (0-11).
+    mask = 0
+
+    for pitch in pitches:
+        mask |= 1 &lt;&lt; checked_int(pitch, 0, 11)
+
+    return mask
+
+
+def chord_context(value):
+    # Zero mask indicates no associated harmonic context.
+    if value == &quot;NO_CHORD&quot;:
+        return 0
+
+    return pitch_class_mask(
+        int(pitch) for pitch in value.split(&quot;,&quot;)
+    )
+
+
+def decode_context(value):
+    return json.loads(value)
+
+
+def interval(value):
+    return checked_int(value, -127, 127)
+
+
+def beat_to_ticks(value):
+    # Convert beat duration to canonical firmware ticks.
+    # Round to nearest tick to account for decimal
+    # approximations of fractional beats in trained JSON.
+    ticks = round(
+        Decimal(str(value)) * FIRMWARE_TICKS_PER_BEAT
+    )
+
+    return checked_int(ticks, 1, 32767)
+
+
+# ========================================
+# === SPARSE MARKOV TABLE
+# ========================================
+
+class ModelWriter:
+
+    def __init__(self, name):
+        self.name = name
+        self.header = []
+        self.source = []
+        self.table_bytes = 0
+
+    def add_table(
+        self,
+        name,
+        distributions,
+        context_encoder,
+        outcome_encoder
+    ):
+        symbol = f&quot;{self.name}_{name}&quot;
+
+        contexts = []
+        outcomes = []
+        seen = set()
+
+        # Convert contexts &amp; outcome distributions.
+        for key, counts in distributions.items():
+            context = tuple(context_encoder(key))
+
+            if len(context) &gt; 3:
+                raise ValueError(f&quot;Too many context fields: {key}&quot;)
+
+            if any(
+                not -32767 &lt;= value &lt;= 32767
+                for value in context
+            ):
+                raise ValueError(f&quot;Invalid context: {key}&quot;)
+
+            context += (NO_CONTEXT,) * (3 - len(context))
+
+            if context in seen:
+                raise ValueError(f&quot;Duplicate context: {key}&quot;)
+
+            seen.add(context)
+
+            # Merge outcomes only if encodings are identical.
+            converted = {}
+
+            for value, weight in counts.items():
+                encoded = checked_int(
+                    outcome_encoder(value), -32767, 32767
+                )
+
+                weight = checked_int(weight, 1, UINT16_MAX)
+
+                converted[encoded] = (
+                    converted.get(encoded, 0) + weight
+                )
+
+            entries = sorted(converted.items())
+
+            if entries:
+                contexts.append((context, entries))
+
+        # Sorted contexts support binary search at runtime.
+        contexts.sort(key=lambda entry: entry[0])
+
+        records = []
+
+        for context, entries in contexts:
+            offset = checked_int(
+                len(outcomes), 0, UINT16_MAX
+            )
+
+            count = checked_int(
+                len(entries), 1, UINT16_MAX
+            )
+
+            records.append((context, offset, count))
+
+            for value, weight in entries:
+                outcomes.append((
+                    value,
+                    checked_int(weight, 1, UINT16_MAX)
+                ))
+
+        if not records or not outcomes:
+            raise ValueError(f&quot;Empty model table: {symbol}&quot;)
+
+        checked_int(len(records), 1, UINT16_MAX)
+        checked_int(len(outcomes), 1, UINT16_MAX)
+
+        # Ensure all learned weights have been preserved.
+        original_total = sum(
+            sum(counts.values())
+            for counts in distributions.values()
+        )
+
+        converted_total = sum(
+            weight for _, weight in outcomes
+        )
+
+        if original_total != converted_total:
+            raise ValueError(f&quot;Weight mismatch: {symbol}&quot;)
+
+        # === EMIT C CONTEXT TABLE ===
+
+        self.source.append(
+            f&quot;static const markov_context_t &quot;
+            f&quot;{symbol}_contexts[] = {{&quot;
+        )
+
+        for context, offset, count in records:
+            fields = &quot;, &quot;.join(map(str, context))
+
+            self.source.append(
+                f&quot;    {{{{{fields}}}, {offset}, {count}}},&quot;
+            )
+
+        self.source.append(&quot;};\n&quot;)
+
+        # === EMIT C OUTCOME TABLE ===
+
+        self.source.append(
+            f&quot;static const markov_outcome_t &quot;
+            f&quot;{symbol}_outcomes[] = {{&quot;
+        )
+
+        for value, weight in outcomes:
+            self.source.append(
+                f&quot;    {{{value}, {weight}}},&quot;
+            )
+
+        self.source.append(&quot;};\n&quot;)
+
+        # === EMIT TABLE DESCRIPTOR ===
+
+        self.source.extend([
+            f&quot;const markov_table_t {symbol} = {{&quot;,
+            f&quot;    .contexts = {symbol}_contexts,&quot;,
+            f&quot;    .outcomes = {symbol}_outcomes,&quot;,
+            f&quot;    .context_count = {len(records)},&quot;,
+            f&quot;    .outcome_count = {len(outcomes)},&quot;,
+            &quot;};\n&quot;
+        ])
+
+        self.header.append(
+            f&quot;extern const markov_table_t {symbol};&quot;
+        )
+
+        size = (
+            10 * len(records)
+            + 4 * len(outcomes)
+            + 12
+        )
+
+        self.table_bytes += size
+
+        print(
+            f&quot;  {name:32s}&quot;
+            f&quot;{len(records):6d} contexts&quot;
+            f&quot;{len(outcomes):7d} outcomes&quot;
+            f&quot;{size:9,d} B&quot;
+        )
+
+    def add_distribution(self, name, counts, encoder):
+        self.add_table(
+            name,
+            {&quot;global&quot;: counts},
+            lambda _: (),
+            encoder
+        )
+
+    def write(self, directory):
+        directory.mkdir(parents=True, exist_ok=True)
+
+        guard = f&quot;{self.name.upper()}_H&quot;
+
+        model_descriptions = {
+            &quot;chord_model&quot;: [
+                &quot;Learned harmonic state &amp; root-motion distributions.&quot;,
+                &quot;Chord families, qualities &amp; inversion representation.&quot;,
+                &quot;Initial states, joint transitions &amp; chord durations.&quot;
+            ],
+            &quot;melody_model&quot;: [
+                &quot;Learned melodic pitch &amp; interval distributions.&quot;,
+                &quot;Initial pitches, first / second-order transitions.&quot;,
+                &quot;Chord-conditioned melodic context distributions.&quot;
+            ],
+            &quot;rhythm_model&quot;: [
+                &quot;Learned melodic rhythm &amp; rhythmic feel distributions.&quot;,
+                &quot;Note / rest duration tokens &amp; phase contexts.&quot;,
+                &quot;First / second-order rhythmic transitions.&quot;
+            ],
+            &quot;comping_model&quot;: [
+                &quot;Learned piano comping timing distributions.&quot;,
+                &quot;Attack gap tokens &amp; phase-dependent transitions.&quot;,
+                &quot;Learned comping duration distributions.&quot;
+            ]
+        }
+
+        def model_header(extension):
+            descriptions = model_descriptions.get(
+                self.name,
+                [&quot;Converted trained Markov model tables.&quot;]
+            )
+
+            return &quot;\n&quot;.join([
+                &quot;/*&quot;,
+                f&quot; * {self.name}.{extension}&quot;,
+                &quot; *&quot;,
+                &quot; * Flash-resident embedded Markov model data.&quot;,
+                &quot; *&quot;,
+                &quot; * Contains...&quot;,
+                *[f&quot; *  &gt; {line}&quot; for line in descriptions],
+                &quot; *&quot;,
+                &quot; * Derived from original Python-trained JSON models.&quot;,
+                &quot; * Converted by ChatGPT-assisted convert_models.py.&quot;,
+                &quot; *&quot;,
+                &quot; * AUTO-GENERATED FILE -- DO NOT EDIT.&quot;,
+                &quot; */&quot;
+            ])
+        
+        header = [
+            model_header(&quot;h&quot;),
+            f&quot;#ifndef {guard}&quot;,
+            f&quot;#define {guard}&quot;,
+            &quot;&quot;,
+            '#include &quot;markov.h&quot;',
+            &quot;&quot;,
+            *self.header,
+            &quot;&quot;,
+            &quot;#endif&quot;,
+            &quot;&quot;
+        ]
+
+        source = [
+            model_header(&quot;c&quot;),
+            f'#include &quot;{self.name}.h&quot;',
+            &quot;&quot;,
+            *self.source
+        ]
+
+        (directory / f&quot;{self.name}.h&quot;).write_text(
+            &quot;\n&quot;.join(header)
+        )
+
+        (directory / f&quot;{self.name}.c&quot;).write_text(
+            &quot;\n&quot;.join(source)
+        )
+
+        return self.table_bytes
+
+
+# ========================================
+# === CHORD MODEL CONVERSION
+# ========================================
+
+def convert_chords(model):
+
+    writer = ModelWriter(&quot;chord_model&quot;)
+
+    state_keys = list(model[&quot;state_counts&quot;])
+    state_ids = {
+        key: index for index, key in enumerate(state_keys)
+    }
+
+    states = [json.loads(key) for key in state_keys]
+
+    families = sorted({
+        state[&quot;family&quot;] for state in states
+    })
+
+    qualities = sorted({
+        state[&quot;quality&quot;] for state in states
+    })
+
+    # Canonical tuple representation of a chord state.
+    def state_signature(state):
+        return (
+            state[&quot;family&quot;],
+            state[&quot;quality&quot;],
+            tuple(state[&quot;intervals_from_bass&quot;]),
+            state[&quot;bass_interval_from_root&quot;]
+        )
+
+    signatures = {
+        state_signature(state): index
+        for index, state in enumerate(states)
+    }
+
+    # Preserve joint state transition &amp; root movement.
+    def joint_outcome(key):
+        transition = json.loads(key)
+
+        state = signatures[(
+            transition[&quot;next_family&quot;],
+            transition[&quot;next_quality&quot;],
+            tuple(transition[&quot;next_intervals_from_bass&quot;]),
+            transition[&quot;next_bass_interval_from_root&quot;]
+        )]
+
+        movement = checked_int(
+            transition[&quot;root_movement&quot;], 0, 11
+        )
+
+        # Decode:
+        #   next_state = token / 12
+        #   root_motion = token % 12
+        return state * 12 + movement
+
+    # === CHORD STATE VOCABULARY ===
+
+    writer.header.extend([
+        &quot;&quot;,
+        &quot;typedef struct {&quot;,
+        &quot;    uint16_t interval_mask;&quot;,
+        &quot;    uint8_t bass_interval;&quot;,
+        &quot;    uint8_t family;&quot;,
+        &quot;    uint8_t quality;&quot;,
+        &quot;} chord_model_state_t;&quot;,
+        &quot;&quot;,
+        f&quot;#define CHORD_MODEL_STATE_COUNT {len(states)}&quot;,
+        &quot;&quot;
+    ])
+
+    for index, family in enumerate(families):
+        writer.header.append(
+            f&quot;#define CHORD_FAMILY_{family.upper()} {index}&quot;
+        )
+
+    for index, quality in enumerate(qualities):
+        writer.header.append(
+            f&quot;#define CHORD_QUALITY_{quality.upper()} {index}&quot;
+        )
+
+    writer.header.extend([
+        &quot;&quot;,
+        &quot;extern const chord_model_state_t&quot;,
+        &quot;    chord_model_states[CHORD_MODEL_STATE_COUNT];&quot;,
+        &quot;&quot;
+    ])
+
+    writer.source.append(
+        &quot;const chord_model_state_t &quot;
+        &quot;chord_model_states[CHORD_MODEL_STATE_COUNT] = {&quot;
+    )
+
+    for state in states:
+        mask = pitch_class_mask(
+            state[&quot;intervals_from_bass&quot;]
+        )
+
+        bass = checked_int(
+            state[&quot;bass_interval_from_root&quot;], 0, 11
+        )
+
+        family = families.index(state[&quot;family&quot;])
+        quality = qualities.index(state[&quot;quality&quot;])
+
+        writer.source.append(
+            f&quot;    {{0x{mask:03X}, {bass}, &quot;
+            f&quot;{family}, {quality}}},&quot;
+        )
+
+    writer.source.append(&quot;};\n&quot;)
+    writer.table_bytes += 6 * len(states)
+
+    # === LEARNED DISTRIBUTIONS ===
+
+    writer.add_distribution(
+        &quot;initial_states&quot;,
+        model[&quot;initial_state_counts&quot;],
+        lambda key: state_ids[key]
+    )
+
+    writer.add_distribution(
+        &quot;initial_roots&quot;,
+        model[&quot;root_counts&quot;],
+        int
+    )
+
+    writer.add_table(
+        &quot;joint_transitions&quot;,
+        model[&quot;joint_transition_counts&quot;],
+        lambda key: (state_ids[key],),
+        joint_outcome
+    )
+
+    writer.add_table(
+        &quot;confident_transitions&quot;,
+        model[&quot;confident_joint_transition_counts&quot;],
+        lambda key: (state_ids[key],),
+        joint_outcome
+    )
+
+    writer.add_table(
+        &quot;durations&quot;,
+        model[&quot;duration_counts_by_state&quot;],
+        lambda key: (state_ids[key],),
+        beat_to_ticks
+    )
+
+    return writer
+
+
+# ========================================
+# === MELODY MODEL CONVERSION
+# ========================================
+
+def convert_melody(model):
+
+    writer = ModelWriter(&quot;melody_model&quot;)
+
+    def encode_chord_context(key):
+        data = json.loads(key)
+
+        chord = chord_context(data[&quot;chord&quot;])
+
+        previous = [
+            data.get(&quot;prev_two&quot;),
+            data.get(&quot;prev_one&quot;)
+        ]
+
+        return (
+            chord,
+            *(interval(v) for v in previous if v is not None)
+        )
+
+    writer.add_distribution(
+        &quot;initial_pitches&quot;,
+        model[&quot;initial_pitch_counts&quot;],
+        int
+    )
+
+    writer.add_distribution(
+        &quot;global_intervals&quot;,
+        model[&quot;global_interval_counts&quot;],
+        interval
+    )
+
+    writer.add_table(
+        &quot;first_order&quot;,
+        model[&quot;first_order_counts&quot;],
+        lambda key: (interval(key),),
+        interval
+    )
+
+    writer.add_table(
+        &quot;second_order&quot;,
+        model[&quot;second_order_counts&quot;],
+        lambda key: tuple(map(interval, json.loads(key))),
+        interval
+    )
+
+    writer.add_table(
+        &quot;chord_first_order&quot;,
+        model[&quot;chord_first_order_counts&quot;],
+        encode_chord_context,
+        interval
+    )
+
+    writer.add_table(
+        &quot;chord_second_order&quot;,
+        model[&quot;chord_second_order_counts&quot;],
+        encode_chord_context,
+        interval
+    )
+
+    return writer
+
+
+# ========================================
+# === RHYTHM &amp; COMPING CONVERSION
+# ========================================
+
+def convert_timing_model(model, comping=False):
+
+    name = &quot;comping_model&quot; if comping else &quot;rhythm_model&quot;
+
+    writer = ModelWriter(name)
+
+    prefix = &quot;gap&quot; if comping else &quot;event&quot;
+
+    initial = model[f&quot;initial_{prefix}_counts&quot;]
+    global_counts = model[f&quot;global_{prefix}_counts&quot;]
+
+    tokens = sorted(global_counts)
+
+    token_ids = {
+        token: index
+        for index, token in enumerate(tokens)
+    }
+
+    # Token vocabulary:
+    #  &gt; duration: canonical firmware ticks
+    #  &gt; rest: 1 for rest, 0 otherwise
+
+    writer.header.extend([
+        &quot;&quot;,
+        &quot;typedef struct {&quot;,
+        &quot;    uint16_t ticks;&quot;,
+        &quot;    uint8_t rest;&quot;,
+        f&quot;}} {name}_token_t;&quot;,
+        &quot;&quot;,
+        f&quot;#define {name.upper()}_TOKEN_COUNT {len(tokens)}&quot;,
+        f&quot;extern const {name}_token_t&quot;,
+        f&quot;    {name}_tokens[{len(tokens)}];&quot;,
+        &quot;&quot;
+    ])
+
+    writer.source.append(
+        f&quot;const {name}_token_t &quot;
+        f&quot;{name}_tokens[{len(tokens)}] = {{&quot;
+    )
+
+    ticks_per_beat = model[&quot;ticks_per_beat&quot;]
+
+    if FIRMWARE_TICKS_PER_BEAT % ticks_per_beat:
+        raise ValueError(&quot;Incompatible timing resolutions&quot;)
+
+    scale = FIRMWARE_TICKS_PER_BEAT // ticks_per_beat
+
+    for token in tokens:
+        kind, duration = token.split(&quot;|&quot;)
+
+        ticks = checked_int(
+            int(duration) * scale, 1, UINT16_MAX
+        )
+
+        rest = int(kind == &quot;rest&quot;)
+
+        writer.source.append(
+            f&quot;    {{{ticks}, {rest}}},&quot;
+        )
+
+    writer.source.append(&quot;};\n&quot;)
+    writer.table_bytes += 4 * len(tokens)
+
+    def token_id(token):
+        return token_ids[token]
+
+    def phase_context(key):
+        data = json.loads(key)
+
+        phase = checked_int(
+            data[&quot;phase&quot;] * scale, 0, 32767
+        )
+
+        previous = data.get(&quot;prev_two&quot;)
+
+        recent = data.get(
+            &quot;prev_one&quot;, data.get(&quot;prev_gap&quot;)
+        )
+
+        result = [phase]
+
+        if previous is not None:
+            result.append(token_id(previous))
+
+        if recent is not None:
+            result.append(token_id(recent))
+
+        return tuple(result)
+
+    writer.add_distribution(
+        &quot;initial&quot;,
+        initial,
+        token_id
+    )
+
+    writer.add_distribution(
+        &quot;global&quot;,
+        global_counts,
+        token_id
+    )
+
+    writer.add_table(
+        &quot;first_order&quot;,
+        model[&quot;first_order_counts&quot;],
+        lambda key: (token_id(key),),
+        token_id
+    )
+
+    writer.add_table(
+        &quot;second_order&quot;,
+        model[&quot;second_order_counts&quot;],
+        lambda key: tuple(
+            token_id(token) for token in json.loads(key)
+        ),
+        token_id
+    )
+
+    writer.add_table(
+        &quot;phase&quot;,
+        model[f&quot;phase_{prefix}_counts&quot;],
+        lambda key: (int(key) * scale,),
+        token_id
+    )
+
+    writer.add_table(
+        &quot;phase_first_order&quot;,
+        model[&quot;phase_first_order_counts&quot;],
+        phase_context,
+        token_id
+    )
+
+    writer.add_table(
+        &quot;phase_second_order&quot;,
+        model[&quot;phase_second_order_counts&quot;],
+        phase_context,
+        token_id
+    )
+
+    if comping:
+        writer.add_distribution(
+            &quot;durations&quot;,
+            model[&quot;duration_counts&quot;],
+            lambda key: int(key) * scale
+        )
+
+        writer.add_table(
+            &quot;phase_durations&quot;,
+            model[&quot;duration_by_phase_counts&quot;],
+            lambda key: (int(key) * scale,),
+            lambda key: int(key) * scale
+        )
+
+    else:
+        writer.add_distribution(
+            &quot;feel&quot;,
+            model[&quot;feel_counts&quot;],
+            lambda key: {&quot;straight&quot;: 0, &quot;swing&quot;: 1}[key]
+        )
+
+    return writer
+
+
+# ========================================
+# === HEAD MODEL EXPORT
+# ========================================
+
+def convert_head_models():
+
+    configurations = [
+        (&quot;chord&quot;, convert_chords),
+        (&quot;melody&quot;, convert_melody),
+        (&quot;rhythm&quot;, convert_timing_model),
+        (
+            &quot;comping&quot;,
+            lambda model: convert_timing_model(
+                model, comping=True
+            )
+        )
+    ]
+
+    total = 0
+
+    for name, converter in configurations:
+        print(f&quot;\n{name.upper()} MODEL&quot;)
+
+        model = load_json(
+            HEAD_MODELS / f&quot;{name}_markov_model.json&quot;
+        )
+
+        writer = converter(model)
+        size = writer.write(CONDUCTOR_MODELS)
+
+        total += size
+
+        print(f&quot;  Total: {size:,} B ({size / 1024:.2f} KiB)&quot;)
+
+    print(&quot;\n========================================&quot;)
+    print(f&quot;Total estimated flash: {total:,} B&quot;)
+    print(f&quot;                       {total / 1024:.2f} KiB&quot;)
+    print(f&quot;                       {100 * total / (4 * 1024**2):.2f}%&quot;)
+    print(&quot;All head models exported.&quot;)
+    print(&quot;========================================&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    convert_head_models()
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

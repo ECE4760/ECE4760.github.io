@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chord_selection.c | pAI</title>
+<link rel="stylesheet" href="../../../../../../style.css">
+<link rel="stylesheet" href="../../../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>chord_selection.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/intelligence/generation/chord_selection.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="chord_selection.c source"><code data-lang="c">/*
+ * chord_selection.c
+ *
+ * Melody-aware selection of learned harmonic states,
+ * root movements &amp; chord durations;
+ *
+ * Responsibilities...
+ *  &gt; Initial chord state / root selection
+ *  &gt; Joint state &amp; root-motion transition sampling
+ *  &gt; State-dependent chord duration selection
+ *  &gt; Melody-to-chord compatibility weighting
+ *  &gt; Chord mask reconstruction &amp; inversion handling
+ *
+ * Embedded adaptations...
+ *  &gt; Duration-weighted pitch-class histogram
+ *  &gt; Integer harmonic compatibility weighting
+ *  &gt; Incremental weighted sampling
+ *  &gt; Absolute pitch-class mask representation
+ *
+ * Dependencies...
+ *  &gt; chord_model: learned harmonic distributions
+ *  &gt; markov: context lookup &amp; random selection
+ *
+ * ChatGPT-assisted C translation &amp; embedded adaptation of
+ * harmonic selection in generate_chord_progression.py
+ * 
+ */
+
+#include &quot;chord_selection.h&quot;
+#include &quot;chord_model.h&quot;
+
+#include &lt;stddef.h&gt;
+#include &lt;string.h&gt;
+#include &lt;stdlib.h&gt;
+
+#define NC MARKOV_NO_CONTEXT
+#define BEAT MUSIC_TICKS_PER_QUARTER
+
+// ========================================
+// === HARMONIC CONFIGURATION
+// ========================================
+#define CHORD_FIT_WINDOW_TICKS \
+    (HEAD_BEATS_PER_MEASURE * BEAT)
+
+// Integer scaling for melody-aware chord weights
+#define HARMONY_WEIGHT_SCALE 1000u
+
+// ========================================
+// === GENERATION STATE
+// ========================================
+// Model-specific state retained during generation; duration-weighted 
+// melody pitch classes within current harmonic evaluation window
+typedef struct {
+    uint32_t duration[12];
+    uint32_t total;
+} harmony_window_t;
+
+// ========================================
+// === CONSTRUCT ABSOLUTE CHORD
+// ========================================
+chord_t construct_chord(
+    chord_selection_t selection,
+    uint32_t start_tick,
+    uint32_t duration_ticks
+) {
+    const chord_model_state_t *state =
+        &amp;chord_model_states[selection.state_id];
+
+    chord_t chord = {
+        .start_tick = start_tick,
+        .duration_ticks = duration_ticks,
+        .root = selection.root,
+        .bass = (selection.root + state-&gt;bass_interval) % 12
+    };
+
+    chord.pitch_mask = chord_transpose_mask(
+        state-&gt;interval_mask,
+        chord.bass
+    );
+
+    // Retain original quality classification for tonal
+    // center inference &amp; melodic resolution
+    switch (state-&gt;quality) {
+        case CHORD_QUALITY_MINOR:
+        case CHORD_QUALITY_MINOR6:
+        case CHORD_QUALITY_MINOR7:
+        case CHORD_QUALITY_MINOR9:
+        case CHORD_QUALITY_MINOR11:
+        case CHORD_QUALITY_MINOR_MAJOR7:
+            chord.quality_flags = CHORD_FLAG_MINOR;
+            break;
+
+        case CHORD_QUALITY_DIMINISHED:
+        case CHORD_QUALITY_DIMINISHED7:
+        case CHORD_QUALITY_HALF_DIMINISHED7:
+            chord.quality_flags = CHORD_FLAG_DIMINISHED;
+            break;
+
+        default:
+            chord.quality_flags = 0;
+            break;
+    }
+
+    return chord;
+}
+
+// ========================================
+// === MELODIC HARMONY WINDOW
+// ========================================
+// (1) Accumulate overlapping note durations by pitch class
+// (2) Calculate once per chord selection, rather than repeatedly
+//     scanning melody for every chord candidate
+static harmony_window_t build_harmony_window(
+    const melody_section_t *melody,
+    uint32_t start_tick
+) {
+    harmony_window_t window = {0};
+    uint32_t end_tick = start_tick + CHORD_FIT_WINDOW_TICKS;
+    for (uint16_t i = 0; i &lt; melody-&gt;event_count; i++) {
+        const melody_event_t *event = &amp;melody-&gt;events[i];
+        if (event-&gt;pitch == MELODY_REST) continue;
+
+        uint32_t note_start = event-&gt;start_tick;
+        uint32_t note_end = note_start + event-&gt;duration_ticks;
+        if ((note_start &gt;= end_tick) || 
+            (note_end &lt;= start_tick)) {
+            continue;
+        }
+
+        uint32_t overlap_start  = (note_start &gt; start_tick)
+                                   ? note_start : start_tick;
+        uint32_t overlap_end    = (note_end &lt; end_tick)
+                                   ? note_end : end_tick;
+
+        uint32_t overlap = overlap_end - overlap_start;
+        window.duration[event-&gt;pitch % 12] += overlap;
+        window.total += overlap;
+    }
+
+    return window;
+}
+
+// ========================================
+// === MELODY-AWARE CHORD WEIGHTING
+// ========================================
+// Original Python:
+//  &gt; Chord tone fit        = 1.0
+//  &gt; Non-chord tone fit    = 0.2
+//  &gt; Weight multiplier     = 1 + 4 * fit
+//
+// Integer equivalent before rounding:
+//  &gt; fit = (total + 4 * matched) / (5 * total)
+//
+// Scaled multiplier ranges from 1000 to 5000
+static uint32_t harmony_multiplier(
+    chord_selection_t selection,
+    const harmony_window_t *window
+) {
+    if (window-&gt;total == 0) {
+        return HARMONY_WEIGHT_SCALE;
+    }
+
+    chord_t chord = construct_chord(selection, 0, 0);
+    uint32_t matched = 0;
+    for (uint8_t pc = 0; pc &lt; 12; pc++) {
+        if (chord.pitch_mask &amp; (1u &lt;&lt; pc)) {
+            matched += window-&gt;duration[pc];
+        }
+    }
+
+    uint32_t numerator   = 4u * HARMONY_WEIGHT_SCALE *
+                           (window-&gt;total + 4u * matched);
+    uint32_t denominator = 5u * window-&gt;total;
+
+    return HARMONY_WEIGHT_SCALE +
+            (numerator + denominator / 2u) / denominator;
+}
+
+// ========================================
+// === INCREMENTAL WEIGHTED SELECTION
+// ========================================
+// - Weighted reservoir selection: process candidates sequentially; 
+//   (not alloc additional candidate array)
+// - Probability of retaining new candidate: 
+//                          candidate_weight / accumulated_weight
+static bool weighted_replace(
+    markov_rng_t *rng,
+    uint32_t *total,
+    uint32_t weight
+) {
+    if (weight == 0) return false;
+
+    *total += weight;
+    return markov_random_bounded(rng, *total) &lt; weight;
+}
+
+// ========================================
+// === INITIAL CHORD SELECTION
+// ========================================
+// Evaluate combinations of initial states &amp; roots
+// using learned counts and melodic compatibility
+bool select_initial_chord(
+    const melody_section_t *melody,
+    markov_rng_t *rng,
+    chord_selection_t *selected
+) {
+    harmony_window_t window = build_harmony_window(melody, 0);
+
+    const markov_table_t *states = &amp;chord_model_initial_states;
+    const markov_table_t *roots  = &amp;chord_model_initial_roots;
+
+    uint32_t total = 0;
+    for (uint16_t s = 0; s &lt; states-&gt;outcome_count; s++) {
+        const markov_outcome_t *state = &amp;states-&gt;outcomes[s];
+
+        if ((state-&gt;value &lt; 0) ||
+            (state-&gt;value &gt;= CHORD_MODEL_STATE_COUNT)) {
+            return false;
+        }
+
+        for (uint16_t r = 0; r &lt; roots-&gt;outcome_count; r++) {
+            const markov_outcome_t *root = &amp;roots-&gt;outcomes[r];
+            if ((root-&gt;value &lt; 0) || (root-&gt;value &gt;= 12)) {
+                return false;
+            }
+
+            chord_selection_t candidate = {
+                .state_id = (uint16_t)state-&gt;value,
+                .root = (uint8_t)root-&gt;value
+            };
+
+            uint32_t weight = (uint32_t)state-&gt;weight * root-&gt;weight *
+                              harmony_multiplier( candidate, &amp;window);
+
+            if (weighted_replace(rng, &amp;total, weight)) {
+                *selected = candidate;
+            }
+        }
+    }
+
+    return total != 0;
+}
+
+// ========================================
+// === JOINT TRANSITION SELECTION
+// ========================================
+// Converter's joint token representation:
+//  &gt; next state ID = token / 12
+//  &gt; root movement = token % 12
+bool select_next_chord(
+    chord_selection_t current,
+    const melody_section_t *melody,
+    uint32_t start_tick,
+    markov_rng_t *rng,
+    chord_selection_t *selected
+) {
+    harmony_window_t window =
+        build_harmony_window(
+            melody, start_tick
+        );
+
+    const markov_table_t *table = &amp;chord_model_joint_transitions;
+    const markov_context_t *context =
+        markov_find_context(
+            table, current.state_id, NC, NC
+        );
+
+    // Use learned state-specific distribution;
+    // If unavailable, sample pooled global transitions
+    uint32_t start = context ? context-&gt;offset : 0;
+    uint32_t end = context ? start + context-&gt;count : table-&gt;outcome_count;
+
+    uint32_t total = 0;
+    for (uint32_t i = start; i &lt; end; i++) {
+        const markov_outcome_t *outcome = &amp;table-&gt;outcomes[i];
+        if (outcome-&gt;value &lt; 0) return false;
+
+        uint16_t token = (uint16_t)outcome-&gt;value;
+        chord_selection_t candidate = {
+            .state_id = token / 12,
+            .root = (current.root + token % 12) % 12
+        };
+
+        if (candidate.state_id &gt;= CHORD_MODEL_STATE_COUNT) {
+            return false;
+        }
+
+        uint32_t weight = (uint32_t)outcome-&gt;weight *
+                          harmony_multiplier(candidate, &amp;window);
+
+        if (weighted_replace(rng, &amp;total, weight)) {
+            *selected = candidate;
+        }
+    }
+
+    return total != 0;
+}
+
+// ========================================
+// === SAMPLE CHORD DURATION
+// ========================================
+// First use state-conditioned learned durations;
+// Fall back to pooled global durations when unavailable
+uint32_t sample_duration(
+    chord_selection_t selection,
+    markov_rng_t *rng
+) {
+    int16_t duration;
+
+    if (markov_sample(
+        &amp;chord_model_durations,
+        rng,
+        selection.state_id, NC, NC,
+        &amp;duration
+    )) {
+        if (duration &gt; 0) {
+            return (uint32_t)duration;
+        }
+    }
+
+    const markov_table_t *table = &amp;chord_model_durations;
+    uint32_t total = 0;
+
+    // Original Python's final fallback = 4 beats
+    uint32_t selected = 4 * BEAT;
+    for (uint16_t i = 0; i &lt; table-&gt;outcome_count; i++) {
+        const markov_outcome_t *outcome = &amp;table-&gt;outcomes[i];
+        if (outcome-&gt;value &lt;= 0) continue;
+
+        if (weighted_replace(rng, &amp;total, outcome-&gt;weight)) {
+            selected = (uint32_t)outcome-&gt;value;
+        }
+    }
+
+    return selected;
+}
+</code></pre>
+</main>
+<script src="../../../../../source_view.js"></script>
+</body>
+</html>

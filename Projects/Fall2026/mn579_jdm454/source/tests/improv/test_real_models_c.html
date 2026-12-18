@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>test_real_models.c | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>test_real_models.c</h1>
+<p class="source-path"><code>tests/improv/test_real_models.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="test_real_models.c source"><code data-lang="c">#include &lt;stdio.h&gt;
+#include &lt;assert.h&gt;
+#include &lt;string.h&gt;
+#include &quot;improvisation.h&quot;
+#include &quot;head_generator.h&quot;
+#include &quot;chord_progression.h&quot;
+#include &quot;tonal_center.h&quot;
+#include &quot;horn_generator.h&quot;
+
+static preliminary_melody_t melody;
+static melody_section_t ending;
+static chord_t chords[CHORD_PROGRESSION_MAX_CHORDS];
+static head_event_t head_events[HORN_EVENT_CAPACITY];
+static improvisation_t solo;
+int main(void) {
+    unsigned count=0;
+    for (unsigned form=0;form&lt;3;form++) for (unsigned feel=1;feel&lt;=2;feel++)
+    for (unsigned seed=1;seed&lt;=10;seed++) {
+        performance_config_t config={.seed=seed,.tempo_bpm=300,.form=(head_form_t)form,
+            .feel=(music_feel_t)feel,.auto_key=seed%2==0,.key={.root=seed%12,.mode=seed%2}};
+        markov_rng_t rng; markov_seed(&amp;rng,seed);
+        chord_progression_t progression={.chords=chords};
+        assert(head_generate_preliminary(&amp;config,&amp;rng,&amp;melody));
+        assert(chord_generate_progression(&amp;melody,&amp;rng,&amp;progression,CHORD_PROGRESSION_MAX_CHORDS));
+        musical_key_t key; assert(chord_resolve_key(&amp;config,&amp;progression,&amp;key));
+        assert(head_refine_melody(&amp;melody,&amp;progression,key,&amp;rng,&amp;ending));
+        head_track_t head={.events=head_events};
+        assert(horn_generate_track(&amp;melody,&amp;ending,&amp;progression,INSTRUMENT_TRUMPET,&amp;head,HORN_EVENT_CAPACITY));
+        for (unsigned instrument=3;instrument&lt;6;instrument++) {
+            memset(&amp;solo,0,sizeof(solo));
+            solo.seed=seed; solo.key_mask=chord_key_mask(key); solo.feel=melody.feel;
+            solo.expected_chords=solo.received_chords=progression.chord_count;
+            memcpy(solo.chords,chords,progression.chord_count*sizeof(*chords));
+            if (!improvisation_generate(&amp;solo,&amp;head,(instrument_id_t)instrument)) {
+                fprintf(stderr,&quot;Failed form=%u feel=%u seed=%u horn=%u chords=%u\n&quot;,form,feel,seed,instrument,progression.chord_count);
+                return 1;
+            }
+            assert(solo.ready &amp;&amp; solo.track.event_count&lt;=IMPROV_EVENT_CAPACITY);
+            count++;
+        }
+    }
+    printf(&quot;PASS: %u embedded solos over actual generated heads/harmony, all forms/feels, explicit/auto keys\n&quot;,count);
+}
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

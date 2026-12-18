@@ -1,0 +1,1560 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>main_window.py | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>main_window.py</h1>
+<p class="source-path"><code>interface/ui/main_window.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="main_window.py source"><code data-lang="python">
+&quot;&quot;&quot;
+main_window.py
+
+pAI desktop performance &amp; monitoring interface.
+
+Current functionality...
+ &gt; Stereo USB audio capture
+ &gt; Independent speaker monitoring
+ &gt; Live signal level &amp; stream diagnostics
+
+Embedded CDC control...
+ &gt; Performance configuration &amp; transport
+ &gt; Instrument readiness
+ &gt; Embedded mixer controls
+&quot;&quot;&quot;
+
+import math
+import random
+import time
+from collections import deque
+import json
+
+from control import ConductorControl
+
+from PySide6.QtCore import Qt, QTimer, QEvent, QPropertyAnimation
+from PySide6.QtWidgets import (
+    QApplication,
+    QAbstractButton,
+    QAbstractSlider,
+    QDial,
+    QWidget,
+    QLabel,
+    QPushButton,
+    QComboBox,
+    QSpinBox,
+    QSlider,
+    QProgressBar,
+    QFrame,
+    QVBoxLayout,
+    QHBoxLayout,
+    QGridLayout,
+    QSizePolicy,
+    QMainWindow,
+    QMessageBox
+)
+
+from audio.monitor import AudioMonitor, SAMPLE_RATE
+from ui.controls import PanDial
+
+# ========================================
+# === INSTRUMENT CONFIGURATION
+# ========================================
+# Instrument name, abbreviation, calibration gain,
+# default stereo position.
+INSTRUMENTS = [
+    (&quot;Drums&quot;,     &quot;DRUMS&quot;, 4096, -100),
+    (&quot;Bass&quot;,      &quot;BASS&quot;,  1024,  -60),
+    (&quot;Keys&quot;,      &quot;KEYS&quot;,  2048,  -20),
+    (&quot;Trumpet&quot;,   &quot;TPT&quot;,    197,   20),
+    (&quot;Trombone&quot;,  &quot;TBN&quot;,    640,   60),
+    (&quot;Saxophone&quot;, &quot;SAX&quot;,    287,  100)
+]
+
+MIXER_GAIN_MAX = 8192
+
+# ========================================
+# === MAIN APPLICATION WINDOW
+# ========================================
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.audio = AudioMonitor()
+
+        # === EMBEDDED CONTROL ===
+        self.control = ConductorControl()
+        self.embedded_state = &quot;DISCONNECTED&quot;
+
+        self.last_connect_attempt = float(&quot;-inf&quot;)
+        self.agent_indicators = []
+        self.agent_mask = 0
+        self.transport_supported = False
+        self.improv_supported = False
+        self.transport_pending = None
+        self.progress_cycle = None
+
+        self.mixer_widgets = []
+        self.calibration = [ instrument[2] for instrument in INSTRUMENTS ]
+        self.pending_mixer = {}
+
+        self.commands = deque()
+        self.active_command = None
+        self.command_time = 0
+        self.last_status_time = 0
+        self.mixer_loaded = set()
+
+        self.setWindowTitle(&quot;Pocket Artificial IntelliJazz&quot;)
+
+        self.setMinimumSize(1040, 640)
+
+        self.build_ui()
+        # Qt screen geometry is in logical pixels, including Retina scaling.
+        # Leave room for the menu bar, Dock and native window decorations.
+        available = self.screen().availableGeometry()
+        self.resize(min(1180, available.width() - 48),
+                    min(640, available.height() - 48))
+        self.initialize_cursors()
+        self.refresh_devices()
+
+        # Update UI independently of audio callbacks
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.update_audio)
+        self.timer.start(50)
+
+        # Independent USB CDC servicing
+        self.control_timer = QTimer(self)
+        self.control_timer.timeout.connect(self.update_control)
+        self.control_timer.start(50)
+
+    # === UI HELPERS ===
+    @staticmethod
+    def label(text, style=None):
+        widget = QLabel(text)
+
+        if style:
+            widget.setObjectName(style)
+
+        return widget
+
+    def panel(self, title):
+        panel = QFrame()
+        panel.setObjectName(&quot;panel&quot;)
+
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(7)
+
+        layout.addWidget(self.label(title, &quot;sectionTitle&quot;))
+
+        return panel, layout
+
+    # === INTERACTIVE CURSORS ===
+    def initialize_cursors(self):
+        interactive_types = (
+            QAbstractButton,
+            QAbstractSlider,
+            QComboBox,
+            QSpinBox
+        )
+
+        for widget in self.findChildren(QWidget):
+            if isinstance(widget, interactive_types):
+                widget.installEventFilter(self)
+                self.update_cursor(widget)
+
+
+    def update_cursor(self, widget, dragging=False):
+        if not widget.isEnabled():
+            widget.setCursor(Qt.CursorShape.ArrowCursor)
+
+        elif isinstance(widget, QAbstractSlider):
+            widget.setCursor(
+                Qt.CursorShape.ClosedHandCursor
+                if dragging
+                else Qt.CursorShape.OpenHandCursor
+            )
+
+        else:
+            widget.setCursor(
+                Qt.CursorShape.PointingHandCursor
+            )
+
+
+    def eventFilter(self, watched, event):
+        event_type = event.type()
+
+        if event_type in (
+            QEvent.Type.EnabledChange,
+            QEvent.Type.Enter,
+            QEvent.Type.MouseButtonRelease
+        ):
+            self.update_cursor(watched)
+
+        elif event_type == QEvent.Type.MouseButtonPress:
+            self.update_cursor(watched, dragging=True)
+
+        return super().eventFilter(watched, event)
+
+    # === APPLICATION LAYOUT ===
+    def build_ui(self):
+        content = QWidget()
+        root = QVBoxLayout(content)
+        root.setContentsMargins(16, 12, 16, 10)
+        root.setSpacing(10)
+        self.setCentralWidget(content)
+
+        # Compact header: identity, six discovery badges, connection state.
+        header = QHBoxLayout()
+        header.setSpacing(16)
+        header.addWidget(self.label(&quot;pAI&quot;, &quot;brand&quot;))
+        header.addWidget(self.label(&quot;POCKET ARTIFICIAL\nINTELLIJAZZ&quot;, &quot;subtitle&quot;))
+        header.addStretch()
+        self.build_agents(header)
+        header.addStretch()
+
+        connections = QVBoxLayout()
+        connections.setSpacing(2)
+        self.conductor_status = self.label(&quot;● Conductor disconnected&quot;, &quot;secondary&quot;)
+        self.connection_status = self.label(&quot;Audio disconnected&quot;, &quot;secondary&quot;)
+        connections.addWidget(self.conductor_status)
+        connections.addWidget(self.connection_status)
+        header.addLayout(connections)
+        root.addLayout(header)
+
+        # A fixed dashboard, with every control visible on a laptop screen.
+        # Each column sizes its panels to their contents before using space.
+        body = QHBoxLayout()
+        body.setSpacing(10)
+        performance_column = QVBoxLayout()
+        mixer_column = QVBoxLayout()
+        for column in (performance_column, mixer_column):
+            column.setSpacing(10)
+        self.build_performance(performance_column)
+        self.build_audio_panel(performance_column)
+        self.build_mixer(mixer_column)
+        self.build_diagnostics(mixer_column)
+        performance_column.addStretch()
+        mixer_column.addStretch()
+        body.addLayout(performance_column, 1)
+        body.addLayout(mixer_column, 1)
+        root.addLayout(body, 1)
+
+        footer = self.label(&quot;pAI  •  ECE 5730  •  Cornell University&quot;, &quot;secondary&quot;)
+        footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        root.addWidget(footer)
+
+    # === AGENT STATUS ===
+    def build_agents(self, root):
+        row = QHBoxLayout()
+
+        for name, short, gain, pan in INSTRUMENTS:
+            panel = QFrame()
+            panel.setObjectName(&quot;agentStatus&quot;)
+
+            layout = QHBoxLayout(panel)
+            layout.setContentsMargins(7, 5, 7, 5)
+            layout.setSpacing(5)
+
+            indicator = self.label(&quot;●&quot;)
+            indicator.setStyleSheet(
+                &quot;color: #737373; font-size: 16px;&quot;
+            )
+            indicator.setAlignment(
+                Qt.AlignmentFlag.AlignCenter
+            )
+
+            title = self.label(short, &quot;secondary&quot;)
+            title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+            panel.setToolTip(
+                f&quot;{name}: status unavailable without CDC&quot;
+            )
+
+            layout.addWidget(indicator)
+            layout.addWidget(title)
+
+            self.agent_indicators.append((indicator, panel))
+
+            row.addWidget(panel)
+
+        root.addLayout(row)
+
+    def update_agent_indicators(self, mask=None):
+        self.agent_mask = mask
+
+        for i, (indicator, panel) in enumerate(
+            self.agent_indicators
+        ):
+            name = INSTRUMENTS[i][0]
+
+            if mask is None:
+                color = &quot;#737373&quot;
+                status = &quot;Unknown&quot;
+
+            elif mask &amp; (1 &lt;&lt; i):
+                color = &quot;#10A37F&quot;
+                status = &quot;Discovered&quot;
+
+            else:
+                color = &quot;#D9534F&quot;
+                status = &quot;Not discovered&quot;
+
+            indicator.setStyleSheet(
+                f&quot;color: {color}; font-size: 16px;&quot;
+            )
+
+            panel.setToolTip(f&quot;{name}: {status}&quot;)
+
+    # === PERFORMANCE CONTROLS ===
+    def build_performance(self, root):
+        panel, layout = self.panel(&quot;Performance&quot;)
+
+        layout.addWidget(
+            self.label(&quot;GENERATION PARAMETERS&quot;, &quot;groupTitle&quot;)
+        )
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(4)
+
+        tempo = QSpinBox()
+        tempo.setRange(40, 300)
+        tempo.setValue(160)
+        tempo.setSuffix(&quot; BPM&quot;)
+
+        form = QComboBox()
+        form.addItems([&quot;AABA&quot;, &quot;ABAC&quot;, &quot;ABAB&quot;])
+
+        feel = QComboBox()
+        feel.addItems([&quot;Swing&quot;, &quot;Straight&quot;, &quot;Auto&quot;])
+
+        key = QComboBox()
+        key.addItems([&quot;Automatic&quot;])
+
+        for note in [
+            &quot;C&quot;, &quot;C#&quot;, &quot;D&quot;, &quot;Eb&quot;, &quot;E&quot;, &quot;F&quot;,
+            &quot;F#&quot;, &quot;G&quot;, &quot;Ab&quot;, &quot;A&quot;, &quot;Bb&quot;, &quot;B&quot;
+        ]:
+            key.addItems([
+                f&quot;{note} major&quot;,
+                f&quot;{note} minor&quot;
+            ])
+
+        seed = QSpinBox()
+        seed.setRange(0, 2147483647)
+        seed.setSpecialValueText(&quot;Random (0)&quot;)
+        seed.setToolTip(&quot;0 chooses a fresh random seed on each Generate; positive seeds repeat.&quot;)
+        seed.setValue(1)
+
+        improv = QComboBox()
+        improv.addItems([&quot;Disabled&quot;, &quot;Enabled&quot;])
+
+        # Retain references for generation &amp; presets.
+        self.tempo_select = tempo
+        self.form_select = form
+        self.feel_select = feel
+        self.key_select = key
+        self.seed_select = seed
+        self.improv_select = improv
+
+        self.generation_widgets = [
+            tempo, form, feel, key, seed, improv
+        ]
+
+        controls = [
+            (&quot;Tempo&quot;, tempo),
+            (&quot;Form&quot;, form),
+            (&quot;Feel&quot;, feel),
+            (&quot;Key&quot;, key),
+            (&quot;Seed&quot;, seed),
+            (&quot;Improvisation&quot;, improv)
+        ]
+
+        for index, (name, control) in enumerate(controls):
+            cell = QVBoxLayout()
+            cell.setSpacing(3)
+            cell.addWidget(self.label(name, &quot;secondary&quot;))
+
+            control.setEnabled(False)
+            cell.addWidget(control)
+            grid.addLayout(cell, index // 3, index % 3)
+
+        layout.addLayout(grid)
+
+        separator = QFrame()
+        separator.setFrameShape(QFrame.Shape.HLine)
+        separator.setObjectName(&quot;separator&quot;)
+        layout.addWidget(separator)
+        layout.addWidget(
+            self.label(&quot;TRANSPORT&quot;, &quot;groupTitle&quot;)
+        )
+
+        buttons = QHBoxLayout()
+        self.generate_button = QPushButton(&quot;✦  Generate&quot;)
+        self.start_button = QPushButton(&quot;▷  Start&quot;)
+        self.stop_button = QPushButton(&quot;■  Stop&quot;)
+        self.reset_button = QPushButton(&quot;↺  Reset&quot;)
+        self.stop_button.setToolTip(&quot;Stop and discard this performance&quot;)
+        self.reset_button.setToolTip(&quot;Clear playback and unlock generation; keep mixer settings&quot;)
+        self.stop_button.clicked.connect(lambda: self.request_performance(&quot;STOP&quot;))
+        self.reset_button.clicked.connect(lambda: self.request_performance(&quot;RESET&quot;))
+
+        self.generate_button.clicked.connect(
+            self.generate_performance
+        )
+
+        self.start_button.clicked.connect(
+            lambda: self.request_performance(&quot;START&quot;)
+        )
+
+        for button in (
+            self.generate_button,
+            self.start_button,
+            self.stop_button,
+            self.reset_button
+        ):
+            button.setEnabled(False)
+
+        self.generate_button.setObjectName(&quot;generate&quot;)
+        self.start_button.setObjectName(&quot;start&quot;)
+        self.stop_button.setObjectName(&quot;stop&quot;)
+        self.reset_button.setObjectName(&quot;reset&quot;)
+
+        for button in (
+            self.generate_button,
+            self.start_button,
+            self.stop_button,
+            self.reset_button
+        ):
+            buttons.addWidget(button, 1)
+
+        layout.addLayout(buttons)
+
+        self.performance_status = self.label(
+            &quot;Searching for conductor...&quot;, &quot;secondary&quot;
+        )
+
+        self.performance_status.setWordWrap(True)
+        layout.addWidget(self.performance_status)
+        self.section_status = self.label(&quot;Musical progress available after Start&quot;, &quot;secondary&quot;)
+        self.section_status.setWordWrap(True)
+        layout.addWidget(self.section_status)
+        self.section_progress = QProgressBar()
+        self.section_progress.setObjectName(&quot;sectionProgress&quot;)
+        self.section_progress.setRange(0, 10000)
+        self.section_progress.setValue(0)
+        self.section_progress.setTextVisible(False)
+        self.section_progress.setFixedHeight(8)
+        self.section_progress.setToolTip(&quot;Received PCM timeline; each section is 32 bars&quot;)
+        layout.addWidget(self.section_progress)
+        self.progress_animation = QPropertyAnimation(self.section_progress, b&quot;value&quot;, self)
+        # Animate only toward confirmed device samples. No host-clock extrapolation.
+        self.progress_animation.setDuration(180)
+
+        root.addWidget(panel)
+
+    # === ENSEMBLE MIXER ===
+    def build_mixer(self, root):
+        panel, layout = self.panel(&quot;Ensemble mixer&quot;)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(4)
+
+        for column, name in enumerate(
+            [&quot;Instrument&quot;, &quot;Gain&quot;, &quot;Pan&quot;, &quot;Mute&quot;, &quot;Solo&quot;]
+        ):
+            grid.addWidget(
+                self.label(name, &quot;secondary&quot;),
+                0, column
+            )
+
+        for agent, (name, short, gain, pan) in enumerate(
+            INSTRUMENTS
+        ):
+            row = agent + 1
+            grid.addWidget(self.label(name), row, 0)
+
+            # === GAIN ===
+            gain_slider = QSlider(Qt.Orientation.Horizontal)
+            gain_slider.setRange(0, 2 * self.calibration[agent])
+            gain_slider.setSingleStep(
+                max(1, self.calibration[agent] // 50)
+            )
+            gain_slider.setPageStep(
+                max(1, self.calibration[agent] // 10)
+            )
+            gain_slider.setToolTip(
+                &quot;Relative volume: 0.50 = calibrated level&quot;
+            )
+
+            gain_slider.setValue(gain)
+            gain_slider.setEnabled(False)
+
+            gain_label = self.label(
+                &quot;0.50&quot;, &quot;secondary&quot;
+            )
+            gain_label.setMinimumWidth(42)
+
+            gain_layout = QHBoxLayout()
+            gain_layout.setSpacing(8)
+            gain_layout.addWidget(gain_slider)
+            gain_layout.addWidget(gain_label)
+
+            grid.addLayout(gain_layout, row, 1)
+
+            gain_slider.valueChanged.connect(
+                lambda value, i=agent, label=gain_label:
+                    self.change_gain(i, value, label)
+            )
+
+            # === PAN ===
+            pan_slider = PanDial()
+            pan_slider.setValue(pan)
+            pan_slider.setEnabled(False)
+
+            grid.addWidget(
+                pan_slider,
+                row,
+                2,
+                Qt.AlignmentFlag.AlignCenter
+            )
+
+            pan_slider.valueChanged.connect(
+                lambda value, i=agent:
+                    self.queue_mixer(&quot;PAN&quot;, i, value)
+            )
+
+            # === MUTE ===
+            mute = QPushButton(&quot;M&quot;)
+            mute.setCheckable(True)
+            mute.setEnabled(False)
+            mute.setFixedWidth(32)
+
+            mute.toggled.connect(
+                lambda checked, i=agent:
+                    self.queue_mixer(&quot;MUTE&quot;, i, int(checked))
+            )
+
+            grid.addWidget(mute, row, 3)
+
+            # === SOLO ===
+            solo = QPushButton(&quot;S&quot;)
+            solo.setEnabled(False)
+            solo.setFixedWidth(32)
+
+            solo.clicked.connect(
+                lambda checked=False, i=agent:
+                    self.solo_instrument(i)
+            )
+
+            grid.addWidget(solo, row, 4)
+
+            self.mixer_widgets.append(
+                (gain_slider, gain_label,
+                pan_slider, mute, solo)
+            )
+
+        grid.setColumnStretch(1, 2)
+        grid.setColumnStretch(2, 0)
+
+        layout.addLayout(grid)
+
+        buttons = QHBoxLayout()
+
+        self.unmute_button = QPushButton(&quot;Unmute all&quot;)
+        self.unmute_button.clicked.connect(self.unmute_all)
+        self.unmute_button.setEnabled(False)
+
+        self.reset_levels_button = QPushButton(&quot;Reset levels&quot;)
+        self.reset_levels_button.clicked.connect(self.reset_levels)
+        self.reset_levels_button.setEnabled(False)
+        buttons.addWidget(self.reset_levels_button)
+
+        self.copy_mixer_button = QPushButton(&quot;Copy preset&quot;)
+        self.copy_mixer_button.clicked.connect(self.copy_preset)
+        self.copy_mixer_button.setEnabled(False)
+
+        self.paste_preset_button = QPushButton(&quot;Paste preset&quot;)
+        self.paste_preset_button.clicked.connect(self.paste_preset)
+        self.paste_preset_button.setEnabled(False)
+
+        buttons.addWidget(self.unmute_button)
+        buttons.addWidget(self.copy_mixer_button)
+        buttons.addWidget(self.paste_preset_button)
+
+        layout.addLayout(buttons)
+        root.addWidget(panel)
+
+    # === AUDIO MONITOR PANEL ===
+    def build_audio_panel(self, root):
+        panel, layout = self.panel(&quot;Audio monitor&quot;)
+
+        # === Device selection ===
+        self.input_select = QComboBox()
+        self.output_select = QComboBox()
+
+        devices = QGridLayout()
+        devices.setHorizontalSpacing(10)
+        devices.setVerticalSpacing(3)
+        for column, (title, selector) in enumerate((
+            (&quot;Input device&quot;, self.input_select),
+            (&quot;Output device&quot;, self.output_select)
+        )):
+            selector.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            selector.setMinimumContentsLength(12)
+            selector.currentTextChanged.connect(selector.setToolTip)
+            selector.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            devices.addWidget(self.label(title, &quot;secondary&quot;), 0, column)
+            devices.addWidget(selector, 1, column)
+            devices.setColumnStretch(column, 1)
+        layout.addLayout(devices)
+
+        # === Connection controls ===
+        buttons = QHBoxLayout()
+
+        self.refresh_button = QPushButton(&quot;↻ Refresh&quot;)
+        self.refresh_button.setToolTip(
+            &quot;Rescan available audio input and output devices&quot;
+        )
+
+        self.connect_button = QPushButton(&quot;Connect audio&quot;)
+        self.connect_button.setObjectName(&quot;primary&quot;)
+
+        self.monitor_button = QPushButton(&quot;Monitor speakers&quot;)
+        self.monitor_button.setEnabled(False)
+
+        self.refresh_button.clicked.connect(self.refresh_devices)
+        self.connect_button.clicked.connect(self.toggle_capture)
+        self.monitor_button.clicked.connect(self.toggle_monitor)
+
+        buttons.addWidget(self.refresh_button)
+        buttons.addWidget(self.connect_button)
+        buttons.addWidget(self.monitor_button)
+
+        layout.addLayout(buttons)
+
+        # === Stereo level meters ===
+        self.meters = []
+        self.level_labels = []
+
+        for channel in [&quot;L&quot;, &quot;R&quot;]:
+            row = QHBoxLayout()
+            row.addWidget(self.label(channel, &quot;secondary&quot;))
+
+            meter = QProgressBar()
+            meter.setRange(0, 60)
+            meter.setValue(0)
+            meter.setTextVisible(False)
+
+            level = self.label(&quot;-inf dBFS&quot;, &quot;secondary&quot;)
+            level.setMinimumWidth(84)
+
+            row.addWidget(meter, 1)
+            row.addWidget(level)
+
+            self.meters.append(meter)
+            self.level_labels.append(level)
+
+            layout.addLayout(row)
+
+        # === Host listening volume ===
+        volume_row = QHBoxLayout()
+        volume_row.addWidget(
+            self.label(&quot;Listening volume&quot;, &quot;secondary&quot;)
+        )
+
+        volume = QSlider(Qt.Orientation.Horizontal)
+        self.listening_volume_slider = volume
+        volume.setRange(0, 100)
+        volume.setValue(50)
+
+        self.volume_label = self.label(&quot;50%&quot;, &quot;secondary&quot;)
+
+        volume.valueChanged.connect(self.set_volume)
+
+        volume_row.addWidget(volume, 1)
+        volume_row.addWidget(self.volume_label)
+
+        layout.addLayout(volume_row)
+
+        layout.addWidget(
+            self.label(
+                &quot;48 kHz  •  Stereo PCM  •  Live capture&quot;,
+                &quot;secondary&quot;
+            )
+        )
+
+        root.addWidget(panel)
+
+    # === DIAGNOSTICS PANEL ===
+    def build_diagnostics(self, root):
+        panel, layout = self.panel(&quot;Diagnostics&quot;)
+        self.diagnostic_labels = {}
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(8)
+        metrics = [
+            (&quot;Audio stream&quot;, &quot;Audio stream&quot;),
+            (&quot;Received frames&quot;, &quot;Frames&quot;),
+            (&quot;Captured audio&quot;, &quot;Captured&quot;),
+            (&quot;Embedded status&quot;, &quot;Embedded&quot;),
+            (&quot;Host input overflows&quot;, &quot;Input overflows&quot;),
+            (&quot;Host output underflows&quot;, &quot;Output underflows&quot;),
+            (&quot;Monitor queue drops&quot;, &quot;Queue drops&quot;),
+            (&quot;Monitor queue underruns&quot;, &quot;Queue underruns&quot;)
+        ]
+        for index, (name, title) in enumerate(metrics):
+            cell = QVBoxLayout()
+            cell.setSpacing(2)
+            caption = self.label(title, &quot;metricCaption&quot;)
+            caption.setToolTip(name)
+            value = self.label(&quot;—&quot;, &quot;metricValue&quot;)
+            value.setToolTip(name)
+            cell.addWidget(caption)
+            cell.addWidget(value)
+            self.diagnostic_labels[name] = value
+            grid.addLayout(cell, index // 4, index % 4)
+            grid.setColumnStretch(index % 4, 1)
+        layout.addLayout(grid)
+
+        root.addWidget(panel)
+
+    # === DEVICE DISCOVERY ===
+    def refresh_devices(self):
+        if self.audio.active:
+            return
+
+        previous_input = self.input_select.currentText()
+        previous_output = self.output_select.currentText()
+
+        try:
+            self.audio.refresh_devices()
+            inputs, outputs = self.audio.devices()
+
+            self.input_select.clear()
+            self.output_select.clear()
+
+            for index, name in inputs:
+                self.input_select.addItem(name, index)
+
+            for index, name in outputs:
+                self.output_select.addItem(name, index)
+
+            # Preserve previous input selection when possible.
+            selected = self.input_select.findText(previous_input)
+
+            if selected &lt; 0:
+                for i in range(self.input_select.count()):
+                    if &quot;pai stereo&quot; in self.input_select.itemText(i).lower():
+                        selected = i
+                        break
+
+            if selected &gt;= 0:
+                self.input_select.setCurrentIndex(selected)
+
+            # Preserve previous output selection.
+            selected = self.output_select.findText(previous_output)
+
+            if selected &lt; 0:
+                for i in range(self.output_select.count()):
+                    name = self.output_select.itemText(i).lower()
+
+                    if &quot;macbook&quot; in name and &quot;speaker&quot; in name:
+                        selected = i
+                        break
+
+            if selected &gt;= 0:
+                self.output_select.setCurrentIndex(selected)
+
+            self.connect_button.setEnabled(
+                self.input_select.count() &gt; 0
+            )
+
+        except Exception as error:
+            self.show_error(error)
+
+    # === CAPTURE CONNECTION ===
+    def toggle_capture(self):
+        if self.audio.input_stream is not None:
+            try:
+                self.audio.stop()
+            except Exception as error:
+                self.show_error(error)
+            finally:
+                self.set_disconnected()
+            return
+
+        try:
+            self.audio.start(self.input_select.currentData())
+            self.connect_button.setText(&quot;Disconnect&quot;)
+
+            self.connection_status.setText(&quot;Audio connected&quot;)
+            self.connection_status.setStyleSheet(&quot;color: #10A37F;&quot;)
+
+            self.monitor_button.setEnabled(
+                self.output_select.count() &gt; 0
+            )
+
+            self.input_select.setEnabled(False)
+            self.refresh_button.setEnabled(False)
+
+        except Exception as error:
+            self.set_disconnected()
+            self.show_error(error)
+
+    def set_disconnected(self):
+        self.connect_button.setText(&quot;Connect audio&quot;)
+        self.monitor_button.setText(&quot;Monitor speakers&quot;)
+        self.monitor_button.setEnabled(False)
+
+        self.input_select.setEnabled(True)
+        self.output_select.setEnabled(True)
+        self.refresh_button.setEnabled(True)
+
+        self.connection_status.setText(&quot;Audio disconnected&quot;)
+        self.connection_status.setStyleSheet(&quot;color: #B4B4B4;&quot;)
+
+    # === SPEAKER MONITORING ===
+    def toggle_monitor(self):
+        try:
+            if self.audio.monitoring:
+                self.audio.stop_output()
+                self.monitor_button.setText(&quot;Monitor speakers&quot;)
+                self.output_select.setEnabled(True)
+
+            else:
+                self.audio.start_output(
+                    self.output_select.currentData()
+                )
+
+                self.monitor_button.setText(&quot;Mute monitor&quot;)
+                self.output_select.setEnabled(False)
+
+        except Exception as error:
+            self.show_error(error)
+
+    def set_volume(self, value):
+        self.audio.volume = value / 100.0
+        self.volume_label.setText(f&quot;{value}%&quot;)
+
+    # === LIVE AUDIO DISPLAY ===
+    def update_audio(self):
+        if (
+            self.audio.input_stream is not None
+            and not self.audio.active
+        ):
+            try:
+                self.audio.stop()
+            except Exception:
+                pass
+
+            self.set_disconnected()
+
+        for i, peak in enumerate(self.audio.peak):
+            if peak &gt; 0:
+                db = 20 * math.log10(peak)
+                value = int(max(0, min(60, db + 60)))
+                self.level_labels[i].setText(f&quot;{db:.1f} dBFS&quot;)
+
+            else:
+                value = 0
+                self.level_labels[i].setText(&quot;-inf dBFS&quot;)
+
+            self.meters[i].setValue(value)
+
+        audio = self.audio
+
+        values = {
+            &quot;Audio stream&quot;:
+                &quot;Active&quot; if audio.active else &quot;Closed&quot;,
+
+            &quot;Received frames&quot;:
+                f&quot;{audio.received_frames:,}&quot;,
+
+            &quot;Captured audio&quot;:
+                f&quot;{audio.received_frames / SAMPLE_RATE:.1f} s&quot;,
+
+            &quot;Host input overflows&quot;:
+                str(audio.input_overflows),
+
+            &quot;Host output underflows&quot;:
+                str(audio.output_underflows),
+
+            &quot;Monitor queue drops&quot;:
+                str(audio.queue_drops),
+
+            &quot;Monitor queue underruns&quot;:
+                str(audio.queue_underruns),
+
+            &quot;Embedded status&quot;:
+                self.embedded_state
+        }
+
+        for name, value in values.items():
+            self.diagnostic_labels[name].setText(value)
+
+
+    # === AUTOMATIC CDC CONNECTION ===
+    def connect_control(self):
+        try:
+            self.control.connect()
+            self.embedded_state = &quot;CONNECTING&quot;
+
+            self.conductor_status.setText(
+                &quot;● Connecting to conductor&quot;
+            )
+
+            self.performance_status.setText(
+                &quot;Reading conductor configuration...&quot;
+            )
+
+            self.commands.append(&quot;STATUS&quot;)
+            self.commands.append(&quot;CONFIG&quot;)
+
+            for agent in range(len(INSTRUMENTS)):
+                self.commands.append(f&quot;MIXER {agent}&quot;)
+
+        except Exception:
+            self.disconnect_control()
+
+
+    def disconnect_control(self):
+        try:
+            self.control.disconnect()
+        except Exception:
+            pass
+
+        self.commands.clear()
+        self.pending_mixer.clear()
+        self.mixer_loaded.clear()
+
+        self.active_command = None
+        self.embedded_state = &quot;DISCONNECTED&quot;
+
+        self.conductor_status.setText(
+            &quot;● Conductor disconnected&quot;
+        )
+        self.conductor_status.setStyleSheet(
+            &quot;color: #737373;&quot;
+        )
+
+        self.performance_status.setText(
+            &quot;Searching for conductor...&quot;
+        )
+
+        self.update_agent_indicators(None)
+
+        self.generate_button.setEnabled(False)
+        self.start_button.setEnabled(False)
+        self.stop_button.setEnabled(False)
+        self.reset_button.setEnabled(False)
+        self.transport_supported = False
+        self.improv_supported = False
+        self.transport_pending = None
+        self.clear_progress(&quot;Musical progress unavailable while disconnected&quot;)
+
+        self.enable_mixer(False)
+
+        for widget in self.generation_widgets:
+            widget.setEnabled(False)
+
+
+    def enable_mixer(self, enabled):
+        for gain, label, pan, mute, solo in self.mixer_widgets:
+            gain.setEnabled(enabled)
+            pan.setEnabled(enabled)
+            mute.setEnabled(enabled)
+            solo.setEnabled(enabled)
+
+        self.unmute_button.setEnabled(enabled)
+        self.copy_mixer_button.setEnabled(enabled)
+        self.reset_levels_button.setEnabled(enabled)
+        self.paste_preset_button.setEnabled(enabled)
+
+    def request_performance(self, command):
+        if not self.control.connected:
+            return
+
+        operation = command.split()[0]
+        if operation in (&quot;STOP&quot;, &quot;RESET&quot;):
+            # Keep the outstanding CDC exchange intact, but cancel unsent starts
+            # and generations. Transport takes priority over slider traffic.
+            self.commands = deque(c for c in self.commands
+                if c.split()[0] not in (&quot;START&quot;, &quot;GENERATE&quot;, &quot;STOP&quot;, &quot;RESET&quot;, &quot;STATUS&quot;))
+            self.commands.appendleft(&quot;STATUS&quot;)
+            self.commands.appendleft(command)
+        else:
+            self.commands.append(command)
+            self.commands.append(&quot;STATUS&quot;)
+        self.transport_pending = operation
+        self.update_transport_buttons()
+        if operation in (&quot;STOP&quot;, &quot;RESET&quot;):
+            self.progress_animation.stop()
+            self.performance_status.setText(
+                &quot;Stopping and clearing instruments...&quot; if operation == &quot;STOP&quot;
+                else &quot;Resetting instruments for a new configuration...&quot;)
+
+    def update_transport_buttons(self):
+        state = self.embedded_state
+        busy = self.transport_pending is not None
+        self.generate_button.setEnabled(state == &quot;WAIT_HOST&quot; and not busy)
+        self.start_button.setEnabled(state == &quot;READY&quot; and not busy)
+        stopping = self.transport_pending in (&quot;STOP&quot;, &quot;RESET&quot;)
+        self.stop_button.setEnabled(self.transport_supported and not stopping and (
+            state in (&quot;PREPARING&quot;, &quot;READY&quot;, &quot;RUNNING&quot;) or
+            self.transport_pending in (&quot;GENERATE&quot;, &quot;START&quot;)))
+        self.reset_button.setEnabled(self.transport_supported and not stopping and
+            state in (&quot;WAIT_HOST&quot;, &quot;PREPARING&quot;, &quot;READY&quot;, &quot;RUNNING&quot;, &quot;STOPPED&quot;, &quot;ERROR&quot;, &quot;COMPLETED&quot;))
+        for widget in self.generation_widgets:
+            widget.setEnabled(state == &quot;WAIT_HOST&quot; and not busy)
+        self.improv_select.setEnabled(state == &quot;WAIT_HOST&quot; and not busy and self.improv_supported)
+
+    def clear_progress(self, text):
+        self.progress_animation.stop()
+        self.section_progress.setValue(0)
+        self.progress_cycle = None
+        self.section_status.setText(text)
+
+    def update_musical_progress(self, sample, duration, improv, section=None, soloist=255):
+        state = self.embedded_state
+        if state == &quot;COMPLETED&quot;:
+            self.clear_progress(&quot;Performance complete · 7 sections · Reset to generate again&quot;)
+            self.section_progress.setValue(10000)
+            return
+        if state != &quot;RUNNING&quot; or duration == 0:
+            text = {
+                &quot;READY&quot;: (&quot;Head + solos ready · 7 × 32 bars&quot; if improv else &quot;Head ready · 32 bars · improvisation disabled&quot;),
+                &quot;PREPARING&quot;: &quot;Preparing head...&quot;,
+                &quot;STOPPING&quot;: &quot;Clearing musical timeline...&quot;,
+                &quot;RESETTING&quot;: &quot;Clearing musical timeline...&quot;,
+                &quot;STOPPED&quot;: &quot;Performance cleared&quot;,
+                &quot;WAIT_HOST&quot;: &quot;Choose a configuration, then Generate&quot;,
+                &quot;ERROR&quot;: &quot;Progress unavailable — reset required&quot;
+            }.get(state, &quot;Waiting for musical timeline...&quot;)
+            self.clear_progress(text)
+            return
+        if improv and section is None:
+            self.clear_progress(&quot;Update firmware for solo section reporting&quot;)
+            return
+        if improv and section == 4:
+            self.clear_progress(&quot;Final head complete · finishing performance...&quot;)
+            self.section_progress.setValue(10000)
+            return
+        cycle, position = divmod(sample, duration)
+        bar = min(32, position * 32 // duration + 1)
+        remaining = math.ceil((duration - position) / SAMPLE_RATE)
+        if improv:
+            title = {3: &quot;Trumpet improv&quot;, 4: &quot;Trombone improv&quot;, 5: &quot;Sax improv&quot;}.get(soloist, &quot;Head&quot;) if section == 3 else &quot;Head&quot;
+            location = f&quot;section {min(cycle + 1, 7)}/7&quot;
+            suffix = &quot;&quot;
+        else:
+            title, location, suffix = &quot;Head&quot;, f&quot;chorus {cycle + 1}&quot;, &quot; · improv disabled&quot;
+        self.section_status.setText(
+            f&quot;{title} · {location} · bar {bar}/32 · &quot;
+            f&quot;{remaining // 60}:{remaining % 60:02d} left{suffix}&quot;)
+        target = position * 10000 // duration
+        self.progress_animation.stop()
+        if cycle != self.progress_cycle:
+            self.section_progress.setValue(target)
+        else:
+            self.progress_animation.setStartValue(self.section_progress.value())
+            self.progress_animation.setEndValue(target)
+            self.progress_animation.start()
+        self.progress_cycle = cycle
+
+    # === MIXER CONTROL ===
+    def queue_mixer(self, operation, agent, value):
+        if self.control.connected:
+            # Coalesce rapid slider changes.
+            # Only retain the newest requested value.
+            self.pending_mixer[(operation, agent)] = value
+
+
+    def change_gain(self, agent, value, label):
+        normalized = value / (2 * self.calibration[agent])
+
+        label.setText(f&quot;{normalized:.2f}&quot;)
+        label.setToolTip(f&quot;Effective gain: {value / 256:.2f}x&quot;)
+        self.queue_mixer(&quot;GAIN&quot;, agent, value)
+
+
+    def solo_instrument(self, selected):
+        for agent, widgets in enumerate(self.mixer_widgets):
+            mute = widgets[3]
+            mute.setChecked(agent != selected)
+
+
+    def unmute_all(self):
+        for widgets in self.mixer_widgets:
+            widgets[3].setChecked(False)
+
+
+    # === PERFORMANCE PRESETS ===
+    def copy_preset(self):
+        # Ensure copied mixer values have been submitted.
+        if self.pending_mixer or self.active_command:
+            QMessageBox.information(
+                self,
+                &quot;Preset&quot;,
+                &quot;Mixer updates are still being processed. &quot;
+                &quot;Try copying again.&quot;
+            )
+            return
+
+        mixer = []
+
+        for agent, widgets in enumerate(self.mixer_widgets):
+            gain, label, pan, mute, solo = widgets
+
+            mixer.append({
+                &quot;instrument&quot;: INSTRUMENTS[agent][0],
+                &quot;calibration&quot;: self.calibration[agent],
+                &quot;gain&quot;: gain.value(),
+                &quot;pan&quot;: pan.value(),
+                &quot;muted&quot;: mute.isChecked()
+            })
+
+        preset = {
+            &quot;format&quot;: &quot;pAI-preset&quot;,
+            &quot;version&quot;: 1,
+
+            &quot;generation&quot;: self.generation_config(),
+
+            &quot;improvisation&quot;: self.generation_config()[&quot;improvisation&quot;],
+
+            &quot;listening_volume&quot;:
+                self.listening_volume_slider.value(),
+
+            &quot;mixer&quot;: mixer
+        }
+
+        QApplication.clipboard().setText(
+            json.dumps(preset, indent=2)
+        )
+
+        QMessageBox.information(
+            self,
+            &quot;Preset&quot;,
+            &quot;Complete performance preset copied.&quot;
+        )
+
+
+    def reset_levels(self):
+        for agent, widgets in enumerate(self.mixer_widgets):
+            gain_slider = widgets[0]
+
+            gain_slider.setValue(
+                self.calibration[agent]
+            )
+
+    def paste_preset(self):
+        try:
+            preset = json.loads(
+                QApplication.clipboard().text()
+            )
+
+            self.validate_preset(preset)
+
+        except Exception as error:
+            QMessageBox.warning(
+                self,
+                &quot;Invalid preset&quot;,
+                str(error)
+            )
+            return
+
+        generation_editable = (
+            self.embedded_state == &quot;WAIT_HOST&quot;
+            and not self.commands
+            and not (
+                self.active_command
+                and self.active_command.startswith(&quot;GENERATE&quot;)
+            )
+        )
+
+        if generation_editable:
+            self.load_generation_config({**preset[&quot;generation&quot;],
+                &quot;improvisation&quot;: preset[&quot;improvisation&quot;]})
+
+        # === RESTORE MIXER ===
+        for agent, item in enumerate(preset[&quot;mixer&quot;]):
+            gain, label, pan, mute, solo = (
+                self.mixer_widgets[agent]
+            )
+
+            self.calibration[agent] = item[&quot;calibration&quot;]
+
+            for widget in (gain, pan, mute):
+                widget.blockSignals(True)
+
+            gain.setMaximum(
+                2 * self.calibration[agent]
+            )
+
+            gain.setValue(item[&quot;gain&quot;])
+            pan.setValue(item[&quot;pan&quot;])
+            mute.setChecked(item[&quot;muted&quot;])
+
+            label.setText(
+                f&quot;{item['gain'] / (2 * self.calibration[agent]):.2f}&quot;
+            )
+
+            for widget in (gain, pan, mute):
+                widget.blockSignals(False)
+
+            gain.update()
+            pan.update()
+
+            # Explicitly submit all restored parameters.
+            self.queue_mixer(&quot;GAIN&quot;, agent, item[&quot;gain&quot;])
+            self.queue_mixer(&quot;PAN&quot;, agent, item[&quot;pan&quot;])
+
+            self.queue_mixer(
+                &quot;MUTE&quot;, agent, int(item[&quot;muted&quot;])
+            )
+
+        self.listening_volume_slider.setValue(
+            preset[&quot;listening_volume&quot;]
+        )
+
+        if generation_editable:
+            message = (
+                &quot;Preset loaded. Press Generate to &quot;
+                &quot;prepare the saved performance.&quot;
+            )
+        else:
+            message = (
+                &quot;Mixer restored. Generation parameters &quot;
+                &quot;cannot change during an existing performance. &quot;
+                &quot;Press Reset, then paste again before Generate.&quot;
+            )
+
+        QMessageBox.information(
+            self, &quot;Preset loaded&quot;, message
+        )
+
+
+    def validate_preset(self, preset):
+        def require_int(value, minimum, maximum):
+            if (
+                type(value) is not int
+                or not minimum &lt;= value &lt;= maximum
+            ):
+                raise ValueError(
+                    &quot;Preset parameter outside supported range.&quot;
+                )
+
+        if (
+            preset[&quot;format&quot;] != &quot;pAI-preset&quot;
+            or preset[&quot;version&quot;] != 1
+        ):
+            raise ValueError(&quot;Unsupported preset format.&quot;)
+
+        config = preset[&quot;generation&quot;]
+
+        require_int(config[&quot;tempo&quot;], 40, 300)
+        require_int(config[&quot;seed&quot;], 0, 2147483647)
+        require_int(config[&quot;form&quot;], 0, 2)
+        require_int(config[&quot;feel&quot;], 0, 2)
+        require_int(config[&quot;key&quot;], -1, 23)
+
+        if type(preset[&quot;improvisation&quot;]) is not bool:
+            raise ValueError(&quot;Invalid improvisation setting.&quot;)
+        if preset[&quot;improvisation&quot;] and not self.improv_supported:
+            raise ValueError(&quot;Update conductor firmware to use improvisation presets.&quot;)
+        if &quot;improvisation&quot; in config and config[&quot;improvisation&quot;] != preset[&quot;improvisation&quot;]:
+            raise ValueError(&quot;Conflicting improvisation settings.&quot;)
+
+        require_int(preset[&quot;listening_volume&quot;], 0, 100)
+
+        if len(preset[&quot;mixer&quot;]) != len(INSTRUMENTS):
+            raise ValueError(&quot;Incorrect instrument count.&quot;)
+
+        for agent, item in enumerate(preset[&quot;mixer&quot;]):
+            if item[&quot;instrument&quot;] != INSTRUMENTS[agent][0]:
+                raise ValueError(&quot;Incorrect instrument order.&quot;)
+
+            require_int(
+                item[&quot;calibration&quot;],
+                1,
+                MIXER_GAIN_MAX // 2
+            )
+
+            require_int(
+                item[&quot;gain&quot;],
+                0,
+                2 * item[&quot;calibration&quot;]
+            )
+
+            require_int(item[&quot;pan&quot;], -100, 100)
+
+            if type(item[&quot;muted&quot;]) is not bool:
+                raise ValueError(&quot;Invalid mute value.&quot;)
+
+    # === CDC RESPONSE HANDLING ===
+    def process_response(self, response):
+        fields = response.split()
+
+        if not fields:
+            raise RuntimeError(&quot;Empty CDC response.&quot;)
+
+        # === PERFORMANCE STATUS ===
+        if fields[0] == &quot;STATE&quot; and len(fields) in (2, 3, 6, 8):
+            self.embedded_state = fields[1]
+
+            self.conductor_status.setText(
+                &quot;● Conductor connected&quot;
+            )
+            self.conductor_status.setStyleSheet(
+                &quot;color: #10A37F;&quot;
+            )
+
+            if len(fields) &gt;= 3:
+                mask = int(fields[2])
+
+                if not 0 &lt;= mask &lt; (1 &lt;&lt; len(INSTRUMENTS)):
+                    raise RuntimeError(&quot;Invalid agent mask.&quot;)
+
+                self.update_agent_indicators(mask)
+
+            else:
+                # Compatibility with previous firmware
+                self.update_agent_indicators(None)
+
+            messages = {
+                &quot;BOOT&quot;: &quot;Initializing conductor...&quot;,
+                &quot;DISCOVERY&quot;: &quot;Discovering instruments...&quot;,
+                &quot;WAIT_HOST&quot;: &quot;Ready to generate.&quot;,
+                &quot;PREPARING&quot;: &quot;Generating arrangement...&quot;,
+                &quot;READY&quot;: &quot;Arrangement prepared. Ready to start.&quot;,
+                &quot;RUNNING&quot;: &quot;Performance in progress&quot;,
+                &quot;ERROR&quot;: &quot;Embedded error. Press Reset to retry; check missing instruments.&quot;,
+                &quot;STOPPING&quot;: &quot;Stopping and clearing instruments...&quot;,
+                &quot;RESETTING&quot;: &quot;Resetting PCM playback...&quot;,
+                &quot;STOPPED&quot;: &quot;Stopped. Press Reset to change configuration and generate again.&quot;,
+                &quot;COMPLETED&quot;: &quot;Performance complete. Press Reset to generate again.&quot;
+            }
+
+            self.performance_status.setText(
+                messages.get(
+                    self.embedded_state,
+                    self.embedded_state
+                )
+            )
+
+            # A STATUS queued before the click must not re-enable controls.
+            if not any(c.split()[0] in (&quot;GENERATE&quot;, &quot;START&quot;, &quot;STOP&quot;, &quot;RESET&quot;)
+                       for c in self.commands):
+                self.transport_pending = None
+            self.transport_supported = len(fields) in (6, 8)
+            self.improv_supported = len(fields) == 8
+            self.update_transport_buttons()
+            if len(fields) in (6, 8):
+                sample, duration, improv = map(int, fields[3:6])
+                if sample &lt; 0 or duration &lt; 0 or improv not in (0, 1):
+                    raise RuntimeError(&quot;Invalid progress response.&quot;)
+                section, soloist = (map(int, fields[6:8]) if len(fields) == 8 else (None, 255))
+                if section is not None and (section not in (2, 3, 4) or soloist not in (3, 4, 5, 255)):
+                    raise RuntimeError(&quot;Invalid musical section.&quot;)
+                self.update_musical_progress(sample, duration, improv, section, soloist)
+            else:
+                self.clear_progress(&quot;Progress / Stop / Reset require updated conductor firmware&quot;)
+
+        elif fields[0] == &quot;CONFIG&quot; and len(fields) in (6, 7):
+            tempo, seed, form, feel, key = map(
+                int, fields[1:6]
+            )
+
+            self.load_generation_config({
+                &quot;tempo&quot;: tempo,
+                &quot;seed&quot;: seed,
+                &quot;form&quot;: form,
+                &quot;feel&quot;: feel,
+                &quot;key&quot;: key,
+                &quot;improvisation&quot;: bool(int(fields[6])) if len(fields) == 7 else False
+            })
+
+        # === MIXER READBACK ===
+        elif fields[0] == &quot;MIXER&quot; and len(fields) == 5:
+            agent, gain, pan, muted = map(int, fields[1:])
+
+            if not 0 &lt;= agent &lt; len(self.mixer_widgets):
+                raise RuntimeError(&quot;Invalid mixer response.&quot;)
+
+            gs, label, ps, mute, solo = self.mixer_widgets[agent]
+
+            # Readback must not trigger outbound commands.
+            for widget in (gs, ps, mute):
+                widget.blockSignals(True)
+
+            # Preserve externally configured gains if they
+            # exceed the current instrument's calibrated range
+            if gain &gt; gs.maximum():
+                self.calibration[agent] = (gain + 1) // 2
+                gs.setMaximum(2 * self.calibration[agent])
+
+            gs.setValue(gain)
+            ps.setValue(pan)
+            mute.setChecked(bool(muted))
+
+            normalized = gain / (2 * self.calibration[agent])
+            label.setText(f&quot;{normalized:.2f}&quot;)
+            label.setToolTip(f&quot;Effective gain: {gain / 256:.2f}x&quot;)
+
+            for widget in (gs, ps, mute):
+                widget.blockSignals(False)
+
+            self.mixer_loaded.add(agent)
+
+            if len(self.mixer_loaded) == len(INSTRUMENTS):
+                self.enable_mixer(True)
+
+        elif fields[0] == &quot;ERR&quot;:
+            self.transport_pending = None
+            self.performance_status.setText(f&quot;Command rejected: {response}. Refreshing status...&quot;)
+            self.commands.appendleft(&quot;STATUS&quot;)
+
+        elif response != &quot;OK&quot;:
+            raise RuntimeError(
+                f&quot;Unexpected response: {response}&quot;
+            )
+
+
+    # === NONBLOCKING CDC SERVICE ===
+    def update_control(self):
+        now = time.monotonic()
+
+        if not self.control.connected:
+            if self.embedded_state != &quot;DISCONNECTED&quot;:
+                self.disconnect_control()
+
+            if now - self.last_connect_attempt &gt;= 1.0:
+                self.last_connect_attempt = now
+                self.connect_control()
+
+            return
+
+        try:
+            # === RECEIVE OUTSTANDING RESPONSE ===
+            for response in self.control.receive():
+                if self.active_command is not None:
+                    self.process_response(response)
+                    self.active_command = None
+
+            # Await acknowledgement before sending
+            # another command.
+            if self.active_command is not None:
+                if now - self.command_time &gt; 1.0:
+                    raise RuntimeError(
+                        f&quot;CDC timeout: {self.active_command}&quot;
+                    )
+                return
+
+            command = None
+
+            # === SELECT NEXT COMMAND ===
+            if self.commands:
+                command = self.commands.popleft()
+
+            elif self.pending_mixer:
+                key = next(iter(self.pending_mixer))
+                value = self.pending_mixer.pop(key)
+
+                operation, agent = key
+                command = f&quot;{operation} {agent} {value}&quot;
+
+            elif now - self.last_status_time &gt;= 0.2:
+                command = &quot;STATUS&quot;
+
+            # === TRANSMIT ===
+            if command is not None:
+                self.control.send(command)
+
+                self.active_command = command
+                self.command_time = now
+
+                if command == &quot;STATUS&quot;:
+                    self.last_status_time = now
+
+        except Exception as error:
+            print(f&quot;CDC connection: {error}&quot;)
+            self.disconnect_control()
+
+    # === APPLICATION ERROR HANDLING ===
+    def show_error(self, error):
+        QMessageBox.warning(
+            self,
+            &quot;Audio connection&quot;,
+            str(error)
+        )
+
+    def closeEvent(self, event):
+        self.timer.stop()
+        self.control_timer.stop()
+
+        try:
+            self.control.disconnect()
+            self.audio.stop()
+        finally:
+            event.accept()
+
+    # === GENERATION CONFIGURATION
+    def generation_config(self):
+        return {
+            &quot;tempo&quot;: self.tempo_select.value(),
+            &quot;seed&quot;: self.seed_select.value(),
+            &quot;form&quot;: self.form_select.currentIndex(),
+            &quot;feel&quot;: [2, 1, 0][
+                self.feel_select.currentIndex()
+            ],
+            &quot;key&quot;: self.key_select.currentIndex() - 1,
+            &quot;improvisation&quot;: self.improv_supported and self.improv_select.currentIndex() == 1
+        }
+
+
+    def load_generation_config(self, config):
+        self.improv_select.setCurrentIndex(int(config.get(&quot;improvisation&quot;, False)))
+        self.tempo_select.setValue(config[&quot;tempo&quot;])
+        self.seed_select.setValue(config[&quot;seed&quot;])
+        self.form_select.setCurrentIndex(config[&quot;form&quot;])
+
+        self.feel_select.setCurrentIndex(
+            [2, 1, 0].index(config[&quot;feel&quot;])
+        )
+
+        self.key_select.setCurrentIndex(
+            config[&quot;key&quot;] + 1
+        )
+
+
+    def generate_performance(self):
+        config = self.generation_config()
+        if config[&quot;seed&quot;] == 0:
+            config[&quot;seed&quot;] = random.randint(1, 2147483647)
+
+        command = (
+            f&quot;GENERATE {config['tempo']} &quot;
+            f&quot;{config['seed']} &quot;
+            f&quot;{config['form']} &quot;
+            f&quot;{config['feel']} &quot;
+            f&quot;{config['key']}&quot;
+        )
+
+        if self.improv_supported:
+            command += f&quot; {int(config['improvisation'])}&quot;
+        self.request_performance(command)
+
+        for widget in self.generation_widgets:
+            widget.setEnabled(False)</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

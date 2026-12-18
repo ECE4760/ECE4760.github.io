@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tusb_config.h | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>tusb_config.h</h1>
+<p class="source-path"><code>firmware/conductor/tusb_config.h</code></p>
+<pre class="source-pre" tabindex="0" aria-label="tusb_config.h source"><code data-lang="c">
+/*
+ * tusb_config.h
+ * TinyUSB configuration for the conductor (Pico 2) to stage bytes for USB TX
+ * USB Audio Class 2.0 (UAC2) - 48kHz, 16-bit stereo PCM
+ * 
+ * (1) Configures USB device stack at compile time
+ *     Defines...
+ *      - enabled USB device class, 
+ *      - audio format &amp; buffer / packet sizes
+ * (2) Conductor operates as a USB AUDIO INPUT device (microphone)
+ *     Pico 2 (device) --&gt; USB --&gt; Mac / PC (host)
+ *     Endpoints defined as...
+ *      - (IN)  sends data Pico    --&gt; PC
+ *      - (OUT) receives data Pico &lt;-- PC
+ * 
+ * 
+ * REFERENCES / CREDIT:
+ *  - This was heavily adapted from docs.tinyusb.org with further help from its corresponding 
+ *    example project (tinyusb/examples/device/audio_test) and the TinyUSB source code 
+ *    itself (https://github.com/hathach/tinyusb/tree/master/examples/device/audio_test)
+ * 
+ */
+
+#ifndef TUSB_CONFIG_H
+#define TUSB_CONFIG_H
+
+#include &quot;audio_config.h&quot;
+
+// ========================================
+// === USB CONTROLLER CONFIG 
+// ========================================
+#define CFG_TUD_ENABLED         1           // Enable TinyUSB device stack
+#define CFG_TUD_ENDPOINT0_SIZE  64          // Control endpoint size (max 64 bytes)
+
+// ========================================
+// === USB DEVICE CLASSES
+// ========================================
+#define CFG_TUD_AUDIO           1           // Enable USB Audio Class driver (recognition)
+#define CFG_TUD_CDC             1           // Disable USB CDC class         (serial)
+
+// === CDC SERIAL COMMUNICATION ===
+#define CFG_TUD_CDC_RX_BUFSIZE  64
+#define CFG_TUD_CDC_TX_BUFSIZE  256
+#define CFG_TUD_CDC_EP_BUFSIZE  64
+
+// ========================================
+// === AUDIO CLASS CONFIGURATION
+// ========================================
+#define CFG_TUD_AUDIO_FUNC_1_SAMPLE_RATE \
+    AUDIO_SAMPLE_RATE                       // System sampling rate (PCM &amp; USB TX)
+
+#define CFG_TUD_AUDIO_ENABLE_EP_IN  1       // Enable audio IN endpoint (Pico --&gt; PC)
+
+#define CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX \
+    AUDIO_OUTPUT_CHANNELS                   // System output PCM channels (stereo = 2)
+
+// 16 bits/sample / 8 bits/byte = 2 bytes/sample
+// 2 channels * 2 bytes/sample = 4 bytes/stereo frame
+#define CFG_TUD_AUDIO_FUNC_1_N_BYTES_PER_SAMPLE_TX \
+    (AUDIO_SAMPLE_BITS / 8)                 // Bytes per PCM channel sample
+
+// ========================================
+// === AUDIO FUNCTION CONFIGURATION
+// ========================================
+#define CFG_TUD_AUDIO_FUNC_1_DESC_LEN       118  // Total descriptor length (including IAD)
+#define CFG_TUD_AUDIO_FUNC_1_N_AS_INT       1    // One AS interface (2 alt. settings)
+#define CFG_TUD_AUDIO_FUNC_1_CTRL_BUF_SZ    64   // CTRL buffer size
+
+// ========================================
+// === USB AUDIO ENDPOINT PACKET SIZE
+// ========================================
+// Maximum isochronous IN packet size
+// {sample rate, sample width, channel count}
+#define CFG_TUD_AUDIO_EP_SZ_IN \
+    TUD_AUDIO_EP_SIZE( \
+        CFG_TUD_AUDIO_FUNC_1_SAMPLE_RATE, \
+        CFG_TUD_AUDIO_FUNC_1_N_BYTES_PER_SAMPLE_TX, \
+        CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX)
+
+// Maximum advertised packet size for Audio Func 1 IN endpoint (Pico --&gt; PC)
+#define CFG_TUD_AUDIO_FUNC_1_EP_IN_SZ_MAX \
+    CFG_TUD_AUDIO_EP_SZ_IN
+
+// ========================================
+// === USB AUDIO SOFTWARE BUFFER
+//     &gt; Holds PCM bytes submitted to USB driver while TinyUSB handles TX to host
+//     &gt; Must be at least 2x the endpoint size to avoid dropped samples
+//       (allocate capacity)
+// ========================================
+// TinyUSB's internal audio transmission FIFO
+#define CFG_TUD_AUDIO_FUNC_1_EP_IN_SW_BUF_SZ \
+    (4 * CFG_TUD_AUDIO_EP_SZ_IN)
+
+#endif
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

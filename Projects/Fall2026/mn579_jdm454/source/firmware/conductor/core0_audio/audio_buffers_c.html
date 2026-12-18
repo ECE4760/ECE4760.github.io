@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>audio_buffers.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>audio_buffers.c</h1>
+<p class="source-path"><code>firmware/conductor/core0_audio/audio_buffers.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="audio_buffers.c source"><code data-lang="c">
+/*
+ * audio_buffers.c
+ *
+ * Stereo PCM circular buffer implementation
+ * (1) Provides 8-block FIFO buffer (audio producer &lt;--&gt; USB audio consumer)
+ * (2) Uses Pico SDK mutex for cross-core synchronization
+ * 
+ */
+
+#include &quot;audio_buffers.h&quot;
+
+#include &lt;string.h&gt;
+#include &quot;pico/mutex.h&quot;
+
+// ========================================
+// === AUDIO BUFFER STORAGE
+// ========================================
+// Fixed-size array of stereo PCM blocks
+static audio_stereo_block_t audio_buffer[AUDIO_BUFFER_BLOCKS];
+
+// Circular buffer variables (indices &amp; occupancy)
+static uint32_t write_index = 0;    // next available slot
+static uint32_t read_index = 0;     // oldest queued block
+static uint32_t block_count = 0;    // # of queued blocks
+
+// Mutex protecting shared buffer state
+static mutex_t buffer_mutex;
+
+// ========================================
+// === AUDIO BUFFER INITIALIZATION
+// ========================================
+void audio_buffers_init(void) {
+    mutex_init(&amp;buffer_mutex);
+
+    // Reset buffer positions &amp; occupancy
+    write_index = 0;
+    read_index = 0;
+    block_count = 0;
+
+    // Clear / reset all stored PCM samples
+    memset(audio_buffer, 0, sizeof(audio_buffer));
+}
+
+// ========================================
+// === AUDIO BUFFER CLEAR
+//      &gt; Discard queued PCM blocks between streaming sessions
+//      &gt; Preserve existing mutex initialization
+// ========================================
+void audio_buffers_clear(void) {
+    // Obtain exclusive access to buffer state
+    mutex_enter_blocking(&amp;buffer_mutex);
+
+    // Discard queued blocks and reset FIFO positions
+    write_index = 0;
+    read_index = 0;
+    block_count = 0;
+
+    mutex_exit(&amp;buffer_mutex);
+}
+
+// ========================================
+// === PUSH PCM BLOCK   [ BLOCKING ]
+// ========================================
+bool audio_buffers_push(const audio_stereo_block_t *block) {
+    if (block == NULL) return false;            // Reject invalid input
+
+    mutex_enter_blocking(&amp;buffer_mutex);        // Obtain exclusive access to buffer
+    if (block_count &gt;= AUDIO_BUFFER_BLOCKS) {   // Reject block if buffer FULL
+        mutex_exit(&amp;buffer_mutex);
+        return false;
+    }
+
+    // IF SPACE IN BUFFER...
+    // - Copy PCM block --&gt; next available slot
+    // - Advance write index (wrap around at end)
+    // - Increment occupancy (block count)
+    audio_buffer[write_index] = *block;
+    write_index = (write_index + 1) % AUDIO_BUFFER_BLOCKS;
+    block_count++;
+
+    mutex_exit(&amp;buffer_mutex);                  // Release buffer access
+    return true;
+}
+
+// ========================================
+// === POP PCM BLOCK    [ NONBLOCKING ]
+// ========================================
+bool audio_buffers_pop(audio_stereo_block_t *block) {
+    if (block == NULL) return false;            // Reject invalid output pointer
+
+    // Attempt access without blocking USB operation
+    if (!mutex_try_enter(&amp;buffer_mutex, NULL)) { 
+        return false; 
+    }
+    
+    if (block_count == 0) {                     // Reject read if buffer EMPTY
+        mutex_exit(&amp;buffer_mutex);
+        return false;
+    }
+
+    // IF BUFFER NOT EMPTY...
+    // - Retrieve oldest PCM block
+    // - Advance read index (wrap around at end)
+    // - Decrement occupancy (block count)
+    *block = audio_buffer[read_index];
+    read_index = (read_index + 1) % AUDIO_BUFFER_BLOCKS;
+    block_count--;
+
+    mutex_exit(&amp;buffer_mutex);                  // Release buffer access
+    return true;
+}
+
+// ========================================
+// === AUDIO BUFFER STATUS  [BLOCKING]
+//      &gt; Protect occupancy read from concurrent updates
+// ========================================
+uint32_t audio_buffers_count(void) {
+    mutex_enter_blocking(&amp;buffer_mutex);
+    uint32_t count = block_count;
+    mutex_exit(&amp;buffer_mutex);
+    return count;
+}
+
+uint32_t audio_buffers_free(void) {
+    mutex_enter_blocking(&amp;buffer_mutex);
+    uint32_t free_blocks = AUDIO_BUFFER_BLOCKS - block_count;
+    mutex_exit(&amp;buffer_mutex);
+    return free_blocks;
+}
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

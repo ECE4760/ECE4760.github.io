@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>usb_audio.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>usb_audio.c</h1>
+<p class="source-path"><code>firmware/conductor/core0_audio/usb_audio.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="usb_audio.c source"><code data-lang="c">
+/*
+ * usb_audio.c
+ *
+ * TinyUSB Audio Class 2.0 callbacks follow TUSB device API, adapted for 
+ * conductor's fixed-rate stereo PCM configuration...
+ *  - Core 0 owns USB initialization &amp; servicing
+ *  - Streams fixed-rate PCM from the conductor FIFO to TinyUSB
+ *
+ * 
+ * REFERENCES:
+ *  - tinyusb/src/class/audio/audio_device.h
+ *  - tinyusb/examples/device/audio_test/src/main.c
+ * 
+ * 
+ * +--------------------------------------------------------+
+ * | KNOWN ISSUE: ISSUE-001 — USB Audio Stream Restart      |
+ * | (See: Final_Project/KNOWN_ISSUES.md)                   |
+ * | &gt; Initial USB streaming works, but reopening the audio |
+ * |   interface may fail until the Pico 2 is reconnected.  |
+ * +--------------------------------------------------------+
+ * 
+ */
+
+#include &lt;string.h&gt;
+#include &quot;pico/time.h&quot;
+
+#include &quot;audio_buffers.h&quot;
+#include &quot;audio_types.h&quot;
+#include &quot;usb_audio.h&quot;
+#include &quot;performance_state.h&quot;
+
+#include &lt;stdint.h&gt;
+#include &quot;tusb.h&quot;
+
+#include &quot;audio_config.h&quot;
+#include &quot;usb_device_config.h&quot;
+
+// ========================================
+// === USB AUDIO STREAMING STATE
+// ========================================
+#define USB_PACKET_INTERVAL_US 1000u
+#define USB_AUDIO_TEST_TONE 0               // Temporary USB audio isolation test
+
+static audio_stereo_block_t tx_block;       // Current block TX to TinyUSB
+
+static bool streaming_active    = false;
+static bool tx_pending          = false;    // tx_block contains unfinished TX
+
+static uint32_t stream_generation = 0;      // Incremented on each stream activation
+
+static uint16_t tx_offset       = 0;        // Bytes already accepted from tx_block
+static uint64_t next_tx_us      = 0;        // Time of next USB audio submission
+
+// Cumulative count of USB audio blocks replaced with silence
+static uint32_t usb_silence_block_count = 0;
+
+// ========================================
+// === USB CONTROL &amp; STREAM DIAGNOSTICS
+// ========================================
+// Retained for inspection through SWD / GDB.
+
+typedef struct {
+    uint32_t mounts;
+    uint32_t unmounts;
+    uint32_t suspends;
+
+    uint32_t entity_get_requests;
+    uint32_t entity_set_requests;
+
+    uint32_t clock_frequency_requests;
+    uint32_t clock_range_requests;
+    uint32_t clock_validity_requests;
+
+    uint32_t interface_requests;
+    uint32_t endpoint_closures;
+
+    uint32_t stream_activations;
+    uint32_t stream_deactivations;
+
+    uint32_t write_calls;
+    uint32_t bytes_written;
+    uint32_t zero_byte_writes;
+
+    uint16_t last_wIndex;
+    uint16_t last_wValue;
+    uint16_t last_wLength;
+
+    uint8_t last_request;
+    uint8_t last_interface;
+    uint8_t last_alt_setting;
+
+} usb_debug_stats_t;
+
+volatile usb_debug_stats_t usb_debug_stats = {0};
+
+// ========================================
+// === USB TRANSMISSION STATE RESET
+//      &gt; Discard unfinished PCM block
+//      &gt; Reset transmission scheduling
+// ========================================
+static void usb_audio_reset_tx(void) {
+    tx_pending = false;
+    tx_offset = 0;
+    next_tx_us = 0;
+}
+
+// Reset application-owned audio transmission state.
+// TinyUSB manages its own endpoint lifecycle.
+static void usb_audio_stop_stream(void) {
+    streaming_active = false;
+    usb_audio_reset_tx();
+    audio_buffers_clear();
+}
+
+// ========================================
+// === USB CONNECTION DIAGNOSTICS
+// ========================================
+void tud_mount_cb(void) {
+    usb_debug_stats.mounts++;
+}
+void tud_umount_cb(void) {
+    usb_debug_stats.unmounts++;
+    usb_audio_stop_stream();
+}
+void tud_suspend_cb(bool remote_wakeup_en) {
+    (void)remote_wakeup_en;
+    usb_debug_stats.suspends++;
+    usb_audio_stop_stream();
+}
+
+// USB Initialization &amp; Setup
+void usb_audio_init(void)      { tud_init(0);          }
+void usb_audio_task(void)      { tud_task();           }
+bool usb_audio_connected(void) { return tud_mounted(); }
+
+// Audio streaming status
+bool usb_audio_streaming(void) { return streaming_active &amp;&amp; tud_ready(); }
+// Current USB streaming generation
+uint32_t usb_audio_stream_generation(void) { return stream_generation; }
+
+// ========================================
+// === USB AUDIO UNDERRUN DIAGNOSTICS
+// ========================================
+uint32_t usb_audio_silence_blocks(void) {
+    return usb_silence_block_count;
+}
+
+// ========================================
+// === USB AUDIO PCM STREAMING
+//      &gt; Transfer queued PCM blocks to TinyUSB for transmission
+//      &gt; Maintain 1 ms packet scheduling (48 stereo frames)
+//      &gt; Handle partial writes &amp; FIFO underruns
+// ========================================
+void usb_audio_stream_task(void) {
+    // Reset TX state when host not actively streaming
+    if (!usb_audio_streaming()) {
+        usb_audio_reset_tx();
+        return;
+    }
+
+    if (performance_state_get() != SYSTEM_STATE_RUNNING) {
+        audio_buffers_clear();
+        memset(&amp;tx_block, 0, sizeof(tx_block));
+    }
+
+    // Start TX schedule when streaming begins
+    uint64_t now = time_us_64();
+    if (next_tx_us == 0) { next_tx_us = now; }
+
+    // Complete previously accepted partial write first
+    if (tx_pending) {
+        // Locate remaining PCM bytes within current block
+        const uint8_t *data = (const uint8_t *)&amp;tx_block;
+        uint16_t remaining  = (uint16_t)(sizeof(tx_block) - tx_offset);
+
+        // Submit remaining bytes to TinyUSB TX FIFO
+        // (advance offset by bytes accepted)
+        uint16_t written = tud_audio_write(data + tx_offset, remaining);
+
+        usb_debug_stats.write_calls++;
+        usb_debug_stats.bytes_written += written;
+
+        if (written == 0) {
+            usb_debug_stats.zero_byte_writes++;
+        }
+
+        tx_offset += written;
+
+        // Entire PCM block accepted; ready for next block
+        if (tx_offset == sizeof(tx_block)) {
+            tx_pending = false;
+            tx_offset = 0;
+        }
+
+        return;
+    }
+
+    // Wait until next 1 ms TX interval
+    if (now &lt; next_tx_us) { return; }
+    next_tx_us += USB_PACKET_INTERVAL_US;
+
+    // Avoid burst submissions
+    if (next_tx_us &lt;= now) { next_tx_us = now + USB_PACKET_INTERVAL_US; }
+
+    // Read oldest queued PCM block
+    if (!audio_buffers_pop(&amp;tx_block)) {
+        memset(&amp;tx_block, 0, sizeof(tx_block));
+
+        // Silence before synchronized playback is
+        // intentional, not a PCM buffer underrun
+        if (performance_state_get() == SYSTEM_STATE_RUNNING) {
+            usb_silence_block_count++;
+        }
+    }
+
+    // ========================================
+    // === TEMPORARY USB AUDIO TEST
+    //      &gt; 1 kHz square wave @ 48 kHz
+    //      &gt; Bypass musical PCM immediately before TX
+    // ========================================
+    #if USB_AUDIO_TEST_TONE
+        for (uint32_t i = 0; i &lt; AUDIO_BLOCK_FRAMES; i++) {
+            int16_t sample = (i &lt; 24) ? 4000 : -4000;
+
+            tx_block.frames[i].left  = sample;
+            tx_block.frames[i].right = sample;
+        }
+    #endif
+
+    // Start TX; retain any unwritten bytes
+    tx_pending = true;
+    tx_offset = 0;
+}
+
+
+// ========================================
+// === AUDIO CONTROL REQUESTS
+//     &gt; Called when host request information
+//     &gt; During enumeration &amp; audio setup
+//       (CLK freq. &amp; supported rates)
+// ========================================
+bool tud_audio_get_req_entity_cb(
+    uint8_t rhport,
+    tusb_control_request_t const *request
+) {
+    usb_debug_stats.entity_get_requests++;
+    usb_debug_stats.last_wIndex = request-&gt;wIndex;
+    usb_debug_stats.last_wValue = request-&gt;wValue;
+    usb_debug_stats.last_wLength = request-&gt;wLength;
+    usb_debug_stats.last_request = request-&gt;bRequest;
+
+    // Upper 8 bits --&gt; entityID &amp; ctrlSelector
+    uint8_t entity  = TU_U16_HIGH(request-&gt;wIndex);  // wIndex = entity
+    uint8_t control = TU_U16_HIGH(request-&gt;wValue); // wValue = property
+
+    // Only the CLK src exposes readable ctrls
+    if (entity != USB_AUDIO_CLOCK_ID) { return false; }
+
+    // === CLOCK VALIDITY ===
+    // Fixed internal USB audio clock;
+    // valid even before ensemble PCM playback begins
+    if (control == AUDIO_CS_CTRL_CLK_VALID &amp;&amp;
+        request-&gt;bRequest == AUDIO_CS_REQ_CUR) {
+
+        // Clock validity handler
+        usb_debug_stats.clock_validity_requests++;
+
+        audio_control_cur_1_t validity = {
+            .bCur = 1
+        };
+
+        return tud_audio_buffer_and_schedule_control_xfer(
+            rhport,
+            request,
+            &amp;validity,
+            sizeof(validity)
+        );
+    }
+
+    // (1) Host asking: &quot;What sample rate are you currently using?&quot;
+    if (control == AUDIO_CS_CTRL_SAM_FREQ &amp;&amp;
+        request-&gt;bRequest == AUDIO_CS_REQ_CUR) {
+
+        // Current sample frequency handler
+        usb_debug_stats.clock_frequency_requests++;
+        
+        // UAC2 freq. response; 4-byte (Hz)
+        audio_control_cur_4_t frequency = {
+            .bCur = AUDIO_SAMPLE_RATE
+        };
+
+        // Pass to TinyUSB, schedule ctrl --&gt; requesting host
+        return tud_audio_buffer_and_schedule_control_xfer(
+            rhport, request,
+            &amp;frequency, sizeof(frequency)
+        );
+    }
+
+    // (2) Host asking: &quot;Which sample rates can this device support?&quot;
+    // (supported sample rates: fixed at 48 kHz)
+    if (control == AUDIO_CS_CTRL_SAM_FREQ &amp;&amp;
+        request-&gt;bRequest == AUDIO_CS_REQ_RANGE) {
+
+        // Sample frequency range handler
+        usb_debug_stats.clock_range_requests++;
+
+        // One supported range (containing min, max, &amp; res)
+        audio_control_range_4_n_t(1) range = {
+            .wNumSubRanges = 1,
+            .subrange = {
+                {
+                    .bMin = AUDIO_SAMPLE_RATE,  // Minimum: 48 KHz
+                    .bMax = AUDIO_SAMPLE_RATE,  // Maximum: 48 KHz
+                    .bRes = 0                   // Fixed rate
+                }
+            }
+        };
+
+        // Send supported freq. through EP0
+        return tud_audio_buffer_and_schedule_control_xfer(
+            rhport, request,
+            &amp;range, sizeof(range)
+        );
+    }
+
+    // Reject unsupported requests
+    return false;
+}
+
+// AC SET-Request... host attempts to modify ctrl
+// lock is fixed; reject unsupported SET requests
+bool tud_audio_set_req_entity_cb(
+    uint8_t rhport,
+    tusb_control_request_t const *request,
+    uint8_t *buffer
+) {
+    usb_debug_stats.entity_set_requests++;
+    usb_debug_stats.last_wIndex = request-&gt;wIndex;
+    usb_debug_stats.last_wValue = request-&gt;wValue;
+    usb_debug_stats.last_wLength = request-&gt;wLength;
+    usb_debug_stats.last_request = request-&gt;bRequest;
+
+    (void)rhport;
+    (void)request;
+    (void)buffer;
+
+    return false;
+}
+
+
+// ========================================
+// === AUDIO STREAMING INTERFACE CONTROL
+//     - The descriptors define two settings...
+//          0: Audio streaming disabled (no data endpoint)
+//          1: Audio streaming enabled  (isochronous IN endpoint)
+//     - The following callbacks (cb) allow response to USB
+//       interface / endpoint config. changes...
+// ========================================
+// Host SET alternate interface setting
+bool tud_audio_set_itf_cb(
+    uint8_t rhport,
+    tusb_control_request_t const *request
+) {
+    (void)rhport;
+
+    uint8_t interface = TU_U16_LOW(request-&gt;wIndex);
+    uint8_t alt_setting = TU_U16_LOW(request-&gt;wValue);
+
+    usb_debug_stats.interface_requests++;
+    usb_debug_stats.last_interface = interface;
+    usb_debug_stats.last_alt_setting = alt_setting;
+
+    // Handle changes to Audio Streaming interface only
+    if (interface == USB_AUDIO_STREAMING_ITF) {
+        usb_audio_stop_stream();        // Streaming disabled by host
+        if (alt_setting == USB_AUDIO_ALT_ACTIVE) {
+            usb_debug_stats.stream_activations++;
+            stream_generation++;        // Identify new streaming session
+            streaming_active = true;    // Enable PCM TX
+        } else {
+            usb_debug_stats.stream_deactivations++;
+        }
+    }
+
+    return true;
+}
+
+// Host SET existing endpoint closed
+// ( alt 1: active --&gt; alt 0: inactive )
+bool tud_audio_set_itf_close_ep_cb(
+    uint8_t rhport,
+    tusb_control_request_t const *request
+) {
+    (void)rhport;               // USB root hub port
+    (void)request;              // host SET_INTERFACE ctrl request
+    usb_debug_stats.endpoint_closures++;
+
+    usb_audio_stop_stream();
+    return true;                // acknowledge interface change
+}
+
+// ========================================
+// === UNSUPPORTED AUDIO CONTROL REQUESTS
+//      &gt; no functional logic; 
+//      &gt; unsupported request fail predictably
+// ========================================
+// Host GET interface-level control
+bool tud_audio_get_req_itf_cb(
+    uint8_t rhport,
+    tusb_control_request_t const *request
+) {
+    (void)rhport;
+    (void)request;
+    return false;
+}
+
+// Host GET endpoint-level property
+bool tud_audio_get_req_ep_cb(
+    uint8_t rhport,
+    tusb_control_request_t const *request
+) {
+    (void)rhport;
+    (void)request;
+    return false;
+}
+
+// Host SET interface-level audio control
+bool tud_audio_set_req_itf_cb(
+    uint8_t rhport,
+    tusb_control_request_t const *request,
+    uint8_t *buffer
+) {
+    (void)rhport;
+    (void)request;
+    (void)buffer;
+    return false;
+}
+
+// Host SET endpoint-level audio property
+bool tud_audio_set_req_ep_cb(
+    uint8_t rhport,
+    tusb_control_request_t const *request,
+    uint8_t *buffer
+) {
+    (void)rhport;
+    (void)request;
+    (void)buffer;
+    return false;
+}</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

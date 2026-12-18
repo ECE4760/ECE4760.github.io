@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>performance_state.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>performance_state.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/performance_state.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="performance_state.c source"><code data-lang="c">/*
+ * performance_state.c
+ *
+ * Mutex-protected conductor state shared between
+ * USB / audio processing &amp; musical coordination;
+ *
+ * Core 0...
+ *  &gt; Publishes host start request
+ *  &gt; Starts synchronized PCM clock
+ *
+ * Core 1...
+ *  &gt; Discovers agents
+ *  &gt; Generates &amp; distributes musical head
+ *  &gt; Publishes preparation status
+ * 
+ */
+
+#include &quot;performance_state.h&quot;
+#include &quot;performance_rules.h&quot;
+#include &lt;stddef.h&gt;
+#include &quot;pico/mutex.h&quot;
+
+// ========================================
+// === SHARED PERFORMANCE STATE
+// ========================================
+static mutex_t state_mutex;
+static system_state_t system_state = SYSTEM_STATE_BOOT;
+
+static bool generate_requested = false;
+static bool start_requested = false;
+
+// Configuration committed by Core 0;
+// consumed by Core 1 during generation
+static performance_config_t requested_config = {
+    .seed = 1,
+    .tempo_bpm = 160,
+    .form = HEAD_FORM_AABA,
+    .feel = MUSIC_FEEL_SWING,
+    .auto_key = true
+};
+
+static uint8_t agent_mask = 0;
+static bool reset_after_stop = false;
+static bool completed = false;
+static uint64_t sample_position = 0;
+static uint64_t section_samples = 0;
+
+// ========================================
+// === INITIALIZATION
+// ========================================
+void performance_state_init(void) {
+    mutex_init(&amp;state_mutex);
+    system_state = SYSTEM_STATE_BOOT;
+    generate_requested = false;
+    start_requested = false;
+    agent_mask = 0;
+    reset_after_stop = false;
+    completed = false;
+    sample_position = 0;
+    section_samples = 0;
+}
+
+// ========================================
+// === STATE ACCESS
+// ========================================
+system_state_t performance_state_get(void) {
+    mutex_enter_blocking(&amp;state_mutex);
+    system_state_t state = system_state;
+    mutex_exit(&amp;state_mutex);
+
+    return state;
+}
+
+void performance_state_set(system_state_t state) {
+    mutex_enter_blocking(&amp;state_mutex);
+    system_state = state;
+    mutex_exit(&amp;state_mutex);
+}
+
+// ========================================
+// === HOST START REQUEST
+// ========================================
+bool performance_start_requested(void) {
+    mutex_enter_blocking(&amp;state_mutex);
+    bool requested = start_requested;
+    mutex_exit(&amp;state_mutex);
+
+    return requested;
+}
+
+void performance_request_start(void) {
+    mutex_enter_blocking(&amp;state_mutex);
+    start_requested = true;
+    mutex_exit(&amp;state_mutex);
+}
+
+// ========================================
+// === HOST GENERATION REQUEST
+// ========================================
+bool performance_generate_requested(void) {
+    mutex_enter_blocking(&amp;state_mutex);
+    bool requested = generate_requested;
+    mutex_exit(&amp;state_mutex);
+
+    return requested;
+}
+
+bool performance_request_generate(
+    const performance_config_t *config
+) {
+    if (config == NULL) return false;
+
+    mutex_enter_blocking(&amp;state_mutex);
+
+    bool accepted =
+        (system_state == SYSTEM_STATE_WAIT_HOST) &amp;&amp; 
+        !generate_requested;
+
+    if (accepted) {
+        requested_config = *config;
+        generate_requested = true;
+        system_state = SYSTEM_STATE_PREPARING;
+    }
+
+    mutex_exit(&amp;state_mutex);
+    return accepted;
+}
+
+void performance_get_config(
+    performance_config_t *config
+) {
+    mutex_enter_blocking(&amp;state_mutex);
+    *config = requested_config;
+    mutex_exit(&amp;state_mutex);
+}
+
+// ========================================
+// === AGENT DISCOVERY STATE
+// ========================================
+void performance_set_agent_mask(uint8_t mask) {
+    mutex_enter_blocking(&amp;state_mutex);
+    agent_mask = mask;
+    mutex_exit(&amp;state_mutex);
+}
+
+uint8_t performance_get_agent_mask(void) {
+    mutex_enter_blocking(&amp;state_mutex);
+    uint8_t mask = agent_mask;
+    mutex_exit(&amp;state_mutex);
+
+    return mask;
+}
+
+bool performance_state_transition(system_state_t expected, system_state_t next) {
+    mutex_enter_blocking(&amp;state_mutex);
+    bool accepted = system_state == expected;
+    if (accepted) system_state = next;
+    mutex_exit(&amp;state_mutex);
+    return accepted;
+}
+
+bool performance_request_stop(bool reset) {
+    mutex_enter_blocking(&amp;state_mutex);
+    bool accepted = system_state == SYSTEM_STATE_WAIT_HOST ||
+        system_state == SYSTEM_STATE_PREPARING ||
+        system_state == SYSTEM_STATE_READY ||
+        system_state == SYSTEM_STATE_RUNNING ||
+        system_state == SYSTEM_STATE_STOPPED ||
+        system_state == SYSTEM_STATE_ERROR || system_state == SYSTEM_STATE_COMPLETED;
+    if (accepted) {
+        reset_after_stop = reset;
+        completed = false;
+        start_requested = false;
+        generate_requested = false;
+        system_state = SYSTEM_STATE_STOPPING;
+    }
+    mutex_exit(&amp;state_mutex);
+    return accepted;
+}
+
+void performance_finish_stop(void) {
+    mutex_enter_blocking(&amp;state_mutex);
+    if (system_state == SYSTEM_STATE_DRAINED) {
+        start_requested = false;
+        generate_requested = false;
+        if (completed) {
+            sample_position = PERFORMANCE_IMPROV_CHORUSES * section_samples;
+            system_state = SYSTEM_STATE_COMPLETED;
+        } else {
+            sample_position = 0;
+            section_samples = 0;
+            system_state = reset_after_stop ? SYSTEM_STATE_WAIT_HOST : SYSTEM_STATE_STOPPED;
+        }
+    }
+    mutex_exit(&amp;state_mutex);
+}
+
+void performance_get_status(performance_status_t *status) {
+    mutex_enter_blocking(&amp;state_mutex);
+    *status = (performance_status_t) {
+        .state = system_state, .agent_mask = agent_mask,
+        .sample = sample_position, .section_samples = section_samples,
+        .improvisation = requested_config.improvisation,
+        .section = performance_section_for_chorus(section_samples ? sample_position/section_samples : 0,
+            requested_config.improvisation),
+        .soloist = performance_soloist_for_chorus(section_samples ? sample_position/section_samples : 0,
+            requested_config.improvisation)
+    };
+    mutex_exit(&amp;state_mutex);
+}
+
+uint64_t performance_get_sample(void) {
+    mutex_enter_blocking(&amp;state_mutex);
+    uint64_t sample = sample_position;
+    mutex_exit(&amp;state_mutex);
+    return sample;
+}
+
+void performance_set_sample(uint64_t sample) {
+    mutex_enter_blocking(&amp;state_mutex);
+    if (system_state == SYSTEM_STATE_RUNNING) sample_position = sample;
+    mutex_exit(&amp;state_mutex);
+}
+
+void performance_set_section_samples(uint64_t samples) {
+    mutex_enter_blocking(&amp;state_mutex);
+    section_samples = samples;
+    mutex_exit(&amp;state_mutex);
+}
+
+void performance_request_complete(void) {
+    mutex_enter_blocking(&amp;state_mutex);
+    if (system_state == SYSTEM_STATE_RUNNING) {
+        completed=true;
+        reset_after_stop=false;
+        start_requested=generate_requested=false;
+        system_state=SYSTEM_STATE_STOPPING;
+    }
+    mutex_exit(&amp;state_mutex);
+}
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

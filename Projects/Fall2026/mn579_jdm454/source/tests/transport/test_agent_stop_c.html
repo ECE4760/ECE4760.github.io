@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>test_agent_stop.c | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>test_agent_stop.c</h1>
+<p class="source-path"><code>tests/transport/test_agent_stop.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="test_agent_stop.c source"><code data-lang="c">#include &lt;assert.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+#include &quot;firmware/agent/common/agent_i2c.c&quot;
+uint8_t wire_input[36], wire_output[36];
+unsigned wire_length, wire_read, wire_written, reboot_count;
+void (*interrupt_hook)(void);
+
+static void request(uint8_t version, uint8_t cmd, uint8_t seq, uint8_t len) {
+    wire_input[0] = version; wire_input[1] = cmd;
+    wire_input[2] = seq; wire_input[3] = len;
+    wire_length = 4 + len; wire_read = 0;
+    agent_i2c_handler(i2c1, I2C_SLAVE_RECEIVE);
+    agent_i2c_handler(i2c1, I2C_SLAVE_FINISH);
+}
+static void stop_irq(void) { request(I2C_PROTOCOL_VERSION, CMD_STOP, 17, 0); }
+static void read_ack(void) {
+    wire_written = 0;
+    for (int i = 0; i &lt; I2C_ACK_RESPONSE_SIZE; i++) agent_i2c_handler(i2c1, I2C_SLAVE_REQUEST);
+    agent_i2c_handler(i2c1, I2C_SLAVE_FINISH);
+    const uint8_t expected[] = { I2C_PROTOCOL_VERSION, CMD_ACK, 17, 3, CMD_STOP, I2C_RESULT_OK, 0 };
+    assert(memcmp(expected, wire_output, sizeof(expected)) == 0);
+}
+int main(void) {
+    agent_i2c_init();
+    // No foreground agent_control_poll is called in this test. The control
+    // core can be blocked at READY or in a PIO write and still ACK Stop.
+    request(I2C_PROTOCOL_VERSION, CMD_STOP, 17, 1);
+    request(99, CMD_STOP, 17, 0);
+    assert(reboot_count == 0); // Reject malformed/incompatible Stop.
+    // Fill deferred queue: emergency Stop must bypass even a full queue.
+    for (int i = 0; i &lt; 8; i++) request(I2C_PROTOCOL_VERSION, CMD_GET_STATUS, i, 0);
+    stop_irq();
+    assert(reboot_count == 1);
+    read_ack();
+    i2c_packet_t response = {.version=I2C_PROTOCOL_VERSION, .command=CMD_ACK, .length=3};
+    assert(!agent_i2c_publish_response(&amp;response));
+    assert(!agent_i2c_receive_packet(&amp;response));
+    stop_irq();
+    assert(reboot_count == 1); // Duplicate cannot postpone watchdog forever.
+    read_ack();
+    // Simulate reboot, then inject STOP immediately before foreground code
+    // disables interrupts to publish an older command's response.
+    restart_pending = false;
+    interrupt_hook = stop_irq;
+    assert(!agent_i2c_publish_response(&amp;response));
+    assert(reboot_count == 2);
+    read_ack();
+    puts(&quot;PASS: agent IRQ Stop without foreground polling, full queue, duplicate, validation, ACK race&quot;);
+}
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

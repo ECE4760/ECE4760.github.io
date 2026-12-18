@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>run_embedded_tests.py | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>run_embedded_tests.py</h1>
+<p class="source-path"><code>tests/improv/run_embedded_tests.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="run_embedded_tests.py source"><code data-lang="python">&quot;&quot;&quot;Compile and simulate all six agents using production models and scheduling.&quot;&quot;&quot;
+from pathlib import Path
+import subprocess, tempfile, os
+r=Path(__file__).resolve().parents[2]
+gen=r/'firmware/conductor/core1_control/intelligence/generation'
+arr=gen.parent/'arrangement'; models=gen.parent/'models'; agent=r/'firmware/agent/common'
+includes=[r/'firmware/system/music',r/'firmware/system/audio',r/'firmware/system/protocols',
+          r/'firmware/system/intelligence',agent,gen,arr,models]
+sources=[agent/n for n in ('agent_control.c','improvisation.c','head_player.c','event_scheduler.c')]
+sources += [gen/'rhythm_generator.c',gen/'pitch_generator.c',arr/'head_arrangement.c',
+            models/'rhythm_model.c',models/'melody_model.c',r/'firmware/system/intelligence/markov.c',
+            r/'firmware/system/music/performance_rules.c']
+with tempfile.TemporaryDirectory(prefix='pai-agent-improv-tests-') as tmp:
+ for instrument in range(6):
+    out=Path(tmp)/f'agent{instrument}'
+    subprocess.run([os.environ.get('CC','cc'),'-std=c11','-O2','-Wall','-Wextra','-Werror',
+        f'-DAGENT_INSTRUMENT_ID={instrument}',*[f'-I{p}' for p in includes],
+        str(Path(__file__).with_name('test_agent_improv.c')),*map(str,sources),'-o',str(out)],check=True)
+    subprocess.run([str(out)],check=True)
+
+ # Exercise actual generated heads/chord progressions, not only a C-major fixture.
+ out=Path(tmp)/'real_models'
+ real_sources=[agent/'improvisation.c',agent/'head_player.c',agent/'event_scheduler.c',
+               arr/'head_arrangement.c',arr/'horn_generator.c',r/'firmware/system/intelligence/markov.c']
+ real_sources += list(gen.glob('*.c'))+list(models.glob('*_model.c'))
+ subprocess.run([os.environ.get('CC','cc'),'-std=c11','-O2','-Wall','-Wextra','-Werror',
+    *[f'-I{p}' for p in includes],str(Path(__file__).with_name('test_real_models.c')),
+    *map(str,real_sources),'-o',str(out)],check=True)
+ subprocess.run([str(out)],check=True)
+
+ out=Path(tmp)/'head_merging'
+ subprocess.run([os.environ.get('CC','cc'),'-std=c11','-O2','-Wall','-Wextra','-Werror',
+    *[f'-I{p}' for p in includes],str(r/'tests/music/test_head_merging.c'),
+    str(agent/'head_player.c'),str(agent/'event_scheduler.c'),'-o',str(out)],check=True)
+ subprocess.run([str(out)],check=True)
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

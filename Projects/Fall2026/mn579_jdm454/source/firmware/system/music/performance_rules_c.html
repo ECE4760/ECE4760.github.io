@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>performance_rules.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>performance_rules.c</h1>
+<p class="source-path"><code>firmware/system/music/performance_rules.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="performance_rules.c source"><code data-lang="c">/*
+ * performance_rules.c
+ *
+ * Defines:
+ *  - Valid performance section transitions
+ *  - Soloist eligibility
+ *  - Instrument behavior within each section
+ * 
+ */
+
+#include &quot;performance_rules.h&quot;
+
+// ========================================
+// === VALIDATE SECTION TRANSITION
+// ========================================
+bool performance_transition_valid(
+    performance_section_t current,
+    performance_section_t next
+) {
+    // Stop / abort is always permitted
+    if (next == PERFORMANCE_SECTION_IDLE) {
+        return (current &gt;= PERFORMANCE_SECTION_IDLE) &amp;&amp;
+               (current &lt;= PERFORMANCE_SECTION_ENDING);
+    }
+
+    switch (current) {
+        case PERFORMANCE_SECTION_IDLE:
+            return (next == PERFORMANCE_SECTION_PREPARE);
+
+        case PERFORMANCE_SECTION_PREPARE:
+            return (next == PERFORMANCE_SECTION_HEAD);
+
+        case PERFORMANCE_SECTION_HEAD:
+            return (next == PERFORMANCE_SECTION_HEAD) ||
+                   (next == PERFORMANCE_SECTION_SOLO) ||
+                   (next == PERFORMANCE_SECTION_ENDING);
+
+        case PERFORMANCE_SECTION_SOLO:
+            return next == PERFORMANCE_SECTION_HEAD;
+
+        case PERFORMANCE_SECTION_ENDING:
+        default:
+            return false;
+    }
+}
+
+// ========================================
+// === VALIDATE SOLOIST
+// ========================================
+bool performance_soloist_valid(instrument_id_t instrument) {
+    switch (instrument) {
+        case INSTRUMENT_TRUMPET:
+        case INSTRUMENT_TROMBONE:
+        case INSTRUMENT_SAX:
+            return true;
+
+        default:
+            return false;
+    }
+}
+
+// ========================================
+// === DETERMINE AGENT MODE
+// ========================================
+agent_mode_t performance_agent_mode(
+    performance_section_t section,
+    uint8_t soloist,
+    instrument_id_t instrument
+) {
+    // Reject invalid instrument identities
+    if (((int)instrument &lt; 0) || (instrument &gt;= INSTRUMENT_COUNT)) {
+        return AGENT_MODE_SILENT;
+    }
+
+    switch (section) {
+        // All instruments perform assigned head arrangement
+        case PERFORMANCE_SECTION_HEAD:
+            return AGENT_MODE_HEAD;
+
+        // Soloist improvises, rhythm section = accompaniment
+        case PERFORMANCE_SECTION_SOLO:
+            if ((instrument == INSTRUMENT_DRUMS) ||
+                (instrument == INSTRUMENT_BASS)  ||
+                (instrument == INSTRUMENT_KEYS)) {
+                return AGENT_MODE_BACKING;
+            }
+
+            if (performance_soloist_valid((instrument_id_t)soloist) &amp;&amp;
+                ((uint8_t)instrument == soloist)) {
+                return AGENT_MODE_SOLO;
+            }
+
+            return AGENT_MODE_SILENT;
+
+        // No new musical events scheduled during remaining states
+        case PERFORMANCE_SECTION_IDLE:
+        case PERFORMANCE_SECTION_PREPARE:
+        case PERFORMANCE_SECTION_ENDING:
+        default:
+            return AGENT_MODE_SILENT;
+    }
+}
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

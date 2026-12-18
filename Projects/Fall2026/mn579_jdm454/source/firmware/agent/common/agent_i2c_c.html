@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent_i2c.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>agent_i2c.c</h1>
+<p class="source-path"><code>firmware/agent/common/agent_i2c.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="agent_i2c.c source"><code data-lang="c">/*
+ * agent_i2c.c
+ *
+ * Agent-side I2C secondary communication...
+ *  - Unique address determined by instrument ID
+ *  - Interrupt-driven byte reception
+ *  - Completed packets stored in fixed-size queue
+ *  - Packet processing handled outside interrupt
+ *
+ */
+
+#include &quot;agent_i2c.h&quot;
+
+#include &lt;string.h&gt;
+
+#include &quot;pico/stdlib.h&quot;
+#include &quot;pico/i2c_slave.h&quot;
+#include &quot;pico/util/queue.h&quot;
+
+#include &quot;hardware/sync.h&quot;
+#include &quot;hardware/i2c.h&quot;
+#include &quot;hardware/watchdog.h&quot;
+#include &quot;agent_config.h&quot;
+
+// ========================================
+// === CONFIGURATION
+// ========================================
+// # of complete packets awaiting processing
+#define AGENT_I2C_QUEUE_DEPTH  8
+
+// ========================================
+// === RECEPTION (RX) STATE
+// ========================================
+// Interrupt-owned TX buffer
+static uint8_t rx_buffer[I2C_MAX_PACKET_SIZE];
+static uint8_t rx_count = 0;
+static bool rx_overflow = false;
+
+// Queue shared between IRQ &amp; control loop
+static queue_t rx_queue;
+
+// Diagnostic counter
+static volatile uint32_t dropped_packets = 0;
+
+// ========================================
+// === RESPONSE (TX) STATE
+// ========================================
+static uint8_t tx_response[I2C_STATUS_RESPONSE_SIZE];
+static uint8_t tx_snapshot[I2C_STATUS_RESPONSE_SIZE];
+
+static uint8_t tx_index = 0;
+static volatile bool restart_pending = false;
+
+// ========================================
+// === PREPARE ACK / NACK RESPONSE
+// ========================================
+static void agent_i2c_prepare_response(
+    uint8_t command,
+    uint8_t sequence,
+    i2c_result_t result
+) {
+    memset(tx_response, 0xFF, sizeof(tx_response));
+
+    tx_response[0] = I2C_PROTOCOL_VERSION;
+    tx_response[1] = (result == I2C_RESULT_OK)
+                        ? CMD_ACK : CMD_NACK;
+    tx_response[2] = sequence;
+    tx_response[3] = I2C_ACK_PAYLOAD_SIZE;
+
+    tx_response[4] = command;
+    tx_response[5] = (uint8_t)result;
+    tx_response[6] = AGENT_INSTRUMENT_ID;
+}
+
+// ========================================
+// === PUBLISH PROCESSED RESPONSE
+// ========================================
+bool agent_i2c_publish_response(const i2c_packet_t *response) {
+    // Keep the STOP acknowledgement intact until the hardware restart.
+    if (restart_pending) return false;
+
+    // Validate response pointer &amp; metadata
+    if (!i2c_packet_valid(response) ||
+        (response-&gt;length &gt; I2C_STATUS_PAYLOAD_SIZE)) {
+        return false;
+    }
+
+    // Prevent I2C interrupt during response update
+    uint32_t irq_state = save_and_disable_interrupts();
+    if (restart_pending) {
+        restore_interrupts(irq_state);
+        return false;
+    }
+
+    memset(tx_response, 0xFF, sizeof(tx_response));
+    tx_response[0] = response-&gt;version;
+    tx_response[1] = response-&gt;command;
+    tx_response[2] = response-&gt;sequence;
+    tx_response[3] = response-&gt;length;
+
+    memcpy(
+        &amp;tx_response[I2C_HEADER_SIZE],
+        response-&gt;payload,
+        response-&gt;length
+    );
+
+    restore_interrupts(irq_state);
+
+    return true;
+}
+
+// ========================================
+// === I2C SECONDARY INTERRUPT HANDLER
+// ========================================
+static void agent_i2c_handler(
+    i2c_inst_t *i2c,
+    i2c_slave_event_t event
+) {
+    switch (event) {
+        // === RECEIVE BYTES FROM CONDUCTOR ===
+        //  &gt; Load byte by byte into buffer
+        //  &gt; Break if packet fills buffer past capacity
+        case I2C_SLAVE_RECEIVE:
+            while (i2c_get_read_available(i2c)) {
+                uint8_t byte = i2c_read_byte_raw(i2c);
+
+                if (rx_count &lt; I2C_MAX_PACKET_SIZE) {
+                    rx_buffer[rx_count++] = byte;
+                } else {
+                    rx_overflow = true;
+                }
+            }
+            break;
+
+        // === CONDUCTOR REQUESTS DATA ===
+        case I2C_SLAVE_REQUEST:
+            if (tx_index == 0) {
+                memcpy(tx_snapshot, tx_response, sizeof(tx_snapshot));
+            }
+
+            // Send next byte of response (or 0xFF if exhausted)
+            if (tx_index &lt; sizeof(tx_snapshot)) {
+                i2c_write_byte_raw(i2c, tx_snapshot[tx_index++]);
+            } else {
+                i2c_write_byte_raw(i2c, 0xFF);
+            }
+            break;
+
+        // === TRANSACTION FINISHED ===
+        case I2C_SLAVE_FINISH: {
+            // no more bytes to RX
+            if ((rx_count == 0) &amp;&amp; !rx_overflow) { break; }
+
+            // Invalidate previous response for new request
+            memset(tx_response, 0xFF, sizeof(tx_response));
+
+            // Reject overflow OR incomplete headers
+            if (rx_overflow || (rx_count &lt; I2C_HEADER_SIZE)) {
+                dropped_packets++;
+                break;
+            }
+
+            // Protocol defined with payload length: index 3
+            uint8_t payload_length = rx_buffer[3];
+
+            // Validate exact transaction length
+            if ((payload_length &gt; I2C_MAX_PAYLOAD) ||
+                (rx_count != (I2C_HEADER_SIZE + payload_length))) {
+                dropped_packets++;
+                break;
+            }
+
+            // Reject incompatible firmware versions
+            if (rx_buffer[0] != I2C_PROTOCOL_VERSION) {
+                dropped_packets++;
+
+                agent_i2c_prepare_response(
+                    rx_buffer[1],
+                    rx_buffer[2],
+                    I2C_RESULT_VERSION_ERROR
+                );
+
+                break;
+            }
+
+            // === HANDLE PING ===
+            // PING requires no deferred musical processing
+            // (prepare acknowledgment for conductor's next read)
+            if ((rx_buffer[1] == CMD_PING) &amp;&amp; (payload_length == 0)) {
+                agent_i2c_prepare_response(
+                    CMD_PING,
+                    rx_buffer[2],
+                    I2C_RESULT_OK
+                );
+                break;
+            }
+
+            // STOP is an IRQ-level escape from blocked PIO writes, queue
+            // waits and synthesis failures. A full agent reboot clears BOTH
+            // cores, scheduler/PCM/I2C queues, voices, PIO and sample origins.
+            // Leave 100 ms for the conductor to read the ACK; no sleep here.
+            if ((rx_buffer[1] == CMD_STOP) &amp;&amp; (payload_length == 0)) {
+                agent_i2c_prepare_response(CMD_STOP, rx_buffer[2], I2C_RESULT_OK);
+                if (!restart_pending) {
+                    restart_pending = true;
+                    watchdog_reboot(0, 0, 100);
+                }
+                break;
+            }
+            if (restart_pending) {
+                agent_i2c_prepare_response(
+                    rx_buffer[1], rx_buffer[2], I2C_RESULT_BUSY
+                );
+                break;
+            }
+
+            // Construct packet
+            i2c_packet_t packet = {0};
+            packet.version  = rx_buffer[0];
+            packet.command  = rx_buffer[1];
+            packet.sequence = rx_buffer[2];
+            packet.length   = payload_length;
+
+            // Copy into packet
+            if (payload_length &gt; 0) {
+                memcpy(packet.payload,              // destination
+                       &amp;rx_buffer[I2C_HEADER_SIZE], // source
+                       payload_length               // size
+                );
+            }
+
+            // Nonblocking queue insertion
+            // (release from I2C interrupt)
+            if (!queue_try_add(&amp;rx_queue, &amp;packet)) {
+                dropped_packets++;
+                agent_i2c_prepare_response(
+                    packet.command,
+                    packet.sequence,
+                    I2C_RESULT_BUFFER_FULL
+                );
+            } else {
+                agent_i2c_prepare_response(
+                    packet.command,
+                    packet.sequence,
+                    I2C_RESULT_BUSY
+                );
+            }
+            break;
+        }
+
+        default:
+            break;
+    }
+
+    // Reset transaction state after STOP/RESTART
+    if (event == I2C_SLAVE_FINISH) {
+        rx_count = 0;
+        rx_overflow = false;
+        tx_index = 0;
+    }
+}
+
+// ========================================
+// === INITIALIZE I2C SECONDARY
+// ========================================
+void agent_i2c_init(void) {
+    // Determine instrument-specific I2C address
+    uint8_t address;
+
+    if (!i2c_agent_address(
+            (instrument_id_t)AGENT_INSTRUMENT_ID, 
+            &amp;address)) {
+        return;
+    }
+
+    // Initialize completed-packet queue
+    queue_init(&amp;rx_queue,       // queue struct
+        sizeof(i2c_packet_t),   // entry size
+        AGENT_I2C_QUEUE_DEPTH   // max entries
+    );
+
+    // Initialize transaction state params
+    rx_count = 0;
+    rx_overflow = false;
+    dropped_packets = 0;
+
+    // Initialize I2C peripheral &amp; control pins
+    i2c_init(AGENT_I2C_PORT, AGENT_I2C_BAUD);
+    gpio_set_function(AGENT_PIN_SDA, GPIO_FUNC_I2C);
+    gpio_set_function(AGENT_PIN_SCL, GPIO_FUNC_I2C);
+
+    // Initialize response (TX) memory
+    memset(tx_response, 0xFF, sizeof(tx_response));
+    tx_index = 0;
+
+    // Enable secondary mode / interrupt handler
+    i2c_slave_init(AGENT_I2C_PORT, address, agent_i2c_handler);
+}
+
+// ========================================
+// === RETRIEVE RECEIVED PACKET
+// ========================================
+bool agent_i2c_receive_packet(i2c_packet_t *packet) {
+    if (restart_pending) return false;
+
+    // Packet pointer empty
+    if (packet == NULL) { return false; }
+
+    // Returns immediately when queue empty
+    if (!queue_try_remove(&amp;rx_queue, packet)) {
+        return false;
+    }
+
+    // Validate protocol metadata outside IRQ
+    return i2c_packet_valid(packet);
+}
+
+// ========================================
+// === DIAGNOSTICS
+// ========================================
+uint32_t agent_i2c_dropped_packets(void) {
+    return dropped_packets;
+}
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

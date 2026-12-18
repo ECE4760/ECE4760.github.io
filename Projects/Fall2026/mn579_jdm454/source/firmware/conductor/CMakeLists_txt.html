@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CMakeLists.txt | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>CMakeLists.txt</h1>
+<p class="source-path"><code>firmware/conductor/CMakeLists.txt</code></p>
+<pre class="source-pre" tabindex="0" aria-label="CMakeLists.txt source"><code data-lang="cmake"># Conductor Pico 2:
+#  &gt; Core 0: PCM reception, stereo mixing &amp; USB audio
+#  &gt; Core 1: Musical generation &amp; performance control
+
+add_executable(conductor)
+
+# Core 1 uses custom stack allocated in main SRAM.
+target_compile_definitions(conductor PRIVATE
+    PICO_CORE1_STACK_SIZE=0
+)
+
+# ========================================
+# === CONDUCTOR SOURCES
+# ========================================
+target_sources(conductor PRIVATE
+    main.c
+    usb_descriptors.c
+
+    # === Core 0: Real-time audio processing ===
+    core0_audio/usb_audio.c
+    core0_audio/usb_control.c
+    core0_audio/pcm_clock.c
+    core0_audio/pcm_receiver.c
+    core0_audio/pcm_serial_rx.c
+    core0_audio/audio_buffers.c
+    core0_audio/digital_mixer.c
+
+    # === Core 1: Musical coordination ===
+    core1_control/i2c_master.c
+    core1_control/performance_controller.c
+    core1_control/performance_state.c
+    core1_control/intelligence/generation/head_generator.c
+    core1_control/intelligence/generation/rhythm_generator.c
+    core1_control/intelligence/generation/pitch_generator.c
+    core1_control/intelligence/generation/chord_progression.c
+    core1_control/intelligence/generation/chord_selection.c
+    core1_control/intelligence/generation/tonal_center.c
+    core1_control/intelligence/generation/melody_refinement.c
+
+    # === INSTRUMENT ARRANGEMENT ===
+    core1_control/intelligence/arrangement/head_arrangement.c
+    core1_control/intelligence/arrangement/bass_generator.c
+    core1_control/intelligence/arrangement/keys_generator.c
+    core1_control/intelligence/arrangement/drum_generator.c
+    core1_control/intelligence/arrangement/horn_generator.c
+
+    # === FLASH-RESIDENT HEAD MODELS ===
+    core1_control/intelligence/models/chord_model.c
+    core1_control/intelligence/models/melody_model.c
+    core1_control/intelligence/models/rhythm_model.c
+    core1_control/intelligence/models/comping_model.c
+)
+
+target_include_directories(conductor PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}
+    ${CMAKE_CURRENT_LIST_DIR}/core0_audio
+    ${CMAKE_CURRENT_LIST_DIR}/core1_control
+    ${CMAKE_CURRENT_LIST_DIR}/core1_control/intelligence/generation
+    ${CMAKE_CURRENT_LIST_DIR}/core1_control/intelligence/arrangement
+    ${CMAKE_CURRENT_LIST_DIR}/core1_control/intelligence/models
+)
+
+target_link_libraries(conductor PRIVATE
+    jazz_system
+    pico_stdlib
+    pico_multicore
+    pico_sync
+    pico_rand
+    tinyusb_device
+
+    hardware_i2c
+    hardware_pio
+    hardware_dma
+    hardware_irq
+    hardware_timer
+    hardware_clocks
+    hardware_adc
+)
+
+# ========================================
+# === PIO AUDIO PROGRAM GENERATION
+# ========================================
+pico_generate_pio_header(conductor
+    ${CMAKE_CURRENT_LIST_DIR}/../system/drivers/pio_audio.pio
+)
+
+# TinyUSB owns USB; SDK USB stdio disabled
+pico_enable_stdio_usb(conductor 0)
+pico_enable_stdio_uart(conductor 0)
+
+pico_add_extra_outputs(conductor)
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>digital_mixer.h | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>digital_mixer.h</h1>
+<p class="source-path"><code>firmware/conductor/core0_audio/digital_mixer.h</code></p>
+<pre class="source-pre" tabindex="0" aria-label="digital_mixer.h source"><code data-lang="c">/*
+ * digital_mixer.h
+ *
+ * Conductor digital PCM mixing interface
+ *
+ * &gt; Mixes up to six mono agent PCM blocks 
+ *   into one signed 16-bit stereo PCM block
+ * &gt; Supports runtime configuration of...
+ *    - Per-agent volume
+ *    - Stereo positioning (pan)
+ *    - Per-agent mute
+ * 
+ */
+
+#ifndef DIGITAL_MIXER_H
+#define DIGITAL_MIXER_H
+
+#include &lt;stdbool.h&gt;
+#include &lt;stdint.h&gt;
+
+#include &quot;audio_config.h&quot;
+#include &quot;audio_types.h&quot;
+
+// ========================================
+// === MIXER CONFIGURATION
+// ========================================
+// Fixed-point gain representation:
+//  0    = silence
+//  256  = unity gain (1.0x)
+//  2048 = maximum gain (8.0x)
+//
+// Allow attenuation &amp; amplification to compensate
+// for amplitude differences between instrument banks.
+#define MIXER_GAIN_UNITY  256
+#define MIXER_GAIN_MAX    8192 //32x 
+
+// Stereo pan limits
+#define MIXER_PAN_LEFT    (-100)
+#define MIXER_PAN_CENTER  0
+#define MIXER_PAN_RIGHT   100
+
+// ========================================
+// === AGENT MIXER CONFIGURATION
+// ========================================
+typedef struct {
+    uint16_t gain;          // 0 (silence) - 2048 (8x gain)
+    int8_t pan;             // -100 (L) to +100 (R)
+    bool muted;             // True = agent silenced
+} mixer_agent_config_t;
+
+// ========================================
+// === MIXER INITIALIZATION
+// ========================================
+void digital_mixer_init(void);
+
+// ========================================
+// === RUNTIME CONFIGURATION
+// ========================================
+// SET agents mixer settings
+bool digital_mixer_set_agent_config(
+    uint8_t agent,
+    const mixer_agent_config_t *config
+);
+
+// GET agents mixer settings
+bool digital_mixer_get_agent_config(
+    uint8_t agent,
+    mixer_agent_config_t *config
+);
+
+// ========================================
+// === DIGITAL MIXING
+//     Mix synchronized mono agent PCM blocks 
+//     into one stereo PCM block
+//
+//     inputs:
+//      - Array of AUDIO_NUM_AGENTS pointers
+//      - NULL indicates that an agent has no audio available
+//     output:
+//      - Resulting stereo PCM block
+// ========================================
+void digital_mixer_process(
+    const audio_agent_block_t *inputs[AUDIO_NUM_AGENTS],
+    audio_stereo_block_t *output
+);
+
+void digital_mixer_set_soloist(uint8_t agent);
+
+#endif</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

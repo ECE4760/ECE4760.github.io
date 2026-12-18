@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>head_types.h | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>head_types.h</h1>
+<p class="source-path"><code>firmware/system/music/head_types.h</code></p>
+<pre class="source-pre" tabindex="0" aria-label="head_types.h source"><code data-lang="c">/*
+ * head_types.h
+ *
+ * Shared representation of a complete musical head...
+ *  &gt; contains six instrument-specific tracks,
+ *  &gt; synchronized to musical timeline (relative to head start)
+ * 
+ */
+
+#ifndef HEAD_TYPES_H
+#define HEAD_TYPES_H
+
+#include &lt;stdint.h&gt;
+
+#include &quot;music_types.h&quot;
+#include &quot;chord_types.h&quot;
+
+// ========================================
+// === HEAD CONFIGURATION
+// ========================================
+// Max notes stored per instrument track, represented by
+// NOTE_ON &amp; NOTE_OFF (event_max = 2 * note_max)
+// (allows room for multiple voices on each instrument) 
+#define HEAD_MAX_NOTES_PER_TRACK    2048
+#define HEAD_MAX_EVENTS_PER_TRACK   (2 * HEAD_MAX_NOTES_PER_TRACK)
+
+// ========================================
+// === HEAD NOTE &amp; NOTE REPRESENTATION
+// ========================================
+typedef struct {
+    uint32_t start_tick;
+    uint32_t duration_ticks;
+
+    uint8_t pitch;            // MIDI note number (0-127)
+    uint8_t velocity;         // MIDI velocity (0-127)
+    uint8_t articulation;     // Instrument articulation code
+    uint8_t flags;            // Reserved for future use
+} head_note_t;
+
+typedef enum {
+    HEAD_EVENT_NOTE_ON = 0,
+    HEAD_EVENT_NOTE_OFF
+} head_event_type_t;
+
+typedef struct {
+    uint32_t tick;
+    uint16_t note_id;
+
+    uint8_t type;             // NOTE_ON / NOTE_OFF
+    uint8_t pitch;            // MIDI note number (0-127)
+    uint8_t velocity;         // MIDI velocity (0-127)
+    uint8_t articulation;     // Instrument articulation code
+} head_event_t;
+
+// All Pico 2 firmware must use the same event layout
+_Static_assert(
+    sizeof(head_event_t) == 12,
+    &quot;Unexpected head_event_t size&quot;
+);
+
+
+// ========================================
+// === INSTRUMENT HEAD TRACK
+// ========================================
+typedef struct {
+    instrument_id_t instrument;
+    head_event_t *events;     // Caller-owned event storage
+    uint16_t event_count;     // Number of valid events
+} head_track_t;
+
+// ========================================
+// === COMPLETE HEAD ARRANGEMENT
+// ========================================
+typedef struct {
+    uint16_t head_id;
+    uint16_t tempo_bpm;
+    musical_key_t key;
+    time_signature_t time_signature;
+
+    uint32_t duration_ticks;
+    chord_progression_t progression;
+
+    // One track per instrument
+    head_track_t tracks[INSTRUMENT_COUNT];
+} head_arrangement_t;
+
+#endif
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

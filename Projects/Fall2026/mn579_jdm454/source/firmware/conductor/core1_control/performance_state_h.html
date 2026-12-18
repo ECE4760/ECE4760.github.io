@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>performance_state.h | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>performance_state.h</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/performance_state.h</code></p>
+<pre class="source-pre" tabindex="0" aria-label="performance_state.h source"><code data-lang="c">/*
+ * performance_state.h
+ *
+ * Shared conductor startup &amp; performance state;
+ *
+ * Defines...
+ *  &gt; Hardware initialization stages
+ *  &gt; Host-controlled performance preparation
+ *  &gt; Cross-core playback synchronization
+ *  &gt; Persistent error state
+ * 
+ */
+
+#ifndef PERFORMANCE_STATE_H
+#define PERFORMANCE_STATE_H
+
+#include &lt;stdbool.h&gt;
+#include &lt;stdint.h&gt;
+#include &quot;performance_config.h&quot;
+
+// ========================================
+// === PERFORMANCE STATE
+// ========================================
+typedef enum {
+    SYSTEM_STATE_BOOT = 0,
+    SYSTEM_STATE_DISCOVERY,
+    SYSTEM_STATE_WAIT_HOST,
+    SYSTEM_STATE_PREPARING,
+    SYSTEM_STATE_READY,
+    SYSTEM_STATE_RUNNING,
+    SYSTEM_STATE_ERROR,
+    SYSTEM_STATE_STOPPING,
+    SYSTEM_STATE_DRAINED,  // agents idle; Core 0 must reset PCM hardware
+    SYSTEM_STATE_STOPPED,
+    SYSTEM_STATE_COMPLETED
+} system_state_t;
+
+// ========================================
+// === SHARED STATE INTERFACE
+// ========================================
+void performance_state_init(void);
+
+system_state_t performance_state_get(void);
+void performance_state_set(system_state_t state);
+
+bool performance_generate_requested(void);
+
+bool performance_request_generate(
+    const performance_config_t *config
+);
+
+void performance_get_config(
+    performance_config_t *config
+);
+
+bool performance_start_requested(void);
+void performance_request_start(void);
+
+// === AGENT DISCOVERY ===
+void performance_set_agent_mask(uint8_t mask);
+uint8_t performance_get_agent_mask(void);
+
+typedef struct {
+    system_state_t state;
+    uint8_t agent_mask;
+    uint64_t sample;
+    uint64_t section_samples;
+    bool improvisation;
+    performance_section_t section;
+    uint8_t soloist;
+} performance_status_t;
+
+void performance_get_status(performance_status_t *status);
+uint64_t performance_get_sample(void);
+void performance_set_sample(uint64_t sample);
+void performance_set_section_samples(uint64_t samples);
+bool performance_state_transition(system_state_t expected, system_state_t next);
+bool performance_request_stop(bool reset);
+void performance_request_complete(void);
+void performance_finish_stop(void);  // Core 0 only, after hardware teardown
+
+#endif
+
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

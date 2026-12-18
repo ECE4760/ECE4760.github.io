@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>voice_manager.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>voice_manager.c</h1>
+<p class="source-path"><code>firmware/agent/common/voice_manager.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="voice_manager.c source"><code data-lang="c">/*
+ * voice_manager.c
+ *
+ * Shared implementation of polyphonic voice management...
+ *
+ * INITIALIZATION:
+ *  - Configure instrument-specific polyphony
+ *  - Reset all voices to FREE
+ *
+ * ALLOCATION:
+ *  - Assign available voices to new notes
+ *  - Handle voice stealing when polyphony limit is reached
+ *
+ * LIFECYCLE:
+ *  - Track active and releasing notes
+ *  - Free voices after synthesis completes
+ * 
+ */
+
+#include &quot;voice_manager.h&quot;
+
+#include &lt;stddef.h&gt;
+#include &lt;string.h&gt;
+
+// ========================================
+// === INITIALIZATION
+// ========================================
+void voice_manager_init(voice_manager_t *manager, uint8_t max_voices) {
+    // Invalid / Uninitialized manager
+    if (manager == NULL) { return; }
+    memset(manager, 0, sizeof(*manager));   // RESET
+
+    // Limit voice count to available storage
+    if (max_voices &gt; VOICE_MANAGER_MAX_VOICES) {
+        max_voices = VOICE_MANAGER_MAX_VOICES;
+    }
+    manager-&gt;max_voices = max_voices;
+}
+
+// ========================================
+// === FIND VOICE BY NOTE ID
+// ========================================
+voice_t *voice_manager_find(voice_manager_t *manager, uint16_t note_id) {
+    // Invalid / Uninitialized manager
+    if (manager == NULL) { return NULL; }
+
+    // Loop through available voice slots
+    for (uint8_t i = 0; i &lt; manager-&gt;max_voices; i++) {
+        voice_t *voice = &amp;manager-&gt;voices[i];
+        // Find voice associated with particular note
+        if ((voice-&gt;state != VOICE_FREE) &amp;&amp; (voice-&gt;note_id == note_id)) {
+            return voice;
+        }
+    }
+
+    return NULL;
+}
+
+// ========================================
+// === ALLOCATE VOICE
+// ========================================
+// Assign voice to new note using the following priority:
+//  (1) Unoccupied voice
+//  (2) Oldest voice currently releasing
+//  (3) Oldest actively sounding voice
+// AND if all voices occupied, an existing voice is reassigned
+// (voice stealing) to maintain instrument's polyphony limit
+voice_t *voice_manager_allocate(
+    voice_manager_t *manager,
+    uint16_t note_id,
+    uint8_t pitch
+) {
+    // Validate manager, configured # of voices, &amp; MIDI pitch range
+    if ((manager == NULL) || (manager-&gt;max_voices == 0) || (pitch &gt; 127)) {
+        return NULL;
+    }
+
+    // Prevent duplicate active note IDs
+    if (voice_manager_find(manager, note_id) != NULL) {
+        return NULL;
+    }
+
+    // Initialize with none selected
+    voice_t *selected = NULL;
+
+    // === PRIORITY 1: FREE VOICE ===
+    // Search for unused voice within instrument's polyphony limit
+    for (uint8_t i = 0; i &lt; manager-&gt;max_voices; i++) {
+        voice_t *voice = &amp;manager-&gt;voices[i];
+        if (voice-&gt;state == VOICE_FREE) {
+            selected = voice;
+            break;  // no need to search further
+        }
+    }
+
+    // === PRIORITY 2: RELEASING VOICE ===
+    // If no free voice exists...
+    // Resuse one currently finishing its release (decay)
+    if (selected == NULL) {
+        for (uint8_t i = 0; i &lt; manager-&gt;max_voices; i++) {
+            voice_t *voice = &amp;manager-&gt;voices[i];
+
+            // !VOICE_RELEASING --&gt; skip voice
+            if (voice-&gt;state != VOICE_RELEASING) {
+                continue;
+            }
+
+            // Finds oldest *releasing* voice
+            // (lower age = earlier allocation = older note)
+            if ((selected == NULL) ||
+                ((int32_t)(voice-&gt;age - selected-&gt;age) &lt; 0)) {
+                selected = voice;
+            }
+        }
+    }
+
+    // === PRIORITY 3: OLDEST ACTIVE VOICE ===
+    // If no free / releasing voice exists...
+    // Voice must be stolen for new note
+    if (selected == NULL) {
+        for (uint8_t i = 0; i &lt; manager-&gt;max_voices; i++) {
+            voice_t *voice = &amp;manager-&gt;voices[i];
+
+            // Finds oldest *active* voice (same as in PRIORITY 2)
+            if (selected == NULL ||
+                (int32_t)(voice-&gt;age - selected-&gt;age) &lt; 0) {
+                selected = voice;
+            }
+        }
+    }
+
+    // === ASSIGN NEW NOTE ===
+    // Update state / associate with new note
+    if (selected != NULL) {
+        selected-&gt;state = VOICE_ACTIVE;
+        selected-&gt;note_id = note_id;
+        selected-&gt;pitch = pitch;
+        selected-&gt;age = manager-&gt;allocation_count++;
+    }
+
+    // Pointer to selected voice for instrument synth
+    // (NULL may be returned if alloc couldn't be completed)
+    return selected;
+}
+
+// ========================================
+// === RELEASE NOTE
+// ========================================
+// Process NOTE_OFF;
+//  - Transition voice: ACTIVE --&gt; RELEASING
+//  - Voice remains occupied until synth releases envelope
+bool voice_manager_release(voice_manager_t *manager, uint16_t note_id) {
+    voice_t *voice = voice_manager_find(manager, note_id);
+
+    // Reject if DNE
+    if ((voice == NULL) || (voice-&gt;state != VOICE_ACTIVE)) {
+        return false;
+    }
+
+    // Begin RELEASE phase
+    voice-&gt;state = VOICE_RELEASING;
+    return true;
+}
+
+// ========================================
+// === FREE VOICE
+// ========================================
+// Mark voice FREE after note complete
+void voice_manager_free(voice_t *voice) {
+    // Valid voice pointer
+    if (voice == NULL) { return; }
+
+    voice-&gt;state = VOICE_FREE;  // Marked available
+    voice-&gt;note_id = 0;         // Clear note
+    voice-&gt;pitch = 0;           // Clear pitch
+    voice-&gt;age = 0;             // Clear age
+}
+
+// ========================================
+// === COUNT OCCUPIED VOICES
+// ========================================
+// Return # voices occupied by specific instrument
+uint8_t voice_manager_active_count(const voice_manager_t *manager) {
+    // Invalid / Uninitialized manager
+    if (manager == NULL) { return 0; }
+
+    uint8_t count = 0;
+    for (uint8_t i = 0; i &lt; manager-&gt;max_voices; i++) {
+        if (manager-&gt;voices[i].state != VOICE_FREE) {
+            count++;
+        }
+    }
+
+    return count;
+}</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

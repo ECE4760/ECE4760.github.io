@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pio_audio.pio | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>pio_audio.pio</h1>
+<p class="source-path"><code>firmware/system/drivers/pio_audio.pio</code></p>
+<pre class="source-pre" tabindex="0" aria-label="pio_audio.pio source"><code data-lang="pio">;
+; pio_audio.pio
+;
+; Pocket Artificial IntelliJazz (pAI)
+; Shared synchronous PCM communication
+;
+; Contains:
+;  (1) Conductor BCLK / FSYNC generation            (.program pcm_clock)
+;  (2) Agent synchronous PCM transmission           (.program pcm_agent_tx)
+;  (3) Conductor parallel six-channel PCM reception (.program pcm_parallel_rx)
+;
+; Protocol:
+;  - 48 kHz sample rate
+;  - Signed 16-bit mono PCM
+;  - MSB-first transmission
+;  - 16 BCLK cycles per PCM frame
+;  - Conductor-generated BCLK / FSYNC
+;
+
+; =========================================================
+; === CONDUCTOR PCM CLOCK GENERATOR
+; =========================================================
+; Clock generation:
+;  - 16 BCLK pulses per PCM frame
+;  - FSYNC HIGH during first bit period
+;  - FSYNC LOW during remaining 15 bit periods
+;  - 32 PIO instructions per complete frame
+;
+; Side-set:
+;  - Bit 0: BCLK  (GPIO2)
+;  - Bit 1: FSYNC (GPIO3)
+;
+
+; Program name
+.program pcm_clock
+
+; Reserve two instruction bits for simultaneous GPIO control
+.side_set 2
+
+.wrap_target
+    ; FSYNC HIGH, BCLK LOW (10)
+    ; Initialize counter for remaining 15 bits
+    set x, 14           side 0b10
+
+    ; FSYNC HIGH, BCLK HIGH (11)
+    ; Generate first rising BCLK edge
+    nop                 side 0b11
+
+bit_loop:
+    ; FSYNC LOW, BCLK LOW (00)
+    ; Generate falling BCLK edge
+    nop                 side 0b00
+
+    ; FSYNC LOW, BCLK HIGH (01)
+    ; Generate rising BCLK edge &amp; repeat
+    ; (X evaluated before decrementing)
+    jmp x-- bit_loop    side 0b01
+.wrap
+
+
+
+;
+; =========================================================
+; === AGENT SYNCHRONOUS PCM TRANSMITTER
+; =========================================================
+; Transmission:
+;  - One signed 16-bit sample per frame
+;  - MSB-first serial output
+;  - Data changes while BCLK LOW
+;  - Data held across rising BCLK edge
+;  - FSYNC identifies first bit period
+;
+; GPIO18: PCM DATA OUTPUT
+; GPIO2:  BCLK INPUT
+; GPIO3:  FSYNC INPUT
+;
+
+; Program name
+.program pcm_agent_tx
+
+.wrap_target
+    ; Wait for complete PCM word in TX FIFO
+    ; Transfer word into output shift register
+    pull block
+
+    ; Wait for FSYNC LOW, then HIGH
+    ; Synchronize with start of next PCM frame
+    wait 0 gpio 3
+    wait 1 gpio 3
+
+    ; 16 bits total (counter starts 15)
+    set x, 15
+
+bit_loop:
+    ; Wait for falling BCLK edge (LOW)
+    wait 0 gpio 2
+
+    ; Shift next PCM bit onto GPIO18
+    out pins, 1
+
+    ; Hold data until rising BCLK edge
+    wait 1 gpio 2
+
+    ; Repeat for remaining 15 bits
+    ; (X evaluated before decrementing)
+    jmp x-- bit_loop
+.wrap
+
+
+
+;
+; =========================================================
+; === CONDUCTOR SIX-CHANNEL PCM RECEIVER
+; =========================================================
+; Capture six PCM data inputs simultaneously:
+;   GPIO10: Drums
+;   GPIO11: Bass
+;   GPIO12: Keys
+;   GPIO13: Trumpet
+;   GPIO14: Trombone
+;   GPIO15: Saxophone
+;
+; (1) Each BCLK rising edge captures 1-bit per agent, and
+;     16 BCLK cycles/frame × 6 bits = 96 bits/frame
+; (2) Autopush handles first 3 words, explicit push completes each frame
+; (3) DMA transfers 4 × 32-bit FIFO words per PCM frame
+
+; FIFO packing:
+;   Word 0: bits 15–11 from all six agents (30 bits)
+;   Word 1: bits 10–6  from all six agents (30 bits)
+;   Word 2: bits 5–1   from all six agents (30 bits)
+;   Word 3: bit 0      from all six agents (6 bits)
+;
+
+; Program name
+.program pcm_parallel_rx
+
+.wrap_target
+    ; Synchronize --&gt; beginning of next frame
+    wait 0 gpio 3
+    wait 1 gpio 3
+
+    ; Receive 16 bit-periods (counter starts at 15)
+    set x, 15
+
+bit_loop:
+    ; Wait for BCLK LOW, then HIGH
+    wait 0 gpio 2
+    wait 1 gpio 2
+
+    ; Capture GPIO10–GPIO15 simultaneously
+    in pins, 6
+
+    ; Continue until all 16-bit periods captured
+    jmp x-- bit_loop
+
+    ; Push remaining 6-bits (word 3) from final bit period
+    push block
+.wrap</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

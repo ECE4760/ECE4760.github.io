@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>head_generator.c | pAI</title>
+<link rel="stylesheet" href="../../../../../../style.css">
+<link rel="stylesheet" href="../../../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>head_generator.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/intelligence/generation/head_generator.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="head_generator.c source"><code data-lang="c">/*
+ * head_generator.c
+ *
+ * Preliminary musical head generation &amp; form orchestration
+ *
+ * Responsibilities...
+ *  &gt; Resolve musical form (AABA, ABAC, ABAB)
+ *  &gt; Resolve requested / learned rhythmic feel
+ *  &gt; Coordinate rhythm &amp; pitch generation
+ *  &gt; Generate and retain unique section templates
+ *
+ * Dependencies...
+ *  &gt; rhythm_generator: rhythmic structure
+ *  &gt; pitch_generator: preliminary melodic pitches
+ *
+ * ChatGPT-assisted C translation &amp; embedded adaptation of
+ * original generate_combined_melody.py implementation
+ * 
+ */
+
+#include &quot;head_generator.h&quot;
+#include &quot;rhythm_generator.h&quot;
+#include &quot;pitch_generator.h&quot;
+
+#include &lt;stddef.h&gt;
+#include &lt;string.h&gt;
+#include &lt;stdlib.h&gt;
+
+#define NC MARKOV_NO_CONTEXT
+#define BEAT MUSIC_TICKS_PER_QUARTER
+
+// ========================================
+// === RESOLVE HEAD FORM
+// ========================================
+static bool resolve_form(
+    head_form_t form,
+    preliminary_melody_t *melody
+) {
+    static const uint8_t orders[][HEAD_SECTION_COUNT] = {
+        {0, 0, 1, 0},  // AABA
+        {0, 1, 0, 2},  // ABAC
+        {0, 1, 0, 1}   // ABAB
+    };
+
+    if (form != HEAD_FORM_AABA &amp;&amp;
+        form != HEAD_FORM_ABAC &amp;&amp;
+        form != HEAD_FORM_ABAB) {
+        return false;
+    }
+
+    memcpy(
+        melody-&gt;order,
+        orders[form],
+        sizeof(melody-&gt;order)
+    );
+
+    melody-&gt;section_count =
+        (form == HEAD_FORM_ABAC) ? 3 : 2;
+
+    return true;
+}
+
+// ========================================
+// === GENERATE PRELIMINARY MELODY
+// ========================================
+bool head_generate_preliminary(
+    const performance_config_t *config,
+    markov_rng_t *rng,
+    preliminary_melody_t *melody
+) {
+    if (!config || !rng || !melody ||
+        config-&gt;tempo_bpm == 0) {
+        return false;
+    }
+
+    memset(melody, 0, sizeof(*melody));
+
+    if (!resolve_form(config-&gt;form, melody)) {
+        return false;
+    }
+
+    if (!resolve_feel(
+        config-&gt;feel, rng, &amp;melody-&gt;feel
+    )) {
+        return false;
+    }
+
+    // Build fillability lookup once for entire head
+    rhythm_fill_t fill;
+    rhythm_build_fill(&amp;fill, melody-&gt;feel);
+
+    // Generate each unique section exactly once
+    for (uint8_t i = 0; i &lt; melody-&gt;section_count; i++) {
+        melody_section_t *section = &amp;melody-&gt;sections[i];
+
+        if (!generate_rhythm(section, &amp;fill, rng))  return false;
+        if (!generate_pitches(section, rng))        return false;
+    }
+
+    return true;
+}
+</code></pre>
+</main>
+<script src="../../../../../source_view.js"></script>
+</body>
+</html>

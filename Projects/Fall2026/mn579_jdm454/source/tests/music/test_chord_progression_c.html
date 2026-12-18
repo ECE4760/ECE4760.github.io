@@ -1,0 +1,1009 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>test_chord_progression.c | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>test_chord_progression.c</h1>
+<p class="source-path"><code>tests/music/test_chord_progression.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="test_chord_progression.c source"><code data-lang="c">
+/*
+ * test_chord_progression.c
+ *
+ * Desktop validation of melody-aware harmonic generation.
+ */
+
+#include &lt;stdio.h&gt;
+#include &lt;assert.h&gt;
+
+#include &quot;head_generator.h&quot;
+#include &quot;chord_progression.h&quot;
+#include &quot;bass_generator.h&quot;
+#include &quot;keys_generator.h&quot;
+#include &quot;drum_generator.h&quot;
+#include &quot;horn_generator.h&quot;
+
+// ========================================
+// === PROGRESSION VALIDATION
+// ========================================
+
+static void validate_progression(
+    const chord_progression_t *progression,
+    const preliminary_melody_t *melody
+) {
+    assert(progression-&gt;chord_count &gt; 0);
+
+    assert(progression-&gt;chord_count &lt;=
+           CHORD_PROGRESSION_MAX_CHORDS);
+
+    assert(progression-&gt;duration_ticks ==
+           HEAD_TOTAL_TICKS);
+
+    uint32_t tick = 0;
+
+    for (uint16_t i = 0;
+         i &lt; progression-&gt;chord_count; i++) {
+
+        const chord_t *chord =
+            &amp;progression-&gt;chords[i];
+
+        // Continuous, gapless harmonic coverage.
+        assert(chord-&gt;start_tick == tick);
+
+        assert(chord-&gt;duration_ticks &gt;=
+               MUSIC_TICKS_PER_QUARTER / 4);
+
+        assert(chord-&gt;root &lt; 12);
+        assert(chord-&gt;bass &lt; 12);
+
+        assert(chord-&gt;pitch_mask != 0);
+        assert(chord-&gt;pitch_mask &lt;= 0xFFF);
+
+        // Actual bass belongs to chord.
+        assert(chord_contains_pitch(
+            chord, chord-&gt;bass
+        ));
+
+        // Chord must not cross section boundary.
+        assert(
+            tick % HEAD_SECTION_TICKS +
+            chord-&gt;duration_ticks
+            &lt;= HEAD_SECTION_TICKS
+        );
+
+        // Validate active-chord lookup at boundaries.
+        assert(chord_at_tick(
+            progression, tick
+        ) == chord);
+
+        assert(chord_at_tick(
+            progression,
+            tick + chord-&gt;duration_ticks - 1
+        ) == chord);
+
+        tick += chord-&gt;duration_ticks;
+    }
+
+    assert(tick == HEAD_TOTAL_TICKS);
+
+    assert(chord_at_tick(
+        progression, HEAD_TOTAL_TICKS
+    ) == NULL);
+
+    // Repeated sections must have identical harmony.
+    for (uint8_t a = 0; a &lt; HEAD_SECTION_COUNT; a++) {
+        for (uint8_t b = a + 1;
+             b &lt; HEAD_SECTION_COUNT; b++) {
+
+            if (melody-&gt;order[a] != melody-&gt;order[b]) {
+                continue;
+            }
+
+            uint32_t local_tick = 0;
+
+            while (local_tick &lt; HEAD_SECTION_TICKS) {
+
+                uint32_t tick_a =
+                    a * HEAD_SECTION_TICKS + local_tick;
+
+                uint32_t tick_b =
+                    b * HEAD_SECTION_TICKS + local_tick;
+
+                const chord_t *ca =
+                    chord_at_tick(progression, tick_a);
+
+                const chord_t *cb =
+                    chord_at_tick(progression, tick_b);
+
+                assert(ca &amp;&amp; cb);
+
+                assert(ca-&gt;start_tick == tick_a);
+                assert(cb-&gt;start_tick == tick_b);
+
+                assert(ca-&gt;root == cb-&gt;root);
+                assert(ca-&gt;bass == cb-&gt;bass);
+                assert(ca-&gt;pitch_mask == cb-&gt;pitch_mask);
+
+                assert(ca-&gt;duration_ticks ==
+                       cb-&gt;duration_ticks);
+
+                local_tick += ca-&gt;duration_ticks;
+            }
+        }
+    }
+}
+
+
+// ========================================
+// === REFINED MELODY VALIDATION
+// ========================================
+
+static void validate_refined_section(
+    const melody_section_t *original,
+    const melody_section_t *refined
+) {
+    assert(original-&gt;event_count == refined-&gt;event_count);
+
+    for (uint16_t i = 0; i &lt; refined-&gt;event_count; i++) {
+
+        const melody_event_t *a = &amp;original-&gt;events[i];
+        const melody_event_t *b = &amp;refined-&gt;events[i];
+
+        // Rhythmic structure must remain unchanged.
+        assert(a-&gt;start_tick == b-&gt;start_tick);
+        assert(a-&gt;duration_ticks == b-&gt;duration_ticks);
+
+        assert(
+            (a-&gt;pitch == MELODY_REST) ==
+            (b-&gt;pitch == MELODY_REST)
+        );
+
+        if (b-&gt;pitch != MELODY_REST) {
+            assert(b-&gt;pitch &gt;= MELODY_MIN_PITCH);
+            assert(b-&gt;pitch &lt;= MELODY_MAX_PITCH);
+        }
+    }
+}
+
+
+// ========================================
+// === WALKING BASS VALIDATION
+// ========================================
+
+static void validate_bass(
+    const chord_progression_t *progression,
+    const head_track_t *track
+) {
+    assert(track-&gt;instrument == INSTRUMENT_BASS);
+
+    assert(track-&gt;event_count == BASS_EVENT_CAPACITY);
+
+    for (uint16_t beat = 0;
+         beat &lt; BASS_NOTE_COUNT; beat++) {
+
+        const head_event_t *on =
+            &amp;track-&gt;events[2 * beat];
+
+        const head_event_t *off =
+            &amp;track-&gt;events[2 * beat + 1];
+
+        assert(on-&gt;type == HEAD_EVENT_NOTE_ON);
+        assert(off-&gt;type == HEAD_EVENT_NOTE_OFF);
+
+        assert(on-&gt;note_id == off-&gt;note_id);
+        assert(on-&gt;note_id == beat + 1);
+
+        assert(on-&gt;pitch == off-&gt;pitch);
+
+        assert(on-&gt;pitch &gt;= BASS_MIN_PITCH);
+        assert(on-&gt;pitch &lt;= BASS_MAX_PITCH);
+
+        assert(on-&gt;velocity == BASS_VELOCITY);
+
+        assert(on-&gt;tick ==
+               beat * MUSIC_TICKS_PER_QUARTER);
+
+        uint32_t expected_end =
+            (beat + 1) * MUSIC_TICKS_PER_QUARTER;
+
+        if (expected_end == HEAD_TOTAL_TICKS) {
+            expected_end--;
+        }
+
+        assert(off-&gt;tick == expected_end);
+
+        const chord_t *chord = chord_at_tick(
+            progression, on-&gt;tick
+        );
+
+        assert(chord != NULL);
+
+        // Root emphasis on first beat of each measure.
+        if (beat % HEAD_BEATS_PER_MEASURE == 0) {
+            assert(on-&gt;pitch % 12 == chord-&gt;root);
+        }
+    }
+}
+
+
+// ========================================
+// === KEYS COMPING VALIDATION
+// ========================================
+
+static void validate_keys(
+    const chord_progression_t *progression,
+    const head_track_t *track
+) {
+    assert(track-&gt;instrument == INSTRUMENT_KEYS);
+    assert(track-&gt;event_count &gt; 0);
+    assert(track-&gt;event_count &lt;= KEYS_EVENT_CAPACITY);
+    assert(track-&gt;event_count % 2 == 0);
+
+    // Track note pairing &amp; active polyphony.
+    static const head_event_t *active[
+        KEYS_EVENT_CAPACITY / 2 + 1
+    ];
+
+    for (unsigned i = 0;
+         i &lt; sizeof(active) / sizeof(active[0]); i++) {
+
+        active[i] = NULL;
+    }
+
+    uint16_t voices = 0;
+
+    for (uint16_t i = 0;
+         i &lt; track-&gt;event_count; i++) {
+
+        const head_event_t *event =
+            &amp;track-&gt;events[i];
+
+        assert(event-&gt;tick &lt; HEAD_TOTAL_TICKS);
+
+        assert(event-&gt;note_id &gt; 0);
+        assert(event-&gt;note_id &lt;= track-&gt;event_count / 2);
+
+        // Chronological ordering.
+        if (i &gt; 0) {
+
+            const head_event_t *previous =
+                &amp;track-&gt;events[i - 1];
+
+            assert(previous-&gt;tick &lt;= event-&gt;tick);
+
+            if (previous-&gt;tick == event-&gt;tick) {
+
+                assert(
+                    previous-&gt;type != HEAD_EVENT_NOTE_ON ||
+                    event-&gt;type != HEAD_EVENT_NOTE_OFF
+                );
+            }
+        }
+
+        if (event-&gt;type == HEAD_EVENT_NOTE_ON) {
+
+            assert(event-&gt;tick %
+                   MUSIC_TICKS_PER_QUARTER == 0);
+
+            assert(event-&gt;pitch &gt;= KEYS_BASE_PITCH);
+            assert(event-&gt;pitch &lt;= KEYS_BASE_PITCH + 22);
+
+            assert(
+                event-&gt;velocity == KEYS_COMPING_VELOCITY ||
+                event-&gt;velocity == KEYS_CHANGE_VELOCITY
+            );
+
+            const chord_t *chord =
+                chord_at_tick(progression, event-&gt;tick);
+
+            assert(chord != NULL);
+
+            assert(chord_contains_pitch(
+                chord, event-&gt;pitch
+            ));
+
+            assert(active[event-&gt;note_id] == NULL);
+
+            active[event-&gt;note_id] = event;
+
+            voices++;
+
+            assert(voices &lt;= KEYS_MAX_VOICES);
+
+        } else {
+
+            assert(event-&gt;type == HEAD_EVENT_NOTE_OFF);
+
+            const head_event_t *on =
+                active[event-&gt;note_id];
+
+            assert(on != NULL);
+            assert(event-&gt;tick &gt; on-&gt;tick);
+            assert(event-&gt;pitch == on-&gt;pitch);
+
+            const chord_t *chord =
+                chord_at_tick(progression, on-&gt;tick);
+
+            assert(chord != NULL);
+
+            // No sustained notes across harmonic changes.
+            assert(
+                event-&gt;tick &lt;=
+                chord-&gt;start_tick + chord-&gt;duration_ticks
+            );
+
+            active[event-&gt;note_id] = NULL;
+
+            assert(voices &gt; 0);
+
+            voices--;
+        }
+    }
+
+    assert(voices == 0);
+}
+
+
+// ========================================
+// === DRUM TRACK VALIDATION
+// ========================================
+
+static void validate_drums(
+    const head_track_t *track,
+    music_feel_t feel
+) {
+    assert(track-&gt;instrument == INSTRUMENT_DRUMS);
+    assert(track-&gt;event_count &gt; 0);
+    assert(track-&gt;event_count &lt;= DRUM_EVENT_CAPACITY);
+    assert(track-&gt;event_count % 2 == 0);
+
+    static const head_event_t *active[
+        DRUM_MAX_NOTES + 1
+    ];
+
+    for (unsigned i = 0;
+         i &lt;= DRUM_MAX_NOTES; i++) {
+
+        active[i] = NULL;
+    }
+
+    uint16_t ride_downbeats = 0;
+    uint16_t kicks = 0;
+    uint16_t sticks = 0;
+    uint16_t hihats = 0;
+    uint16_t active_count = 0;
+
+    uint16_t offbeat =
+        feel == MUSIC_FEEL_SWING ? 320 : 240;
+
+    for (uint16_t i = 0;
+         i &lt; track-&gt;event_count; i++) {
+
+        const head_event_t *event =
+            &amp;track-&gt;events[i];
+
+        assert(event-&gt;tick &lt; HEAD_TOTAL_TICKS);
+        assert(event-&gt;note_id &gt; 0);
+        assert(event-&gt;note_id &lt;= DRUM_MAX_NOTES);
+
+        if (i &gt; 0) {
+            assert(
+                track-&gt;events[i - 1].tick &lt;= event-&gt;tick
+            );
+
+            if (track-&gt;events[i - 1].tick == event-&gt;tick) {
+                assert(
+                    track-&gt;events[i - 1].type !=
+                        HEAD_EVENT_NOTE_ON ||
+                    event-&gt;type != HEAD_EVENT_NOTE_OFF
+                );
+            }
+        }
+
+        if (event-&gt;type == HEAD_EVENT_NOTE_ON) {
+
+            uint16_t phase =
+                event-&gt;tick % MUSIC_TICKS_PER_QUARTER;
+
+            assert(event-&gt;velocity &gt; 0);
+            assert(event-&gt;velocity &lt;= 127);
+            assert(active[event-&gt;note_id] == NULL);
+
+            switch (event-&gt;pitch) {
+
+                case DRUM_RIDE:
+                    assert(
+                        phase == 0 || phase == offbeat
+                    );
+
+                    if (phase == 0) ride_downbeats++;
+                    break;
+
+                case DRUM_KICK:
+                    assert(phase == 0 || phase == 240);
+
+                    if (phase == 0) kicks++;
+                    break;
+
+                case DRUM_SIDE_STICK:
+                    assert(phase == 0);
+                    sticks++;
+                    break;
+
+                case DRUM_CLOSED_HIHAT:
+                    assert(phase == 0);
+                    hihats++;
+                    break;
+
+                case DRUM_SNARE:
+                    assert(
+                        phase == 0 ||
+                        phase == 240 ||
+                        phase == offbeat
+                    );
+                    break;
+
+                default:
+                    assert(false);
+            }
+
+            active[event-&gt;note_id] = event;
+            active_count++;
+
+        } else {
+
+            assert(event-&gt;type == HEAD_EVENT_NOTE_OFF);
+
+            const head_event_t *on =
+                active[event-&gt;note_id];
+
+            assert(on != NULL);
+            assert(event-&gt;pitch == on-&gt;pitch);
+
+            assert(
+                event-&gt;tick - on-&gt;tick == DRUM_NOTE_TICKS
+            );
+
+            active[event-&gt;note_id] = NULL;
+
+            assert(active_count &gt; 0);
+            active_count--;
+        }
+    }
+
+    assert(active_count == 0);
+
+    // Mandatory groove components.
+    assert(ride_downbeats == HEAD_TOTAL_MEASURES * 4);
+    assert(kicks == HEAD_TOTAL_MEASURES * 2);
+    assert(sticks == HEAD_TOTAL_MEASURES * 2);
+    assert(hihats == HEAD_TOTAL_MEASURES * 2);
+}
+
+
+// ========================================
+// === HORN TRACK VALIDATION
+// ========================================
+
+static void validate_horn(
+    const chord_progression_t *progression,
+    const head_track_t *track,
+    instrument_id_t instrument
+) {
+    assert(track-&gt;instrument == instrument);
+    assert(track-&gt;event_count &gt; 0);
+    assert(track-&gt;event_count &lt;= HORN_EVENT_CAPACITY);
+    assert(track-&gt;event_count % 2 == 0);
+
+    uint8_t minimum;
+    uint8_t maximum;
+
+    switch (instrument) {
+
+        case INSTRUMENT_TRUMPET:
+            minimum = TRUMPET_MIN_PITCH;
+            maximum = TRUMPET_MAX_PITCH;
+            break;
+
+        case INSTRUMENT_SAX:
+            minimum = SAX_MIN_PITCH;
+            maximum = SAX_MAX_PITCH;
+            break;
+
+        case INSTRUMENT_TROMBONE:
+            minimum = TROMBONE_MIN_PITCH;
+            maximum = TROMBONE_MAX_PITCH;
+            break;
+
+        default:
+            assert(false);
+            return;
+    }
+
+    for (uint16_t i = 0;
+         i &lt; track-&gt;event_count; i += 2) {
+
+        const head_event_t *on =
+            &amp;track-&gt;events[i];
+
+        const head_event_t *off =
+            &amp;track-&gt;events[i + 1];
+
+        assert(on-&gt;type == HEAD_EVENT_NOTE_ON);
+        assert(off-&gt;type == HEAD_EVENT_NOTE_OFF);
+
+        assert(on-&gt;note_id == off-&gt;note_id);
+        assert(on-&gt;pitch == off-&gt;pitch);
+
+        assert(on-&gt;pitch &gt;= minimum);
+        assert(on-&gt;pitch &lt;= maximum);
+
+        assert(on-&gt;tick &lt; off-&gt;tick);
+        assert(off-&gt;tick &lt; HEAD_TOTAL_TICKS);
+
+        if (i &gt; 0) {
+            assert(
+                track-&gt;events[i - 1].tick &lt;= on-&gt;tick
+            );
+        }
+
+        // Supporting voices must belong to
+        // the active chord.
+        if (instrument != INSTRUMENT_TRUMPET) {
+
+            const chord_t *chord = chord_at_tick(
+                progression, on-&gt;tick
+            );
+
+            assert(chord != NULL);
+
+            assert(chord_contains_pitch(
+                chord, on-&gt;pitch
+            ));
+
+            assert(
+                off-&gt;tick &lt;=
+                chord-&gt;start_tick +
+                chord-&gt;duration_ticks
+            );
+        }
+    }
+}
+
+// ========================================
+// === PRIMARY MELODY PRESERVATION
+// ========================================
+// Trumpet must retain every refined melodic note,
+// including timing &amp; pitch class.
+
+static void validate_trumpet_melody(
+    const preliminary_melody_t *melody,
+    const melody_section_t *final_section,
+    const head_track_t *track
+) {
+    uint16_t index = 0;
+
+    for (uint8_t s = 0;
+         s &lt; HEAD_SECTION_COUNT; s++) {
+
+        const melody_section_t *section =
+            s == HEAD_SECTION_COUNT - 1
+            ? final_section
+            : &amp;melody-&gt;sections[melody-&gt;order[s]];
+
+        uint32_t offset = s * HEAD_SECTION_TICKS;
+
+        for (uint16_t i = 0;
+             i &lt; section-&gt;event_count; i++) {
+
+            const melody_event_t *event =
+                &amp;section-&gt;events[i];
+
+            if (event-&gt;pitch == MELODY_REST) {
+                continue;
+            }
+
+            assert(index + 1 &lt; track-&gt;event_count);
+
+            const head_event_t *on =
+                &amp;track-&gt;events[index++];
+
+            const head_event_t *off =
+                &amp;track-&gt;events[index++];
+
+            assert(on-&gt;tick ==
+                   offset + event-&gt;start_tick);
+
+            assert(on-&gt;pitch % 12 ==
+                   event-&gt;pitch % 12);
+
+            uint32_t end =
+                on-&gt;tick + event-&gt;duration_ticks;
+
+            if (end == HEAD_TOTAL_TICKS) {
+                end--;
+            }
+
+            assert(off-&gt;tick == end);
+        }
+    }
+
+    assert(index == track-&gt;event_count);
+}
+
+
+// ========================================
+// === MAIN
+// ========================================
+
+int main(void) {
+    static preliminary_melody_t melody;
+    static melody_section_t final_section;
+    static preliminary_melody_t original_melody;
+
+    musical_key_t key;
+
+    static chord_t chords[
+        CHORD_PROGRESSION_MAX_CHORDS
+    ];
+
+    chord_progression_t progression = {
+        .chords = chords
+    };
+
+    performance_config_t config = {
+        .tempo_bpm = 160,
+        .auto_key = true
+    };
+
+    static head_event_t bass_events[BASS_EVENT_CAPACITY];
+
+    head_track_t bass_track = {
+        .instrument = INSTRUMENT_BASS,
+        .events = bass_events
+    };
+
+    uint32_t bass_tests = 0;
+
+    static head_event_t keys_events[KEYS_EVENT_CAPACITY];
+
+    head_track_t keys_track = {
+        .instrument = INSTRUMENT_KEYS,
+        .events = keys_events
+    };
+
+    uint32_t keys_tests = 0;
+    uint32_t total_keys_events = 0;
+    uint16_t max_keys_events = 0;
+
+    static head_event_t drum_events[DRUM_EVENT_CAPACITY];
+
+    head_track_t drum_track = {
+        .instrument = INSTRUMENT_DRUMS,
+        .events = drum_events
+    };
+
+    uint32_t drum_tests = 0;
+    uint32_t total_drum_events = 0;
+    uint16_t max_drum_events = 0;
+
+    static head_event_t horn_events[HORN_EVENT_CAPACITY];
+
+    head_track_t horn_track = {
+        .events = horn_events
+    };
+
+    uint32_t horn_tests = 0;
+
+    uint16_t max_horn_events[3] = {0};
+
+    static const instrument_id_t horns[] = {
+        INSTRUMENT_TRUMPET,
+        INSTRUMENT_TROMBONE,
+        INSTRUMENT_SAX
+    };
+
+    uint32_t tested = 0;
+    uint32_t total_chords = 0;
+    uint16_t max_chords = 0;
+
+    printf(&quot;\npAI Harmonic Generation Validation\n\n&quot;);
+
+    for (uint32_t seed = 1; seed &lt;= 100; seed++) {
+
+        for (int form = HEAD_FORM_AABA;
+             form &lt;= HEAD_FORM_ABAB; form++) {
+
+            for (int feel = MUSIC_FEEL_AUTO;
+                 feel &lt;= MUSIC_FEEL_SWING; feel++) {
+
+                config.seed = seed;
+                config.form = (head_form_t)form;
+                config.feel = (music_feel_t)feel;
+
+                markov_rng_t rng;
+                markov_seed(&amp;rng, config.seed);
+
+                assert(head_generate_preliminary(
+                    &amp;config, &amp;rng, &amp;melody
+                ));
+
+                // Continue same seeded RNG sequence.
+                assert(chord_generate_progression(
+                    &amp;melody,
+                    &amp;rng,
+                    &amp;progression,
+                    CHORD_PROGRESSION_MAX_CHORDS
+                ));
+
+                validate_progression(
+                    &amp;progression, &amp;melody
+                );
+
+
+                // Preserve preliminary melody for comparison.
+                original_melody = melody;
+
+                // Alternate automatic &amp; explicit key selection.
+                config.auto_key = (seed % 2 == 0);
+
+                config.key.root = seed % 12;
+                config.key.mode = (seed % 3 == 0)
+                    ? MUSIC_MODE_MINOR
+                    : MUSIC_MODE_MAJOR;
+
+                // Resolve musical key.
+                assert(chord_resolve_key(
+                    &amp;config, &amp;progression, &amp;key
+                ));
+
+                assert(key.root &lt; 12);
+
+                assert(key.mode == MUSIC_MODE_MAJOR ||
+                    key.mode == MUSIC_MODE_MINOR);
+
+                if (!config.auto_key) {
+                    assert(key.root == config.key.root);
+                    assert(key.mode == config.key.mode);
+                }
+
+                // Refine melody.
+                assert(head_refine_melody(
+                    &amp;melody,
+                    &amp;progression,
+                    key,
+                    &amp;rng,
+                    &amp;final_section
+                ));
+
+                // Verify preserved rhythm &amp; valid pitches.
+                for (uint8_t i = 0; i &lt; melody.section_count; i++) {
+
+                    validate_refined_section(
+                        &amp;original_melody.sections[i],
+                        &amp;melody.sections[i]
+                    );
+                }
+
+                uint8_t last_id =
+                    melody.order[HEAD_SECTION_COUNT - 1];
+
+                validate_refined_section(
+                    &amp;original_melody.sections[last_id],
+                    &amp;final_section
+                );
+
+                // Validate bass across representative seeds &amp; forms;
+                // retain existing 900-test coverage for other generators.
+                if (seed &lt;= 5) {
+
+                    assert(bass_generate_track(
+                        &amp;progression,
+                        &amp;bass_track,
+                        BASS_EVENT_CAPACITY
+                    ));
+
+                    validate_bass(
+                        &amp;progression,
+                        &amp;bass_track
+                    );
+
+                    bass_tests++;
+
+                    assert(keys_generate_track(
+                        &amp;melody,
+                        &amp;progression,
+                        &amp;rng,
+                        &amp;keys_track,
+                        KEYS_EVENT_CAPACITY
+                    ));
+
+                    validate_keys(
+                        &amp;progression,
+                        &amp;keys_track
+                    );
+
+                    keys_tests++;
+
+                    total_keys_events += keys_track.event_count;
+
+                    if (keys_track.event_count &gt; max_keys_events) {
+                        max_keys_events = keys_track.event_count;
+                    }
+
+                    assert(drums_generate_track(
+                        melody.feel,
+                        &amp;rng,
+                        &amp;drum_track,
+                        DRUM_EVENT_CAPACITY
+                    ));
+
+                    validate_drums(
+                        &amp;drum_track,
+                        melody.feel
+                    );
+
+                    drum_tests++;
+
+                    total_drum_events += drum_track.event_count;
+
+                    if (drum_track.event_count &gt; max_drum_events) {
+                        max_drum_events = drum_track.event_count;
+                    }
+
+
+                    for (uint8_t h = 0; h &lt; 3; h++) {
+
+                        assert(horn_generate_track(
+                            &amp;melody,
+                            &amp;final_section,
+                            &amp;progression,
+                            horns[h],
+                            &amp;horn_track,
+                            HORN_EVENT_CAPACITY
+                        ));
+
+                        validate_horn(
+                            &amp;progression,
+                            &amp;horn_track,
+                            horns[h]
+                        );
+
+                        if (horns[h] == INSTRUMENT_TRUMPET) {
+
+                            validate_trumpet_melody(
+                                &amp;melody,
+                                &amp;final_section,
+                                &amp;horn_track
+                            );
+                        }
+
+                        if (horn_track.event_count &gt; max_horn_events[h]) {
+
+                            max_horn_events[h] =
+                                horn_track.event_count;
+                        }
+
+                        horn_tests++;
+                    }
+
+                }
+
+                // Final note must resolve onto active chord.
+                for (int i = final_section.event_count - 1;
+                    i &gt;= 0; i--) {
+
+                    const melody_event_t *event =
+                        &amp;final_section.events[i];
+
+                    if (event-&gt;pitch == MELODY_REST) continue;
+
+                    const chord_t *chord = chord_at_tick(
+                        &amp;progression,
+                        (HEAD_SECTION_COUNT - 1) * HEAD_SECTION_TICKS
+                        + event-&gt;start_tick
+                    );
+
+                    assert(chord != NULL);
+
+                    assert(chord_contains_pitch(
+                        chord, event-&gt;pitch
+                    ));
+
+                    break;
+                }
+
+
+                total_chords += progression.chord_count;
+
+                if (progression.chord_count &gt; max_chords) {
+                    max_chords = progression.chord_count;
+                }
+
+                tested++;
+            }
+        }
+    }
+
+    printf(&quot;All musical forms PASSED\n&quot;);
+    printf(&quot;All rhythmic feels PASSED\n&quot;);
+    printf(&quot;Complete harmonic coverage PASSED\n&quot;);
+    printf(&quot;Chord duration constraints PASSED\n&quot;);
+    printf(&quot;Chord pitch masks &amp; inversions PASSED\n&quot;);
+    printf(&quot;Repeated harmonic sections PASSED\n&quot;);
+    printf(&quot;Active chord lookup PASSED\n&quot;);
+    printf(&quot;Automatic &amp; explicit key resolution PASSED\n&quot;);
+    printf(&quot;Harmonic melody refinement PASSED\n&quot;);
+    printf(&quot;Rhythmic structure preservation PASSED\n&quot;);
+    printf(&quot;Final melodic resolution PASSED\n&quot;);
+    printf(&quot;--------[BASS]--------\n&quot;);
+    printf(&quot;Walking bass generation PASSED\n&quot;);
+    printf(&quot;Bass tracks validated: %u\n&quot;,
+        bass_tests);
+    printf(&quot;Bass events per head: %u\n&quot;,
+        (unsigned)BASS_EVENT_CAPACITY);
+    printf(&quot;Bass track storage: %zu B\n&quot;,
+        sizeof(bass_events));
+    printf(&quot;--------[KEYS]--------\n&quot;);
+    printf(&quot;Keys comping generation PASSED\n&quot;);
+    printf(&quot;Keys tracks validated: %u\n&quot;, keys_tests);
+    printf(&quot;Average keys events per head: %.2f\n&quot;,
+        (double)total_keys_events / keys_tests);
+    printf(&quot;Maximum observed keys events: %u\n&quot;,
+        (unsigned)max_keys_events);
+    printf(&quot;Maximum keys track storage: %zu B\n&quot;,
+        sizeof(keys_events));
+    printf(&quot;--------[DRUMS]--------\n&quot;);
+    printf(&quot;Procedural drum generation PASSED\n&quot;);
+    printf(&quot;Drum tracks validated: %u\n&quot;,
+        drum_tests);
+    printf(&quot;Average drum events per head: %.2f\n&quot;,
+        (double)total_drum_events / drum_tests);
+    printf(&quot;Maximum observed drum events: %u\n&quot;,
+        (unsigned)max_drum_events);
+    printf(&quot;Maximum drum track storage: %zu B\n&quot;,
+        sizeof(drum_events));
+    printf(&quot;--------[HORNS]--------\n&quot;);
+    printf(&quot;Horn arrangement generation PASSED\n&quot;);
+    printf(&quot;Primary melody preservation PASSED\n&quot;);
+    printf(&quot;Supporting voice harmony PASSED\n&quot;);
+    printf(&quot;Horn tracks validated: %u\n&quot;,
+        horn_tests);
+    printf(&quot;Maximum trumpet events: %u\n&quot;,
+        (unsigned)max_horn_events[0]);
+    printf(&quot;Maximum trombone events: %u\n&quot;,
+        (unsigned)max_horn_events[1]);
+    printf(&quot;Maximum saxophone events: %u\n&quot;,
+        (unsigned)max_horn_events[2]);
+    printf(&quot;Maximum individual horn storage: %zu B\n&quot;,
+        sizeof(horn_events));
+
+    printf(&quot;\nProgressions validated: %u\n&quot;, tested);
+
+    printf(&quot;Average chords per head: %.2f\n&quot;,
+        (double)total_chords / tested);
+
+    printf(&quot;Maximum observed chords: %u\n&quot;,
+        (unsigned)max_chords);
+
+    printf(&quot;Chord record size: %zu B\n&quot;,
+        sizeof(chord_t));
+
+    printf(&quot;Maximum chord storage: %zu B\n&quot;,
+        sizeof(chords));
+
+    printf(&quot;\nALL TESTS PASSED\n&quot;);
+
+    return 0;
+}
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

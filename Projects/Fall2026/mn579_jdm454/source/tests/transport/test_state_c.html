@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>test_state.c | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>test_state.c</h1>
+<p class="source-path"><code>tests/transport/test_state.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="test_state.c source"><code data-lang="c">#include &lt;assert.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+#include &quot;firmware/conductor/core1_control/performance_state.c&quot;
+#include &quot;firmware/conductor/core0_audio/usb_control.c&quot;
+
+char cdc_output[256];
+static mixer_agent_config_t mixer[AUDIO_NUM_AGENTS];
+bool digital_mixer_get_agent_config(uint8_t i, mixer_agent_config_t *c) {
+    *c = mixer[i]; return true;
+}
+bool digital_mixer_set_agent_config(uint8_t i, const mixer_agent_config_t *c) {
+    mixer[i] = *c; return true;
+}
+static void command_expect(const char *cmd, const char *expected) {
+    process_command(cmd);
+    if (strcmp(cdc_output,expected)) fprintf(stderr,&quot;Command %s: expected %s, got %s\n&quot;,cmd,expected,cdc_output);
+    assert(strcmp(cdc_output, expected) == 0);
+}
+static void finish_reset(void) {
+    assert(performance_state_get() == SYSTEM_STATE_STOPPING);
+    // Old generation/section completion must not overwrite cancellation.
+    assert(!performance_state_transition(SYSTEM_STATE_PREPARING, SYSTEM_STATE_READY));
+    assert(performance_state_transition(SYSTEM_STATE_STOPPING, SYSTEM_STATE_DRAINED));
+    performance_finish_stop();
+    assert(!performance_generate_requested());
+    assert(!performance_start_requested());
+    performance_status_t status;
+    performance_get_status(&amp;status);
+    assert(status.sample == 0 &amp;&amp; status.section_samples == 0);
+}
+int main(void) {
+    performance_state_init();
+    command_expect(&quot;RESET&quot;, &quot;ERR STATE\n&quot;);
+    performance_state_set(SYSTEM_STATE_WAIT_HOST);
+    performance_set_agent_mask(63);
+    command_expect(&quot;GAIN 2 777&quot;, &quot;OK\n&quot;);
+    command_expect(&quot;PAN 2 -40&quot;, &quot;OK\n&quot;);
+    command_expect(&quot;MUTE 2 1&quot;, &quot;OK\n&quot;);
+    for (int cycle = 0; cycle &lt; 50; cycle++) {
+        command_expect(&quot;GENERATE 200 42 1 1 4&quot;, &quot;OK\n&quot;);
+        assert(performance_state_get() == SYSTEM_STATE_PREPARING);
+        command_expect(&quot;GENERATE&quot;, &quot;ERR STATE\n&quot;);
+        performance_set_section_samples(1843200);
+        if (cycle % 3 != 0) {
+            assert(performance_state_transition(SYSTEM_STATE_PREPARING, SYSTEM_STATE_READY));
+            if (cycle % 3 == 2) {
+                command_expect(&quot;START&quot;, &quot;OK\n&quot;);
+                assert(performance_state_transition(SYSTEM_STATE_READY, SYSTEM_STATE_RUNNING));
+                // Exercise a timeline wider than 32 bits and coherent CDC readback.
+                performance_set_sample(5000000000ULL);
+                command_expect(&quot;STATUS&quot;, &quot;STATE RUNNING 63 5000000000 1843200 0 2 255\n&quot;);
+            }
+        }
+        // Cycle through PREPARING, READY (stopped clocks), and RUNNING.
+        command_expect(&quot;STOP&quot;, &quot;OK\n&quot;);
+        performance_set_sample(999); // Must freeze progress on cancellation.
+        command_expect(&quot;START&quot;, &quot;ERR STATE\n&quot;);
+        command_expect(&quot;RESET&quot;, &quot;ERR STATE\n&quot;);
+        finish_reset();
+        assert(performance_state_get() == SYSTEM_STATE_STOPPED);
+        command_expect(&quot;GENERATE&quot;, &quot;ERR STATE\n&quot;);
+        command_expect(&quot;RESET&quot;, &quot;OK\n&quot;);
+        finish_reset();
+        assert(performance_state_get() == SYSTEM_STATE_WAIT_HOST);
+        command_expect(&quot;MIXER 2&quot;, &quot;MIXER 2 777 -40 1\n&quot;);
+        command_expect(&quot;CONFIG&quot;, &quot;CONFIG 200 42 1 1 4 0\n&quot;);
+    }
+    const system_state_t direct_reset_states[] = {
+        SYSTEM_STATE_PREPARING, SYSTEM_STATE_READY, SYSTEM_STATE_RUNNING, SYSTEM_STATE_ERROR
+    };
+    for (unsigned i = 0; i &lt; sizeof(direct_reset_states) / sizeof(direct_reset_states[0]); i++) {
+        performance_state_set(direct_reset_states[i]);
+        command_expect(&quot;RESET&quot;, &quot;OK\n&quot;);
+        finish_reset();
+        assert(performance_state_get() == SYSTEM_STATE_WAIT_HOST);
+    }
+    command_expect(&quot;GENERATE 80 99 2 0 -1&quot;, &quot;OK\n&quot;);
+    assert(performance_generate_requested());
+    command_expect(&quot;RESET&quot;, &quot;OK\n&quot;);
+    finish_reset();
+    command_expect(&quot;GENERATE 160 42 0 2 -1 2&quot;, &quot;ERR RANGE\n&quot;);
+    command_expect(&quot;GENERATE 160 42 0 2 -1 1 extra&quot;, &quot;ERR FORMAT\n&quot;);
+    command_expect(&quot;GENERATE 160 42 0 2 -1 1&quot;, &quot;OK\n&quot;);
+    command_expect(&quot;CONFIG&quot;, &quot;CONFIG 160 42 0 2 -1 1\n&quot;);
+    performance_set_section_samples(1000);
+    performance_state_set(SYSTEM_STATE_RUNNING);
+    for (unsigned i=0;i&lt;7;i++) {
+        performance_set_sample(1000*i+200);
+        performance_status_t snapshot;
+        performance_get_status(&amp;snapshot);
+        assert(snapshot.improvisation);
+        assert(snapshot.section == performance_section_for_chorus(i,true));
+        assert(snapshot.soloist == performance_soloist_for_chorus(i,true));
+    }
+    performance_request_complete();
+    assert(performance_state_transition(SYSTEM_STATE_STOPPING,SYSTEM_STATE_DRAINED));
+    performance_finish_stop();
+    command_expect(&quot;STATUS&quot;, &quot;STATE COMPLETED 63 7000 1000 1 4 255\n&quot;);
+    command_expect(&quot;RESET&quot;, &quot;OK\n&quot;);
+    finish_reset();
+    assert(performance_state_get()==SYSTEM_STATE_WAIT_HOST);
+    puts(&quot;PASS: CDC/state: 50 cycles, Stop in preparation/Ready/Running, reset/error, config/mixer preservation&quot;);
+}
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

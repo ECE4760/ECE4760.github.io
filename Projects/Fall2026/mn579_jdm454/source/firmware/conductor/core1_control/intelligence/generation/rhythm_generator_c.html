@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rhythm_generator.c | pAI</title>
+<link rel="stylesheet" href="../../../../../../style.css">
+<link rel="stylesheet" href="../../../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>rhythm_generator.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/intelligence/generation/rhythm_generator.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="rhythm_generator.c source"><code data-lang="c">/*
+ * rhythm_generator.c
+ *
+ * Constrained, Markov-based melodic rhythm generation
+ *
+ * Responsibilities...
+ *  &gt; Learned straight / swing feel selection
+ *  &gt; Hierarchical rhythm &amp; phase context backoff
+ *  &gt; Weighted selection of valid rhythm tokens
+ *  &gt; Note duration &amp; consecutive rest constraints
+ *  &gt; Exact measure filling
+ *
+ * Embedded adaptations...
+ *  &gt; Bottom-up fillability lookup (non-recursive)
+ *  &gt; Integer musical timing &amp; fixed-size storage
+ *
+ * Dependencies...
+ *  &gt; rhythm_model: learned rhythmic distributions
+ *  &gt; markov: context lookup &amp; random selection
+ *
+ * ChatGPT-assisted C translation &amp; embedded adaptation of
+ * RhythmGenerator in original generate_combined_melody.py
+ * 
+ */
+
+#include &quot;rhythm_generator.h&quot;
+#include &quot;rhythm_model.h&quot;
+
+#include &lt;stddef.h&gt;
+#include &lt;string.h&gt;
+#include &lt;stdlib.h&gt;
+
+#define NC MARKOV_NO_CONTEXT
+#define BEAT MUSIC_TICKS_PER_QUARTER
+#define BAR_TICKS (HEAD_BEATS_PER_MEASURE * BEAT)
+
+// ========================================
+// === RHYTHM CONSTRAINTS
+// ========================================
+#define LONG_NOTE_TICKS (2 * BEAT)
+#define MAX_NOTE_TICKS  (6 * BEAT)
+#define MAX_REST_TICKS  (3 * BEAT)
+
+// ========================================
+// === RHYTHM GENERATION STATE
+// ========================================
+typedef struct {
+    int16_t previous_two;
+    int16_t previous_one;
+
+    uint16_t rest_ticks;
+
+    bool previous_long;
+} rhythm_history_t;
+
+// ========================================
+// === EXACT MEASURE FILLING
+// ========================================
+// can_fill[remaining][previous_long][rest_length]
+//
+// - All durations represented in grid units here
+// - Each entry indicates whether the remaining space
+//   can be filled with legal learned rhythm tokens
+
+// ========================================
+// === RHYTHM TOKEN VALIDATION
+// ========================================
+static bool rhythm_token_fits(
+    const rhythm_model_token_t *token,
+    uint16_t grid,
+    uint16_t remaining,
+    bool previous_long,
+    uint16_t previous_rest,
+    bool *next_long,
+    uint16_t *next_rest
+) {
+    uint16_t ticks = token-&gt;ticks;
+    if ((ticks == 0) || (ticks % grid != 0) ||
+        (ticks &gt; remaining)) {
+        return false;
+    }
+
+    *next_long = !token-&gt;rest &amp;&amp; (ticks &gt; LONG_NOTE_TICKS);
+
+    if (!token-&gt;rest &amp;&amp; ticks &gt; MAX_NOTE_TICKS) {
+        return false;
+    }
+    if (previous_long &amp;&amp; *next_long) {
+        return false;
+    }
+
+    *next_rest = token-&gt;rest ? previous_rest + ticks : 0;
+    return *next_rest &lt;= MAX_REST_TICKS;
+}
+
+// ========================================
+// === BUILD MEASURE FILL LOOKUP
+// ========================================
+// Bottom-up equivalent of Python's can_fill()
+// (smaller remaining durations are solved first)
+void rhythm_build_fill(
+    rhythm_fill_t *fill,
+    music_feel_t feel
+) {
+    memset(fill, 0, sizeof(*fill));
+
+    fill-&gt;grid = (feel == MUSIC_FEEL_SWING)
+                 ? BEAT / 3
+                 : BEAT / 4;
+    uint16_t grid = fill-&gt;grid;
+
+    uint16_t bar_units = BAR_TICKS / grid;
+    uint16_t rest_units = MAX_REST_TICKS / grid;
+
+    // Zero remaining ticks is always fillable
+    for (uint8_t l = 0; l &lt; 2; l++) {
+        for (uint16_t r = 0; r &lt;= rest_units; r++) {
+            fill-&gt;can_fill[0][l][r] = true;
+        }
+    }
+
+    // Build from shortest to longest remainder
+    for (uint16_t n = 1; n &lt;= bar_units; n++) {
+        for (uint8_t l = 0; l &lt; 2; l++) {
+            for (uint16_t r = 0; r &lt;= rest_units; r++) {
+                for (uint16_t t = 0; t &lt; RHYTHM_MODEL_TOKEN_COUNT; t++) {
+                    const rhythm_model_token_t *token =
+                        &amp;rhythm_model_tokens[t];
+
+                    bool next_long;
+                    uint16_t next_rest;
+
+                    if (!rhythm_token_fits(
+                        token,
+                        grid,
+                        n * grid,
+                        l != 0,
+                        r * grid,
+                        &amp;next_long,
+                        &amp;next_rest
+                    )) {
+                        continue;
+                    }
+
+                    uint16_t left = n - token-&gt;ticks / grid;
+                    if (fill-&gt;can_fill[left][next_long]
+                        [next_rest / grid]) {
+
+                        fill-&gt;can_fill[n][l][r] = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ========================================
+// === CHECK RHYTHM CANDIDATE
+// ========================================
+// Candidate must fit AND leave a fillable remainder
+static bool rhythm_candidate_valid(
+    int16_t id,
+    uint16_t remaining,
+    const rhythm_history_t *history,
+    const rhythm_fill_t *fill
+) {
+    if (id &lt; 0 || id &gt;= RHYTHM_MODEL_TOKEN_COUNT) {
+        return false;
+    }
+
+    const rhythm_model_token_t *token = &amp;rhythm_model_tokens[id];
+
+    bool next_long;
+    uint16_t next_rest;
+
+    if (!rhythm_token_fits(
+        token,
+        fill-&gt;grid,
+        remaining,
+        history-&gt;previous_long,
+        history-&gt;rest_ticks,
+        &amp;next_long,
+        &amp;next_rest
+    )) {
+        return false;
+    }
+
+    uint16_t left = (remaining - token-&gt;ticks) / fill-&gt;grid;
+    return fill-&gt;can_fill[left][next_long][next_rest / fill-&gt;grid];
+}
+
+// ========================================
+// === FILTERED RHYTHM SELECTION
+// ========================================
+static bool rhythm_sample(
+    const markov_table_t *table,
+    markov_rng_t *rng,
+    int16_t c0,
+    int16_t c1,
+    int16_t c2,
+    uint16_t remaining,
+    const rhythm_history_t *history,
+    const rhythm_fill_t *fill,
+    int16_t *selected
+) {
+    const markov_context_t *ctx =
+        markov_find_context(table, c0, c1, c2);
+    if (!ctx) return false;
+
+    uint32_t total = 0;
+    const markov_outcome_t *outcomes = &amp;table-&gt;outcomes[ctx-&gt;offset];
+
+    // Sum weights of legal outcomes only
+    for (uint16_t i = 0; i &lt; ctx-&gt;count; i++) {
+        if (rhythm_candidate_valid(
+            outcomes[i].value,
+            remaining,
+            history,
+            fill
+        )) {
+            total += outcomes[i].weight;
+        }
+    }
+    if (total == 0) return false;
+
+    uint32_t choice = markov_random_bounded(rng, total);
+
+    // Select from filtered distribution
+    for (uint16_t i = 0; i &lt; ctx-&gt;count; i++) {
+        if (!rhythm_candidate_valid(
+            outcomes[i].value,
+            remaining,
+            history,
+            fill
+        )) {
+            continue;
+        }
+
+        if (choice &lt; outcomes[i].weight) {
+            *selected = outcomes[i].value;
+            return true;
+        }
+
+        choice -= outcomes[i].weight;
+    }
+
+    return false;
+}
+
+// ========================================
+// === RHYTHM MARKOV BACKOFF
+// ========================================
+static bool rhythm_next(
+    markov_rng_t *rng,
+    const rhythm_history_t *history,
+    const rhythm_fill_t *fill,
+    uint16_t phase,
+    uint16_t remaining,
+    int16_t *selected
+) {
+    int16_t p2 = history-&gt;previous_two;
+    int16_t p1 = history-&gt;previous_one;
+
+    // Initial rhythm event selection
+    if (p1 == NC) {
+        int16_t token;
+
+        bool found = markov_sample(
+            &amp;rhythm_model_phase,
+            rng, 0, NC, NC, &amp;token
+        );
+
+        if (!found) {
+            found = markov_sample(
+                &amp;rhythm_model_initial,
+                rng, NC, NC, NC, &amp;token
+            );
+        }
+
+        if (!found) {
+            found = markov_sample(
+                &amp;rhythm_model_global,
+                rng, NC, NC, NC, &amp;token
+            );
+        }
+
+        if (found &amp;&amp; rhythm_candidate_valid(
+            token, remaining, history, fill
+        )) {
+            *selected = token;
+            return true;
+        }
+    }
+
+    // Hierarchical backoff, matching Python order
+    if ((p2 != NC) &amp;&amp; (p1 != NC)) {
+        if (rhythm_sample(
+            &amp;rhythm_model_phase_second_order,
+            rng, phase, p2, p1,
+            remaining, history, fill, selected
+        )) return true;
+
+        if (rhythm_sample(
+            &amp;rhythm_model_second_order,
+            rng, p2, p1, NC,
+            remaining, history, fill, selected
+        )) return true;
+    }
+
+    if (p1 != NC) {
+        if (rhythm_sample(
+            &amp;rhythm_model_phase_first_order,
+            rng, phase, p1, NC,
+            remaining, history, fill, selected
+        )) return true;
+
+        if (rhythm_sample(
+            &amp;rhythm_model_first_order,
+            rng, p1, NC, NC,
+            remaining, history, fill, selected
+        )) return true;
+    }
+
+    if (rhythm_sample(
+        &amp;rhythm_model_phase,
+        rng, phase, NC, NC,
+        remaining, history, fill, selected
+    )) return true;
+
+    return rhythm_sample(
+        &amp;rhythm_model_global,
+        rng, NC, NC, NC,
+        remaining, history, fill, selected
+    );
+}
+
+// ========================================
+// === GENERATE SECTION RHYTHM
+// ========================================
+bool generate_rhythm(
+    melody_section_t *section,
+    const rhythm_fill_t *fill,
+    markov_rng_t *rng
+) {
+    rhythm_history_t history = {
+        .previous_two = NC,
+        .previous_one = NC,
+        .rest_ticks = 0,
+        .previous_long = false
+    };
+
+    uint16_t tick = 0;
+    section-&gt;event_count = 0;
+    while (tick &lt; HEAD_SECTION_TICKS) {
+        uint16_t phase = tick % BAR_TICKS;
+        uint16_t remaining = BAR_TICKS - phase;
+
+        if (section-&gt;event_count &gt;= MELODY_MAX_SECTION_EVENTS) {
+            return false;
+        }
+
+        int16_t id;
+        if (!rhythm_next(
+            rng, &amp;history, fill,
+            phase, remaining, &amp;id
+        )) {
+            return false;
+        }
+
+        const rhythm_model_token_t *token =
+            &amp;rhythm_model_tokens[id];
+
+        melody_event_t *event =
+            &amp;section-&gt;events[section-&gt;event_count++];
+
+        event-&gt;start_tick = tick;
+        event-&gt;duration_ticks = token-&gt;ticks;
+
+        // Non-rest pitch assigned during pitch pass
+        event-&gt;pitch = token-&gt;rest ? MELODY_REST : 0;
+
+        history.previous_two = history.previous_one;
+        history.previous_one = id;
+
+        history.previous_long =
+            !token-&gt;rest &amp;&amp; token-&gt;ticks &gt; LONG_NOTE_TICKS;
+
+        history.rest_ticks = token-&gt;rest
+            ? history.rest_ticks + token-&gt;ticks
+            : 0;
+
+        tick += token-&gt;ticks;
+    }
+
+    return tick == HEAD_SECTION_TICKS;
+}
+
+// ========================================
+// === RESOLVE RHYTHMIC FEEL
+// ========================================
+bool resolve_feel(
+    music_feel_t requested,
+    markov_rng_t *rng,
+    music_feel_t *resolved
+) {
+    if ((requested == MUSIC_FEEL_STRAIGHT) ||
+        (requested == MUSIC_FEEL_SWING)) {
+
+        *resolved = requested;
+        return true;
+    }
+
+    if (requested != MUSIC_FEEL_AUTO) {
+        return false;
+    }
+
+    int16_t value;
+    if (!markov_sample(
+        &amp;rhythm_model_feel,
+        rng, NC, NC, NC, &amp;value
+    )) {
+        return false;
+    }
+
+    // Converter encodes straight = 0, swing = 1
+    if (value == 0) {
+        *resolved = MUSIC_FEEL_STRAIGHT;
+    } else if (value == 1) {
+        *resolved = MUSIC_FEEL_SWING;
+    } else {
+        return false;
+    }
+
+    return true;
+}
+</code></pre>
+</main>
+<script src="../../../../../source_view.js"></script>
+</body>
+</html>

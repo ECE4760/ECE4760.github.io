@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>test_head_generator.c | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>test_head_generator.c</h1>
+<p class="source-path"><code>tests/music/test_head_generator.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="test_head_generator.c source"><code data-lang="c">
+/*
+ * test_head_generator.c
+ *
+ * Validate preliminary head generation without Pico hardware.
+ */
+
+#include &lt;stdio.h&gt;
+#include &lt;assert.h&gt;
+#include &lt;string.h&gt;
+
+#include &quot;head_generator.h&quot;
+
+// ========================================
+// === VALIDATE SECTION
+// ========================================
+
+static void validate_section(
+    const melody_section_t *section,
+    music_feel_t feel
+) {
+    uint32_t tick = 0;
+    uint32_t rest_ticks = 0;
+    bool previous_long = false;
+
+    uint32_t grid = MUSIC_TICKS_PER_QUARTER /
+        ((feel == MUSIC_FEEL_SWING) ? 3 : 4);
+
+    uint32_t bar_ticks =
+        4 * MUSIC_TICKS_PER_QUARTER;
+
+    assert(section-&gt;event_count &gt; 0);
+
+    assert(section-&gt;event_count &lt;=
+           MELODY_MAX_SECTION_EVENTS);
+
+    for (uint16_t i = 0; i &lt; section-&gt;event_count; i++) {
+        const melody_event_t *event =
+            &amp;section-&gt;events[i];
+
+        assert(event-&gt;start_tick == tick);
+        assert(event-&gt;duration_ticks &gt; 0);
+        assert(event-&gt;duration_ticks % grid == 0);
+
+        // Event must not cross a measure boundary.
+        assert(
+            tick % bar_ticks + event-&gt;duration_ticks
+            &lt;= bar_ticks
+        );
+
+        bool rest = event-&gt;pitch == MELODY_REST;
+
+        bool long_note = !rest &amp;&amp;
+            event-&gt;duration_ticks &gt;
+            2 * MUSIC_TICKS_PER_QUARTER;
+
+        if (rest) {
+            rest_ticks += event-&gt;duration_ticks;
+        } else {
+            rest_ticks = 0;
+
+            assert(event-&gt;pitch &gt;= MELODY_MIN_PITCH);
+            assert(event-&gt;pitch &lt;= MELODY_MAX_PITCH);
+
+            assert(
+                event-&gt;duration_ticks &lt;=
+                6 * MUSIC_TICKS_PER_QUARTER
+            );
+        }
+
+        assert(rest_ticks &lt;=
+               3 * MUSIC_TICKS_PER_QUARTER);
+
+        assert(!(previous_long &amp;&amp; long_note));
+
+        previous_long = long_note;
+
+        tick += event-&gt;duration_ticks;
+    }
+
+    assert(tick == HEAD_SECTION_TICKS);
+}
+
+// ========================================
+// === GENERATION TEST
+// ========================================
+
+int main(void) {
+    static preliminary_melody_t melody;
+    static preliminary_melody_t repeated;
+
+    performance_config_t config = {
+        .tempo_bpm = 160,
+        .auto_key = true
+    };
+
+    uint32_t count = 0;
+
+    printf(&quot;\npAI Preliminary Head Validation\n\n&quot;);
+
+    for (uint32_t seed = 1; seed &lt;= 100; seed++) {
+        for (int form = HEAD_FORM_AABA;
+             form &lt;= HEAD_FORM_ABAB; form++) {
+
+            for (int feel = MUSIC_FEEL_AUTO;
+                 feel &lt;= MUSIC_FEEL_SWING; feel++) {
+
+                config.seed = seed;
+                config.form = (head_form_t)form;
+                config.feel = (music_feel_t)feel;
+
+                markov_rng_t rng;
+
+                markov_seed(&amp;rng, config.seed);
+
+                assert(head_generate_preliminary(
+                    &amp;config, &amp;rng, &amp;melody
+                ));
+
+                assert(melody.section_count ==
+                    ((form == HEAD_FORM_ABAC) ? 3 : 2));
+
+                static const uint8_t expected_order[][4] = {
+                    {0, 0, 1, 0},
+                    {0, 1, 0, 2},
+                    {0, 1, 0, 1}
+                };
+
+                assert(memcmp(
+                    melody.order,
+                    expected_order[form],
+                    sizeof(melody.order)
+                ) == 0);
+
+                assert(
+                    melody.feel == MUSIC_FEEL_STRAIGHT ||
+                    melody.feel == MUSIC_FEEL_SWING
+                );
+
+                if (feel != MUSIC_FEEL_AUTO) {
+                    assert(melody.feel == config.feel);
+                }
+
+                for (uint8_t s = 0;
+                     s &lt; melody.section_count; s++) {
+
+                    validate_section(
+                        &amp;melody.sections[s],
+                        melody.feel
+                    );
+                }
+
+                // Verify seeded reproducibility.
+                markov_seed(&amp;rng, config.seed);
+
+                assert(head_generate_preliminary(
+                    &amp;config, &amp;rng, &amp;repeated
+                ));
+
+                assert(melody.feel == repeated.feel);
+                assert(melody.section_count ==
+                       repeated.section_count);
+
+                for (uint8_t s = 0;
+                     s &lt; melody.section_count; s++) {
+
+                    const melody_section_t *a =
+                        &amp;melody.sections[s];
+
+                    const melody_section_t *b =
+                        &amp;repeated.sections[s];
+
+                    assert(a-&gt;event_count == b-&gt;event_count);
+
+                    for (uint16_t e = 0;
+                         e &lt; a-&gt;event_count; e++) {
+
+                        assert(a-&gt;events[e].pitch ==
+                               b-&gt;events[e].pitch);
+
+                        assert(a-&gt;events[e].start_tick ==
+                               b-&gt;events[e].start_tick);
+
+                        assert(a-&gt;events[e].duration_ticks ==
+                               b-&gt;events[e].duration_ticks);
+                    }
+                }
+
+                count++;
+            }
+        }
+    }
+
+    printf(&quot;All musical forms PASSED\n&quot;);
+    printf(&quot;All rhythmic feels PASSED\n&quot;);
+    printf(&quot;Exact measure filling PASSED\n&quot;);
+    printf(&quot;Rhythmic constraints PASSED\n&quot;);
+    printf(&quot;Melodic pitch constraints PASSED\n&quot;);
+    printf(&quot;Seed reproducibility PASSED\n&quot;);
+
+    printf(&quot;\nHeads validated: %u\n&quot;, count);
+
+    printf(&quot;Melody event size: %zu B\n&quot;,
+        sizeof(melody_event_t));
+
+    printf(&quot;Preliminary melody size: %zu B\n&quot;,
+        sizeof(preliminary_melody_t));
+
+    printf(&quot;\nALL TESTS PASSED\n&quot;);
+
+    return 0;
+}
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

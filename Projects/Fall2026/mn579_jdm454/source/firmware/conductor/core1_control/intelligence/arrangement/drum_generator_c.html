@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>drum_generator.c | pAI</title>
+<link rel="stylesheet" href="../../../../../../style.css">
+<link rel="stylesheet" href="../../../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>drum_generator.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/intelligence/arrangement/drum_generator.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="drum_generator.c source"><code data-lang="c">/*
+ * drum_generator.c
+ *
+ * Procedural jazz percussion &amp; rhythmic accompaniment;
+ *
+ * Responsibilities...
+ *  &gt; Straight / swing ride cymbal patterns
+ *  &gt; Kick, side-stick &amp; hi-hat beat emphasis
+ *  &gt; Probabilistic ghost notes &amp; additional kicks
+ *  &gt; Section-ending snare fills
+ *  &gt; Progressive section dynamics
+ *
+ * Embedded adaptations...
+ *  &gt; Integer musical timing &amp; velocity scaling
+ *  &gt; Seeded probability selection
+ *  &gt; Direct construction in caller-owned event storage
+ *
+ * Dependencies...
+ *  &gt; markov: seeded random number generation
+ *  &gt; head_arrangement: instrument event construction
+ *
+ * ChatGPT-assisted C translation &amp; embedded adaptation
+ * of generate_drum_events() in generate_combined_melody.py
+ * 
+ */
+
+#include &quot;drum_generator.h&quot;
+
+#define BEAT MUSIC_TICKS_PER_QUARTER
+#define BAR_TICKS (HEAD_BEATS_PER_MEASURE * BEAT)
+
+// ========================================
+// === SEEDED PROBABILITY SELECTION
+// ========================================
+static bool chance(
+    markov_rng_t *rng,
+    uint8_t percent
+) {
+    return markov_random_bounded(rng, 100) &lt; percent;
+}
+
+// ========================================
+// === DRUM EVENT CONSTRUCTION
+// ========================================
+// Dynamics scaled by 1000;
+// transition emphasis scaled by 100
+static bool add_drum(
+    head_track_t *track,
+    uint16_t capacity,
+    uint32_t tick,
+    uint8_t pitch,
+    uint8_t base_velocity,
+    uint16_t dynamic,
+    bool transition_accent
+) {
+    uint32_t velocity = (uint32_t)base_velocity * dynamic;
+    velocity *= transition_accent ? 108u : 100u;
+
+    // Round to nearest integer velocity
+    velocity = (velocity + 50000u) / 100000u;
+    if (velocity &lt; 1) velocity = 1;
+    if (velocity &gt; 127) velocity = 127;
+
+    return head_track_add_note(
+        track,
+        capacity,
+        HEAD_TOTAL_TICKS,
+        tick,
+        DRUM_NOTE_TICKS,
+        pitch,
+        (uint8_t)velocity,
+        ARTICULATION_NORMAL
+    );
+}
+
+// ========================================
+// === GENERATE ONE DRUM MEASURE
+// ========================================
+static bool generate_measure(
+    head_track_t *track,
+    uint16_t capacity,
+    uint32_t bar_start,
+    uint16_t offbeat,
+    uint16_t dynamic,
+    bool transition,
+    markov_rng_t *rng
+) {
+    for (uint8_t beat = 0;
+         beat &lt; HEAD_BEATS_PER_MEASURE; beat++) {
+
+        uint32_t start = bar_start + beat * BEAT;
+        bool accent = transition &amp;&amp; beat &gt;= 2;
+
+        // === Ride cymbal: primary beat ===
+        if (!add_drum(
+            track, capacity, start,
+            DRUM_RIDE, 56, dynamic, accent
+        )) {
+            return false;
+        }
+
+        // === Ride cymbal: straight / swing offbeat ===
+        if (!chance(rng, 8)) {
+            if (!add_drum(
+                track, capacity, start + offbeat,
+                DRUM_RIDE, 43, dynamic, accent
+            )) {
+                return false;
+            }
+        }
+
+        // === Kick on beats 1 &amp; 3 ===
+        if (beat == 0 || beat == 2) {
+            if (!add_drum(
+                track, capacity, start,
+                DRUM_KICK, 48, dynamic, false
+            )) {
+                return false;
+            }
+
+        // === Side-stick &amp; hi-hat on beats 2 &amp; 4 ===
+        } else {
+            if (!add_drum(
+                track, capacity, start,
+                DRUM_SIDE_STICK, 48, dynamic, false
+            )) {
+                return false;
+            }
+
+            if (!add_drum(
+                track, capacity, start,
+                DRUM_CLOSED_HIHAT, 38, dynamic, false
+            )) {
+                return false;
+            }
+        }
+
+        // === Additional kick ===
+        if (beat == 2 &amp;&amp; chance(rng, 18)) {
+            if (!add_drum(
+                track, capacity, start + BEAT / 2,
+                DRUM_KICK, 32, dynamic, false
+            )) {
+                return false;
+            }
+        }
+
+        // === Snare ghost notes ===
+        if ((beat == 1 || beat == 3) &amp;&amp;
+            chance(rng, 22)) {
+            if (!add_drum(
+                track, capacity, start + BEAT / 2,
+                DRUM_SNARE, 25, dynamic, false
+            )) {
+                return false;
+            }
+        }
+    }
+
+    // === Section-ending snare fill ===
+    if (transition) {
+        for (uint8_t i = 0; i &lt; 4; i++) {
+            uint32_t tick =
+                bar_start +
+                (2 + i / 2) * BEAT +
+                ((i &amp; 1u) ? offbeat : 0);
+
+            uint8_t velocity = 43 + i * 8;
+
+            if (!add_drum(
+                track, capacity, tick,
+                DRUM_SNARE, velocity,
+                dynamic, false
+            )) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+// ========================================
+// === GENERATE COMPLETE DRUM TRACK
+// ========================================
+bool drums_generate_track(
+    music_feel_t feel,
+    markov_rng_t *rng,
+    head_track_t *track,
+    uint16_t capacity
+) {
+    if (!rng || !track || !track-&gt;events ||
+        (capacity == 0) ||
+        (capacity &gt; HEAD_MAX_EVENTS_PER_TRACK) ||
+        ((feel != MUSIC_FEEL_STRAIGHT) &amp;&amp;
+         (feel != MUSIC_FEEL_SWING))) {
+
+        return false;
+    }
+
+    track-&gt;instrument = INSTRUMENT_DRUMS;
+    track-&gt;event_count = 0;
+
+    uint16_t offbeat =
+        (feel == MUSIC_FEEL_SWING)
+        ? (2 * BEAT / 3) // swing = 320 ticks
+        : (BEAT / 2);    // straight = 240 ticks
+
+    for (uint8_t section = 0;
+         section &lt; HEAD_SECTION_COUNT; section++) {
+
+        uint32_t section_start =
+            section * HEAD_SECTION_TICKS;
+
+        // Section dynamics:
+        // 0.920, 0.955, 0.990, 1.025
+        uint16_t dynamic = 920 + section * 35;
+        for (uint8_t bar = 0;
+             bar &lt; HEAD_MEASURES_PER_SECTION; bar++) {
+
+            uint32_t bar_start =
+                section_start + bar * BAR_TICKS;
+
+            bool transition =
+                bar == HEAD_MEASURES_PER_SECTION - 1;
+
+            if (!generate_measure(
+                track,
+                capacity,
+                bar_start,
+                offbeat,
+                dynamic,
+                transition,
+                rng
+            )) {
+                track-&gt;event_count = 0;
+                return false;
+            }
+        }
+    }
+
+    head_track_sort(track);
+    return true;
+}
+</code></pre>
+</main>
+<script src="../../../../../source_view.js"></script>
+</body>
+</html>

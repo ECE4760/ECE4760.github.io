@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>head_player.h | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>head_player.h</h1>
+<p class="source-path"><code>firmware/agent/common/head_player.h</code></p>
+<pre class="source-pre" tabindex="0" aria-label="head_player.h source"><code data-lang="c">/*
+ * head_player.h
+ *
+ * Agent-side head playback...
+ *  - Reads chronologically ordered musical events
+ *  - Uses a single sequential playback cursor
+ *  - Converts musical ticks to absolute sample times
+ *  - Submits events incrementally to event scheduler
+ * 
+ */
+
+#ifndef HEAD_PLAYER_H
+#define HEAD_PLAYER_H
+
+#include &lt;stdbool.h&gt;
+#include &lt;stdint.h&gt;
+
+#include &quot;head_types.h&quot;
+#include &quot;event_scheduler.h&quot;
+
+// ========================================
+// === HEAD PLAYER
+// ========================================
+typedef struct {
+    const head_track_t *track;
+
+    uint32_t duration_ticks;
+    uint16_t tempo_bpm;
+    uint64_t origin_sample;
+    uint16_t next_event;
+
+    // Optional head articulation; stored notes remain intact for solo quotes.
+    bool merge_repeated_notes;
+    bool merge_pending;
+    uint16_t merged_note_off;
+    uint16_t merged_note_id;
+
+    bool active;
+    bool finished;
+    bool error;
+} head_player_t;
+
+// ========================================
+// === INTERFACE
+// ========================================
+// Initialize player with stored head-track
+// (notes sorted by nondecreasing start_tick)
+bool head_player_init(
+    head_player_t *player,
+    const head_track_t *track,
+    uint32_t duration_ticks
+);
+
+// PBegin playbact at sample position
+bool head_player_start(
+    head_player_t *player,
+    uint64_t origin_sample,
+    uint16_t tempo_bpm
+);
+
+// Submit events up to lookahead_sample;
+// Stop when scheduler full...
+//
+// RETURN # of successfully submitted events
+uint32_t head_player_schedule(
+    head_player_t *player,
+    event_scheduler_t *scheduler,
+    uint64_t lookahead_sample
+);
+
+// TRUE: all NOTE_ON/OFF events submitted
+bool head_player_finished(const head_player_t *player);
+
+// Indicates invalid playback condition;
+// Caller must stop/recover before replay
+bool head_player_failed(const head_player_t *player);
+
+#endif
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

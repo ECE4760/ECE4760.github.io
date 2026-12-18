@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>i2c_protocol.h | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>i2c_protocol.h</h1>
+<p class="source-path"><code>firmware/system/protocols/i2c_protocol.h</code></p>
+<pre class="source-pre" tabindex="0" aria-label="i2c_protocol.h source"><code data-lang="c">/*
+ * i2c_protocol.h
+ *
+ * Conductor-agent I2C communication protocol...
+ * I2C main:      Conductor
+ * I2C secondary: Agents (six individually addressed)
+ *
+ * IMPLEMENTATION...
+ *  - I2C carries musical ctrl, config, 
+ *    arrangment transfers, &amp; status information
+ *  - Audio remains on synchronous PCM/PIO bus
+ * 
+ */
+
+#ifndef I2C_PROTOCOL_H
+#define I2C_PROTOCOL_H
+
+#include &lt;stdint.h&gt;
+#include &lt;stdbool.h&gt;
+#include &lt;stddef.h&gt;
+
+#include &quot;music_types.h&quot;
+
+// ========================================
+// === PROTOCOL CONFIGURATION
+// ========================================
+// ensure compatibility between conductor and agents
+#define I2C_PROTOCOL_VERSION  0x03
+#define I2C_HEADER_SIZE       4      // version, command, sequence, length
+#define I2C_MAX_PAYLOAD       32     // maximum payload size
+#define I2C_MAX_PACKET_SIZE   (I2C_HEADER_SIZE + I2C_MAX_PAYLOAD)
+
+// ACK/NACK response: 
+// command, result, instrument ID
+#define I2C_ACK_PAYLOAD_SIZE    3
+#define I2C_ACK_RESPONSE_SIZE   (I2C_HEADER_SIZE + I2C_ACK_PAYLOAD_SIZE)
+
+// STATUS response: 
+// instrument, status, head ID, received event count
+#define I2C_STATUS_PAYLOAD_SIZE  6
+#define I2C_STATUS_RESPONSE_SIZE (I2C_HEADER_SIZE + I2C_STATUS_PAYLOAD_SIZE)
+
+// Head transfer payload lengths
+#define I2C_LOAD_BEGIN_SIZE     8
+#define I2C_LOAD_END_SIZE       2
+#define I2C_LOAD_INDEX_SIZE     2
+
+// START_AT: absolute sample position + tempo BPM
+// (bytes 0-7) playback position,  uint64_t
+// (bytes 8-9) tempo,              uint16_t
+#define I2C_START_AT_SIZE 10
+
+// PREPARE_SECTION: next section's sample origin + agent mode
+// (bytes 0-7) absolute sample position
+// (byte  8)   agent_mode_t
+#define I2C_PREPARE_SECTION_SIZE 9
+
+// ========================================
+// === AGENT ADDRESSES (7-BIT)
+// ========================================
+typedef enum {
+    AGENT_ADDR_KEYS      = 0x20,
+    AGENT_ADDR_BASS      = 0x21,
+    AGENT_ADDR_DRUMS     = 0x22,
+    AGENT_ADDR_TRUMPET   = 0x23,
+    AGENT_ADDR_TROMBONE  = 0x24,
+    AGENT_ADDR_SAX       = 0x25
+} agent_address_t;
+
+// ========================================
+// === INSTRUMENT ADDRESS MAPPING
+// ========================================
+// Returns false for invalid instrument identifiers
+static inline bool i2c_agent_address(
+    instrument_id_t instrument,
+    uint8_t *address
+) {
+    if (address == NULL) { return false; }
+    
+    switch (instrument) {
+        case INSTRUMENT_DRUMS:
+            *address = AGENT_ADDR_DRUMS;
+            break;
+
+        case INSTRUMENT_BASS:
+            *address = AGENT_ADDR_BASS;
+            break;
+
+        case INSTRUMENT_KEYS:
+            *address = AGENT_ADDR_KEYS;
+            break;
+
+        case INSTRUMENT_TRUMPET:
+            *address = AGENT_ADDR_TRUMPET;
+            break;
+
+        case INSTRUMENT_TROMBONE:
+            *address = AGENT_ADDR_TROMBONE;
+            break;
+
+        case INSTRUMENT_SAX:
+            *address = AGENT_ADDR_SAX;
+            break;
+
+        default:
+            return false;
+    }
+
+    return true;
+}
+
+// ========================================
+// === COMMAND IDENTIFIERS
+// ========================================
+typedef enum {
+    // === EXISTING COMMANDS ===
+    CMD_PING             = 0x00,    // indentify connected agent
+    CMD_START            = 0x01,    // start / stop performance
+    CMD_STOP             = 0x02,    // zero payload: ACK then full agent restart (100 ms)
+    CMD_SET_TEMPO        = 0x03,    // update individual param
+    CMD_SET_KEY          = 0x04,    // ...
+    CMD_SET_CHORD        = 0x05,    // ...
+    CMD_GET_STATUS       = 0x06,    // request readiness / state
+    CMD_SYNC             = 0x07,    // exchange timing info
+
+    // === ARRANGEMENT TRANSFER ===
+    CMD_LOAD_BEGIN       = 0x08,    // start TX head or chord progression
+    CMD_LOAD_DATA        = 0x09,    // TX arrangement data
+    CMD_LOAD_END         = 0x0A,    // finalize TX
+
+    // === PERFORMANCE CONTROL ===
+    CMD_PREPARE_SECTION  = 0x0B,    // direct section to prepare
+    CMD_SET_SOLOIST      = 0x0C,    // select improvisor
+    CMD_START_AT         = 0x0D,    // schedule playback (synchronized)
+    CMD_SET_CONTEXT      = 0x0E,    // synchronize broader context
+
+    // Context begins with seed:u32, key_mask:u16, feel:u8, chord_count:u16.
+    // Chord packets: index:u16 + up to 3 packed records (start:u32,
+    // duration:u16, mask:u16, root:u8). END validates and prepares local solo.
+    CMD_CONTEXT_CHORDS   = 0x0F,
+    CMD_CONTEXT_END      = 0x10,
+
+    // === AGENT RESPONSES ===
+    CMD_ACK              = 0x80,    // acknowledged
+    CMD_NACK             = 0x81,    // not acknowledged
+    CMD_STATUS           = 0x82     // status
+} i2c_command_t;
+
+// ========================================
+// === AGENT STATUS
+// ========================================
+typedef enum {
+    AGENT_STATUS_IDLE = 0,
+    AGENT_STATUS_LOADING,
+    AGENT_STATUS_READY,
+    AGENT_STATUS_PREPARING,
+    AGENT_STATUS_PLAYING,
+    AGENT_STATUS_ERROR
+} agent_status_t;
+
+// ========================================
+// === RESULTS / ERROR CODES
+// ========================================
+typedef enum {
+    I2C_RESULT_OK = 0,
+    I2C_RESULT_INVALID_COMMAND,
+    I2C_RESULT_INVALID_LENGTH,
+    I2C_RESULT_INVALID_STATE,
+    I2C_RESULT_INVALID_DATA,
+    I2C_RESULT_BUFFER_FULL,
+    I2C_RESULT_SEQUENCE_ERROR,
+    I2C_RESULT_VERSION_ERROR,
+    I2C_RESULT_INTERNAL_ERROR,
+    I2C_RESULT_BUSY
+} i2c_result_t;
+
+// ========================================
+// === TRANSFER TYPES
+// ========================================
+typedef enum {
+    I2C_TRANSFER_HEAD = 0,
+    I2C_TRANSFER_CHORDS
+} i2c_transfer_type_t;
+
+// ========================================
+// === PACKET STRUCTURE
+// ========================================
+// rx_buffer[0]	        - Protocol version
+// rx_buffer[1]	        - Command
+// rx_buffer[2]	        - Sequence number
+// rx_buffer[3]	        - Payload length
+// rx_buffer[4] onward	- Payload data
+typedef struct {
+    uint8_t version;    // Protocol version for compatibility checking
+    uint8_t command;    // Command identifier (i2c_command_t)
+    uint8_t sequence;   // Transaction ID (response correlation)
+    uint8_t length;     // # of valid payload bytes (0-32)
+    uint8_t payload[I2C_MAX_PAYLOAD]; // command-specific data
+} i2c_packet_t;
+
+// ========================================
+// === PACKET VALIDATION
+// ========================================
+// Validate packet metadata
+static inline bool i2c_packet_valid(const i2c_packet_t *packet) {
+    if (packet == NULL) { return false; }
+
+    if (packet-&gt;version != I2C_PROTOCOL_VERSION) {
+        return false;
+    }
+
+    if (packet-&gt;length &gt; I2C_MAX_PAYLOAD) {
+        return false;
+    }
+
+    return true;
+}
+
+#endif
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

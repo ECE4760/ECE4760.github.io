@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>solo_generator.py | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>solo_generator.py</h1>
+<p class="source-path"><code>intelligence/improv/generation/solo_generator.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="solo_generator.py source"><code data-lang="python">&quot;&quot;&quot;Offline horn solo generation using the shared learned head models.&quot;&quot;&quot;
+import random
+from common.music import pitch_in_range, find_active_chord
+from .profiles import SOLO_CHORUS_BARS, SOLO_INSTRUMENTS, SOLO_STYLE
+BEATS_PER_BAR = 4
+
+def _generate_solo_events(
+    melody_events,
+    progression,
+    section_order,
+    bars_per_section,
+    rhythm_generator,
+    pitch_generator,
+    key_pitch_classes=None,
+):
+    &quot;&quot;&quot;Generate distinct 32-bar solos using learned, horn-specific phrasing.&quot;&quot;&quot;
+    chorus_beats = len(section_order) * bars_per_section * BEATS_PER_BAR
+    expected_beats = SOLO_CHORUS_BARS * BEATS_PER_BAR
+    if chorus_beats != expected_beats:
+        raise ValueError(
+            f&quot;Solo generation requires a {SOLO_CHORUS_BARS}-bar melody; &quot;
+            f&quot;received {chorus_beats / BEATS_PER_BAR:g} bars.&quot;
+        )
+
+    solo_events = {name: [] for name in SOLO_INSTRUMENTS}
+    beats_per_section = bars_per_section * BEATS_PER_BAR
+    total_beats = chorus_beats * len(SOLO_INSTRUMENTS)
+    ordered_instruments = tuple(SOLO_INSTRUMENTS)
+
+    for instrument_index, instrument_name in enumerate(ordered_instruments):
+        instrument_spec = SOLO_INSTRUMENTS[instrument_name]
+        style = SOLO_STYLE[instrument_name]
+        pitch_range = instrument_spec[&quot;range&quot;]
+        chorus_start = instrument_index * chorus_beats
+        source_notes = [
+            event for event in melody_events
+            if event[&quot;type&quot;] == &quot;note&quot;
+        ]
+        if not source_notes:
+            raise ValueError(
+                f&quot;Cannot generate a {instrument_name} solo for section &quot;
+                &quot;because the melody has no notes to quote.&quot;
+            )
+
+        first_pitch = pitch_in_range(
+            int(source_notes[0][&quot;pitch&quot;]) + style[&quot;opening_offset&quot;],
+            pitch_range,
+        )
+        previous_pitch = first_pitch
+        previous_two = None
+        previous_one = None
+        note_index = 0
+        chorus_events = []
+        consecutive_rest_beats = 0
+
+        section_start = 0.0
+        for section in section_order:
+            section_chords = progression[&quot;sections&quot;][section]
+            section_melody = [
+                event for event in melody_events
+                if event.get(&quot;section&quot;) == section
+                and event[&quot;type&quot;] == &quot;note&quot;
+            ]
+            if not section_melody:
+                raise ValueError(
+                    f&quot;Cannot generate a {instrument_name} phrase for section &quot;
+                    f&quot;{section}: the melody has no notes to quote.&quot;
+                )
+
+            rhythm_events = rhythm_generator.generate_section(bars_per_section)
+            solo_rhythm_events = []
+            for rhythm_event in rhythm_events:
+                if rhythm_event[&quot;type&quot;] != &quot;rest&quot;:
+                    solo_rhythm_events.append(rhythm_event)
+                    consecutive_rest_beats = 0
+                    continue
+
+                remaining = float(rhythm_event[&quot;duration&quot;])
+                event_start = float(rhythm_event[&quot;start&quot;])
+                allowed_rest = min(
+                    remaining,
+                    max(0.0, 1.0 - consecutive_rest_beats),
+                )
+                if allowed_rest &gt; 0:
+                    solo_rhythm_events.append({
+                        **rhythm_event,
+                        &quot;start&quot;: event_start,
+                        &quot;duration&quot;: allowed_rest,
+                    })
+                    event_start += allowed_rest
+                    remaining -= allowed_rest
+                    consecutive_rest_beats += allowed_rest
+
+                while remaining &gt; 1e-6:
+                    note_duration = min(remaining, 1.0)
+                    solo_rhythm_events.append({
+                        **rhythm_event,
+                        &quot;type&quot;: &quot;note&quot;,
+                        &quot;start&quot;: event_start,
+                        &quot;duration&quot;: note_duration,
+                    })
+                    event_start += note_duration
+                    remaining -= note_duration
+                    consecutive_rest_beats = 0
+
+            for rhythm_event in solo_rhythm_events:
+                local_beat = float(rhythm_event[&quot;start&quot;])
+                event_start = chorus_start + section_start + local_beat
+                duration = float(rhythm_event[&quot;duration&quot;])
+                if rhythm_event[&quot;type&quot;] == &quot;rest&quot;:
+                    chorus_events.append({
+                        &quot;type&quot;: &quot;rest&quot;,
+                        &quot;start&quot;: event_start,
+                        &quot;duration&quot;: duration,
+                        &quot;pitch&quot;: None,
+                        &quot;section&quot;: section,
+                        &quot;instrument&quot;: instrument_name,
+                        &quot;quoted_from_melody&quot;: False,
+                    })
+                    continue
+
+                active_chord = find_active_chord(section_chords, local_beat)
+                chord_pitches = (
+                    active_chord.get(&quot;pitches&quot;, []) if active_chord else []
+                )
+                quote_from_melody = (
+                    note_index % style[&quot;quote_modulus&quot;]
+                    in style[&quot;quote_positions&quot;]
+                )
+                source_event = section_melody[
+                    (note_index + instrument_index) % len(section_melody)
+                ]
+
+                if quote_from_melody:
+                    pitch = pitch_in_range(
+                        int(source_event[&quot;pitch&quot;]),
+                        pitch_range,
+                    )
+                    interval = (
+                        pitch - previous_pitch
+                        if previous_pitch is not None
+                        else None
+                    )
+                else:
+                    generated_pitch, interval = (
+                        pitch_generator.generate_melody_led_pitch(
+                            previous_pitch,
+                            previous_two,
+                            previous_one,
+                            chord_pitches=chord_pitches,
+                            strong_beat=abs(local_beat % 1.0) &lt; 1e-6,
+                            key_pitch_classes=key_pitch_classes,
+                        )
+                    )
+                    pitch = pitch_in_range(generated_pitch, pitch_range)
+                    interval = (
+                        pitch - previous_pitch
+                        if previous_pitch is not None
+                        else interval
+                    )
+
+                if previous_pitch is not None and pitch == previous_pitch:
+                    chord_tones = {
+                        pitch_in_range(int(chord_pitch), pitch_range)
+                        for chord_pitch in chord_pitches
+                    }
+                    alternatives = chord_tones - {previous_pitch}
+                    if not alternatives:
+                        alternatives = {
+                            candidate
+                            for candidate in (
+                                previous_pitch - 5,
+                                previous_pitch - 4,
+                                previous_pitch - 3,
+                                previous_pitch - 2,
+                                previous_pitch + 2,
+                                previous_pitch + 3,
+                                previous_pitch + 4,
+                                previous_pitch + 5,
+                            )
+                            if pitch_range[0] &lt;= candidate &lt;= pitch_range[1]
+                            and (
+                                not key_pitch_classes
+                                or candidate % 12 in key_pitch_classes
+                            )
+                        }
+                    if not alternatives:
+                        alternatives = {
+                            candidate
+                            for candidate in (
+                                previous_pitch - 2,
+                                previous_pitch + 2,
+                            )
+                            if pitch_range[0] &lt;= candidate &lt;= pitch_range[1]
+                        }
+                    pitch = min(
+                        alternatives,
+                        key=lambda candidate: (
+                            abs(candidate - previous_pitch),
+                            candidate,
+                        ),
+                    )
+                    interval = pitch - previous_pitch
+                    quote_from_melody = False
+
+                if interval is not None:
+                    previous_two = previous_one
+                    previous_one = interval
+                previous_pitch = pitch
+                note_index += 1
+
+                event = {
+                    &quot;type&quot;: &quot;note&quot;,
+                    &quot;start&quot;: event_start,
+                    &quot;duration&quot;: duration,
+                    &quot;pitch&quot;: pitch,
+                    &quot;interval&quot;: interval,
+                    &quot;section&quot;: section,
+                    &quot;instrument&quot;: instrument_name,
+                    &quot;velocity&quot;: instrument_spec[&quot;velocity&quot;],
+                    &quot;source_pitch&quot;: int(source_event[&quot;pitch&quot;]),
+                    &quot;quoted_from_melody&quot;: quote_from_melody,
+                }
+                if active_chord:
+                    event[&quot;active_chord&quot;] = (
+                        f'{active_chord.get(&quot;root_name&quot;, &quot;&quot;)} '
+                        f'{active_chord.get(&quot;quality&quot;, &quot;&quot;)}'.strip()
+                    )
+                chorus_events.append(event)
+            section_start += beats_per_section
+
+        before_solo = chorus_start
+        if before_solo:
+            solo_events[instrument_name].append({
+                &quot;type&quot;: &quot;rest&quot;,
+                &quot;start&quot;: 0.0,
+                &quot;duration&quot;: before_solo,
+                &quot;pitch&quot;: None,
+                &quot;instrument&quot;: instrument_name,
+            })
+        solo_events[instrument_name].extend(chorus_events)
+        after_solo = total_beats - (chorus_start + chorus_beats)
+        if after_solo:
+            solo_events[instrument_name].append({
+                &quot;type&quot;: &quot;rest&quot;,
+                &quot;start&quot;: chorus_start + chorus_beats,
+                &quot;duration&quot;: after_solo,
+                &quot;pitch&quot;: None,
+                &quot;instrument&quot;: instrument_name,
+            })
+
+    return solo_events
+
+def generate_solo_events(*args, seed=1, **kwargs):
+    &quot;&quot;&quot;Generate reproducibly while preserving the caller's head RNG state.
+
+    The offline command is single-threaded. Embedded generation instead uses
+    an independent markov_rng_t per horn; Python/C draws are not bit-identical.
+    &quot;&quot;&quot;
+    state = random.getstate()
+    try:
+        random.seed(seed)
+        return _generate_solo_events(*args, **kwargs)
+    finally:
+        random.setstate(state)
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

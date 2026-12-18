@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pcm_serial_rx.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>pcm_serial_rx.c</h1>
+<p class="source-path"><code>firmware/conductor/core0_audio/pcm_serial_rx.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="pcm_serial_rx.c source"><code data-lang="c">
+/*
+ * pcm_serial_rx.c
+ *
+ * Six-channel synchronous PCM reception using PIO &amp; DMA...
+ * PIO:
+ *  - Samples GPIO10-GPIO15 simultaneously
+ *  - Captures 6-bits / BCLK rising edge
+ *  - Produces 4x 32-bit FIFO words / PCM frame
+ *
+ * DMA:
+ *  - 2-channels alternating
+ *  - One 48-frame audio block / DMA buffer
+ *  - Interrupts signal completed buffers
+ *
+ * CPU:
+ *  - Unpacks completed buffers outside interrupts
+ *  - Reconstructs six independent PCM blocks
+ *  - Submits blocks to pcm_receiver
+ * 
+ */
+
+#include &quot;pcm_serial_rx.h&quot;
+
+#include &lt;stddef.h&gt;
+#include &lt;string.h&gt;
+
+#include &quot;pico/stdlib.h&quot;
+#include &quot;hardware/pio.h&quot;
+#include &quot;hardware/dma.h&quot;
+#include &quot;hardware/irq.h&quot;
+#include &quot;hardware/clocks.h&quot;
+#include &quot;hardware/sync.h&quot;
+
+#include &quot;audio_config.h&quot;
+#include &quot;audio_types.h&quot;
+#include &quot;pcm_protocol.h&quot;
+#include &quot;pcm_receiver.h&quot;
+#include &quot;pio_audio.pio.h&quot;
+#include &quot;music_types.h&quot;
+
+// ========================================
+// === PHYSICAL PCM CHANNEL MAPPING
+// ========================================
+// Map physical RX GPIO order --&gt; logical instrument ID
+// (Independent of I2C addressing &amp; instrument firmware ID)
+static const instrument_id_t pcm_channel_map[AUDIO_NUM_AGENTS] = {
+    INSTRUMENT_DRUMS,     // GPIO10
+    INSTRUMENT_BASS,      // GPIO11
+    INSTRUMENT_SAX,       // GPIO12
+    INSTRUMENT_TROMBONE,  // GPIO13
+    INSTRUMENT_KEYS,      // GPIO14
+    INSTRUMENT_TRUMPET    // GPIO15
+};
+
+// ========================================
+// === DMA BUFFER CONFIGURATION
+// ========================================
+//   3x (30-bit words) 
+// + 1x (6-bit word)    == x1 (PCM frame)
+#define PCM_RX_WORDS_PER_FRAME  4
+
+// 1ms of received PCM data
+#define PCM_RX_DMA_WORDS (AUDIO_BLOCK_FRAMES * PCM_RX_WORDS_PER_FRAME)
+
+// 2 alternating channels
+#define PCM_RX_DMA_BUFFERS 2
+
+// === DMA WRITE ADDRESS PROTECTION ===
+// - Hardware ring size must be power of two
+// - Each 768-byte transfer occupies dedicated 1024-byte 
+//   aligned memory region
+// - Prevent DMA writes from escaping allocated storage
+//   if CPU interrupt servicing is delayed or halted
+#define PCM_RX_DMA_RING_BITS   10
+#define PCM_RX_DMA_RING_BYTES  (1u &lt;&lt; PCM_RX_DMA_RING_BITS)
+#define PCM_RX_DMA_RING_WORDS  (PCM_RX_DMA_RING_BYTES / sizeof(uint32_t))
+
+_Static_assert(
+    PCM_RX_DMA_WORDS &lt;= PCM_RX_DMA_RING_WORDS,
+    &quot;DMA transfer exceeds allocated ring&quot;
+);
+
+// ========================================
+// === RECEIVER PIO STATE
+// ========================================
+// Rather than occupying all the time,
+// note that state machine isn't assigned until init
+static PIO rx_pio = pio0;
+static int rx_sm = -1;
+static uint rx_offset;
+
+// ========================================
+// === RECEIVER DMA BUFFER
+// ========================================
+static int dma_channels[PCM_RX_DMA_BUFFERS] = { -1, -1 };
+
+// DMA buffers must be word-aligned
+static uint32_t dma_buffers
+    [PCM_RX_DMA_BUFFERS]
+    [PCM_RX_DMA_RING_WORDS]
+    __attribute__((aligned(PCM_RX_DMA_RING_BYTES)));
+
+// ========================================
+// === BUFFER OWNERSHIP
+// ========================================
+// Four slots, (leftmost unused = distinguish full queue from empty)
+#define PCM_RX_QUEUE_SLOTS 4
+
+// Separate storage (2D array of 32-bits); prevents DMA overwrite
+static uint32_t completed_buffers[PCM_RX_QUEUE_SLOTS][PCM_RX_DMA_WORDS];
+
+// Queue producer (DMA IRQ) // consumer (main loop)
+static volatile uint32_t queue_head = 0;
+static volatile uint32_t queue_tail = 0;
+
+// Diagnostic counters updated by (DMA IRQ)
+static volatile uint32_t completed_count = 0;
+static volatile uint32_t overrun_count = 0;
+
+// Diagnostic counters updated by (main loop)
+static uint32_t submitted_count = 0;
+static uint32_t submission_error_count = 0;
+
+static bool receiver_initialized = false;
+
+// ========================================
+// === DMA INTERRUPT HANDLER
+//     (1) Identify completed DMA channel
+//     (2) Copy completed data --&gt; software queue
+//     (3) Detect queue overflow
+//     (4) Rearm DMA channel for next transfer
+// ========================================
+static void pcm_rx_dma_irq(void) {
+    // Check both DMA channels for completed transfers
+    for (uint32_t i = 0; i &lt; PCM_RX_DMA_BUFFERS; i++) {
+        int channel = dma_channels[i];          // DMA channel assigned to buffer
+        if (channel &lt; 0) { continue; }          // Skip unassigned DMA channel
+        uint32_t channel_mask = 1u &lt;&lt; channel;  // Create bitmask for channel
+
+        // Ignore channels without pending interrupt
+        // (since multiple DMA channels share DMA_IRQ_0)
+        if (!(dma_hw-&gt;ints0 &amp; channel_mask)) { continue; }
+
+        // Acknowledge completed DMA transfer
+        dma_hw-&gt;ints0 = channel_mask;
+        completed_count++;
+
+        // ====== SOFTWARE QUEUE ======
+        // Calculate next available queue position
+        uint32_t next_head = (queue_head + 1) % PCM_RX_QUEUE_SLOTS;
+
+        // If queue full...
+        // Drop newest block; preserve existing data
+        if (next_head == queue_tail) {
+            overrun_count++;
+        } else {
+            // Copy completed DMA buffer --&gt; queue storage
+            // (specific # bytes: one location mem --&gt; another)
+            memcpy(
+                completed_buffers[queue_head],      // Destination memory block
+                dma_buffers[i],                     // Source memory block
+                PCM_RX_DMA_WORDS * sizeof(uint32_t) // # of bytes to copy
+            );
+
+            // Compiler memory barrier (suggested by ChatGPT) prevents reordering
+            // of memory operations, ensuring PCM data copied before updated queue
+            // position signals the buffer is ready...
+            __asm volatile (&quot;&quot; ::: &quot;memory&quot;);
+
+            // Publish completed block to main loop
+            queue_head = next_head;
+        }
+
+        // ====== REARM COMPLETED DMA CHANNEL ======
+        // Reset destination address --&gt; beginning of buffer
+        dma_channel_set_write_addr(channel, dma_buffers[i], false);
+        // Restore transfer count (next 48-frame block)
+        dma_channel_set_trans_count(channel, PCM_RX_DMA_WORDS, false);
+    }
+}
+
+// ========================================
+// === DMA INITIALIZATION
+// ========================================
+static bool pcm_rx_dma_init(void) {
+    // Loop throuhgh both DMA channels
+    for (uint32_t i = 0; i &lt; PCM_RX_DMA_BUFFERS; i++) {
+        // Reserve unused state machine
+        dma_channels[i] = dma_claim_unused_channel(false);
+        if (dma_channels[i] &lt; 0) { return false; }
+    }
+
+    // Loop throuhgh both DMA channels
+    for (uint32_t i = 0; i &lt; PCM_RX_DMA_BUFFERS; i++) {
+        // DMA channel assigned to buffer (+ assign next)
+        int channel = dma_channels[i];
+        int next_channel = dma_channels[(i + 1) % PCM_RX_DMA_BUFFERS];
+        dma_channel_config config = dma_channel_get_default_config(channel);
+
+        // Read / write 32-bit words
+        channel_config_set_transfer_data_size(&amp;config, DMA_SIZE_32);
+        // PIO FIFO address stays constant
+        channel_config_set_read_increment(&amp;config, false);
+        // Advance through destination DMA buffer
+        channel_config_set_write_increment(&amp;config, true);
+
+        // Restrict DMA writes to the channel's allocated
+        // memory region, independent of CPU IRQ servicing
+        channel_config_set_ring(
+            &amp;config,
+            true,                   // Wrap WRITE_ADDR
+            PCM_RX_DMA_RING_BITS    // 1024-byte boundary
+        );
+
+        // Transfer only when PIO RX data available
+        channel_config_set_dreq(
+            &amp;config, 
+            pio_get_dreq(rx_pio, rx_sm, false)
+        );
+
+        // Automatically start opposite DMA channel
+        channel_config_set_chain_to(&amp;config, next_channel);
+
+        // Configure without starting
+        dma_channel_configure(
+            channel,                // Claimed DMA channel index
+            &amp;config,                // dma_channel_config
+            dma_buffers[i],         // Destination addr.
+            &amp;rx_pio-&gt;rxf[rx_sm],    // Source addr.
+            PCM_RX_DMA_WORDS,       // Transfer size
+            false                   // Arms channel; start later
+        );
+
+        dma_channel_set_irq0_enabled(channel, true);
+    }
+
+    // Register shared DMA interrupt handler
+    irq_add_shared_handler(
+        DMA_IRQ_0,          // IRQ number
+        pcm_rx_dma_irq,     // Execute when IRQ fires
+        PICO_SHARED_IRQ_HANDLER_DEFAULT_ORDER_PRIORITY
+    );
+
+    irq_set_enabled(DMA_IRQ_0, true);
+    return true;
+}
+
+// ========================================
+// === RECEIVER INITIALIZATION
+// ========================================
+bool pcm_serial_rx_init(void) {
+    if (receiver_initialized) { return true; }
+
+    // Reserve unused state machine
+    rx_sm = pio_claim_unused_sm(rx_pio, false);
+    if (rx_sm &lt; 0) { return false; }
+
+    // Load parallel six-channel PIO program
+    uint offset = pio_add_program(rx_pio, &amp;pcm_parallel_rx_program);
+    rx_offset = offset;
+
+    // Configure all six consecutive PCM inputs
+    for (uint32_t i = 0; i &lt; PCM_NUM_AGENTS; i++) {
+        uint pin = PCM_CONDUCTOR_PIN_RX_BASE + i;
+        pio_gpio_init(rx_pio, pin);
+    }
+
+    // Load PIO program configuration
+    pio_sm_config config = pcm_parallel_rx_program_get_default_config(offset);
+
+    // Map IN pin
+    sm_config_set_in_pins(&amp;config, PCM_CONDUCTOR_PIN_RX_BASE);
+
+    // MSB-first shift, FIFO push
+    sm_config_set_in_shift(
+        &amp;config,
+        false,      // Shift OSR left (MSB)
+        true,       // Autopush enabled
+        30          // 5x 6-bit capturs = 30-bit FIFO word
+    );
+
+    // Allocate FIFO entries to RX
+    sm_config_set_fifo_join(&amp;config, PIO_FIFO_JOIN_RX);
+
+    // PIO execution frequency (8 MHz):
+    //  - BCLK (768kHz) -&gt; half-period = 1/(2*768k) = 651ns
+    //  - PIO @ 8MHz    -&gt; 125 ns/instruction
+    // --------
+    //  - ~651/125 = 5.2 instructions per BCLK half-period
+    //  - Provides timing margin for WAIT/OUT/JMP operations &amp; synchronization
+    //    between independently clocked Pico2s
+    const float pio_frequency = 8000000.0f;
+    const float divider = (float)clock_get_hz(clk_sys) / pio_frequency;
+    sm_config_set_clkdiv(&amp;config, divider);
+
+    // Configure state machine without enabling
+    pio_sm_init(rx_pio, rx_sm, offset, &amp;config);
+
+    // Configure GPIO10-GPIO15 as inputs
+    pio_sm_set_consecutive_pindirs(
+        rx_pio,                     // PIO instance (pio0, pio1, ...)
+        rx_sm,                      // State machine index (0-3)
+        PCM_CONDUCTOR_PIN_RX_BASE,  // First GPIO pin number
+        PCM_NUM_AGENTS,             // # pins to update (adds to first GPIO pin number)
+        false                       // Pin direction (false = input)
+    );
+
+    // ===== RESET =====
+    // (1) FIFO, DMA buffer, software queue storage
+    pio_sm_clear_fifos(rx_pio, rx_sm);
+    memset(dma_buffers, 0, sizeof(dma_buffers));
+    memset(completed_buffers, 0, sizeof(completed_buffers));
+
+    // (2) Producer / consumer queue positions
+    queue_head = 0;
+    queue_tail = 0;
+
+    // (3) Reception diagnostics
+    completed_count = 0;
+    overrun_count = 0;
+    submitted_count = 0;
+    submission_error_count = 0;
+
+    if (!pcm_rx_dma_init()) { return false; }
+    receiver_initialized = true;
+
+    return true;
+}
+
+// ========================================
+// === START PCM RECEPTION
+// ========================================
+void pcm_serial_rx_start(void) {
+    if (!receiver_initialized) { return; }
+
+    // Start first DMA channel before enabling PIO
+    dma_channel_start(dma_channels[0]);
+    pio_sm_set_enabled(rx_pio, rx_sm, true);
+}
+
+// ========================================
+// === STOP PCM RECEPTION
+// ========================================
+void pcm_serial_rx_stop(void) {
+    if (!receiver_initialized) { return; }
+    // Prevent a completed/aborted channel IRQ from rearming its chain.
+    pio_sm_set_enabled(rx_pio, rx_sm, false);
+    for (uint32_t i = 0; i &lt; PCM_RX_DMA_BUFFERS; i++) {
+        dma_channel_set_irq0_enabled(dma_channels[i], false);
+        // Disable BOTH channels before aborting either (chained DMA).
+        hw_clear_bits(&amp;dma_hw-&gt;ch[dma_channels[i]].ctrl_trig, DMA_CH0_CTRL_TRIG_EN_BITS);
+    }
+    for (uint32_t i = 0; i &lt; PCM_RX_DMA_BUFFERS; i++) {
+        dma_channel_abort(dma_channels[i]);
+        dma_hw-&gt;ints0 = 1u &lt;&lt; dma_channels[i];
+        dma_channel_set_write_addr(dma_channels[i], dma_buffers[i], false);
+        dma_channel_set_trans_count(dma_channels[i], PCM_RX_DMA_WORDS, false);
+        hw_set_bits(&amp;dma_hw-&gt;ch[dma_channels[i]].ctrl_trig, DMA_CH0_CTRL_TRIG_EN_BITS);
+    }
+    pio_sm_clear_fifos(rx_pio, rx_sm);
+    pio_sm_restart(rx_pio, rx_sm);
+    pio_sm_clkdiv_restart(rx_pio, rx_sm);
+    pio_sm_exec(rx_pio, rx_sm, pio_encode_jmp(rx_offset));
+    queue_head = queue_tail = 0;
+    completed_count = overrun_count = 0;
+    submitted_count = submission_error_count = 0;
+    memset(dma_buffers, 0, sizeof(dma_buffers));
+    memset(completed_buffers, 0, sizeof(completed_buffers));
+    for (uint32_t i = 0; i &lt; PCM_RX_DMA_BUFFERS; i++) {
+        dma_channel_set_irq0_enabled(dma_channels[i], true);
+    }
+}
+
+// ========================================
+// === UNPACK SIX-CHANNEL PCM FRAME (PIO)
+// ========================================
+static void pcm_rx_unpack_frame(
+    const uint32_t *packed,
+    audio_agent_block_t blocks[AUDIO_NUM_AGENTS],
+    uint32_t frame
+) {
+    // Initialize sample array to empty
+    uint16_t samples[AUDIO_NUM_AGENTS] = {0};
+
+    // Reconstruct 16-bit PCM samples for each agent
+    // (each BCLK cycle: six GPIO bits)
+    for (uint32_t bit = 0; bit &lt; PCM_SAMPLE_BITS; bit++) {
+        uint32_t pins;
+
+        if (bit &lt; 15) {
+            // First 15 bit periods = 3 DMA words; 5x 6-bit groups
+            //  - Word 0: PCM bits (15-11)
+            //  - Word 1: PCM bits (10-6)
+            //  - Word 2: PCM bits (5-1)
+            
+            // Select word containing current bit period
+            uint32_t word = packed[bit / 5];
+            
+            // Calculate position...
+            // Packed MSB-first within each 30-bit word:
+            //   [29:24] [23:18] [17:12] [11:6] [5:0]
+            uint32_t shift = (4 - (bit % 5)) * PCM_NUM_AGENTS;
+
+            // Shift to select into lower six bits (0011 1111)
+            pins = (word &gt;&gt; shift) &amp; 0x3Fu;
+        } else {
+            // Final bit period requires explicit push
+            // Word 4 doesn't reach 30-bit autopush threshold
+            pins = packed[3] &amp; 0x3Fu;
+        }
+
+        // Separate inividual agent bits st. after 16 itrs, each accum
+        // contains agent's complete MSB-first 16-bit PCM sample...
+        // 
+        // Reconstruct each physical PCM channel independently
+        // Bit 0-5 correspond to GPIO10-GPIO15
+        // Logical instrument assignment occurs at block submission
+        for (uint32_t agent = 0; agent &lt; AUDIO_NUM_AGENTS; agent++) {
+            uint16_t received_bit = (pins &gt;&gt; agent) &amp; 1u;
+            samples[agent] = (samples[agent] &lt;&lt; 1) | received_bit;
+        }
+    }
+
+    // Preserve signed 16-bit PCM bit patterns
+    for (uint32_t agent = 0; agent &lt; AUDIO_NUM_AGENTS; agent++) {
+        blocks[agent].samples[frame] = (audio_sample_t)(int16_t)samples[agent];
+    }
+}
+
+// ========================================
+// === PROCESS ONE COMPLETED DMA BUFFER
+//     (1) Retrieve oldest completed DMA block
+//     (2) Reconstruct six synchronized PCM blocks
+//     (3) Submit each block to its reception slot
+//     (4) Release completed queue slot
+// ========================================
+bool pcm_serial_rx_process(void) {
+    if (!receiver_initialized) { return false; }
+
+    // No completed DMA buffers available
+    if (queue_tail == queue_head) {
+        return false;
+    }
+
+    // Select oldest completed buffer
+    uint32_t buffer = queue_tail;
+
+    // Independent mono blocks for six agents
+    audio_agent_block_t blocks[AUDIO_NUM_AGENTS];
+
+    // ========================================
+    // === RECONSTRUCT PCM FRAMES
+    // ========================================
+    for (uint32_t frame = 0; frame &lt; AUDIO_BLOCK_FRAMES; frame++) {
+        // Four packed DMA words per PCM frame
+        const uint32_t *packed = &amp;completed_buffers[buffer]
+                [frame * PCM_RX_WORDS_PER_FRAME];
+
+        pcm_rx_unpack_frame(
+            packed,     // Four DMA words containing one PCM frame
+            blocks,     // Destination PCM blocks for all six agents
+            frame       // Sample index within each 48-sample block
+        );
+    }
+
+    // ========================================
+    // === SUBMIT PHYSICAL AGENT BLOCKS
+    // ========================================
+    // Route each physical PCM channel to its logical
+    // instrument slot before digital mixing
+    bool all_submitted = true;
+    for (uint32_t channel = 0; channel &lt; AUDIO_NUM_AGENTS; channel++) {
+        instrument_id_t instrument = pcm_channel_map[channel];
+
+        if (pcm_receiver_submit(
+                instrument,
+                &amp;blocks[channel])) {
+
+            submitted_count++;
+        } else {
+            submission_error_count++;
+            all_submitted = false;
+        }
+    }
+
+    // ========================================
+    // === RELEASE COMPLETED QUEUE SLOT
+    // ========================================
+    // Compiler barrier (suggested by ChatGPT) prevents
+    // memory accesses from being reordered across the
+    // queue update, so processing finishes before release.
+    __asm volatile (&quot;&quot; ::: &quot;memory&quot;);
+
+    queue_tail = (queue_tail + 1) % PCM_RX_QUEUE_SLOTS;
+    return all_submitted;
+}
+
+
+// ========================================
+// === GET RECEIVER DIAGNOSTICS
+// ========================================
+void pcm_serial_rx_get_stats(pcm_serial_rx_stats_t *stats) {
+    if (stats == NULL) { return; }
+
+    // Prevent DMA interrupt from modifying counters while copying   
+    uint32_t irq_state = save_and_disable_interrupts();
+
+    stats-&gt;completed_blocks = completed_count;
+    stats-&gt;dma_overruns = overrun_count;
+    stats-&gt;submitted_blocks = submitted_count;
+    stats-&gt;submission_errors = submission_error_count;
+
+    // Restore previous interrupt state
+    restore_interrupts(irq_state);
+}</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

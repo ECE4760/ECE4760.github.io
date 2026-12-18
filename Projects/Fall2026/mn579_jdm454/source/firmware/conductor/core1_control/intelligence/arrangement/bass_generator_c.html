@@ -1,0 +1,475 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bass_generator.c | pAI</title>
+<link rel="stylesheet" href="../../../../../../style.css">
+<link rel="stylesheet" href="../../../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>bass_generator.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/intelligence/arrangement/bass_generator.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="bass_generator.c source"><code data-lang="c">
+/*
+ * bass_generator.c
+ *
+ * Harmonic quarter-note walking bass generation;
+ *
+ * Responsibilities...
+ *  &gt; Beat-dependent harmonic pitch selection
+ *  &gt; Chord root &amp; fifth emphasis
+ *  &gt; Chromatic approach to upcoming harmony
+ *  &gt; Beam-search melodic movement optimization
+ *  &gt; Instrument-specific head event construction
+ *
+ * Embedded adaptations...
+ *  &gt; Pitch-class masks for candidate selection
+ *  &gt; Fixed-size, double-buffered beam storage
+ *  &gt; Bounded candidate heap
+ *  &gt; Static workspace; no dynamic allocation
+ *
+ * Dependencies...
+ *  &gt; chord_progression: active harmonic context
+ *  &gt; head_arrangement: instrument event construction
+ *
+ * ChatGPT-assisted C translation &amp; embedded adaptation of
+ * generate_bassline() in original generate_combined_melody.py
+ * 
+ */
+
+#include &quot;bass_generator.h&quot;
+#include &quot;chord_progression.h&quot;
+
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+
+#define BEAT MUSIC_TICKS_PER_QUARTER
+
+// ========================================
+// === BEAM SEARCH CONFIGURATION
+// ========================================
+#define BASS_BEAM_WIDTH 128
+
+// ========================================
+// === BEAM REPRESENTATION
+// ========================================
+// Complete partial bassline &amp; accumulated movement cost
+typedef struct {
+    uint16_t score;
+    uint8_t pitches[BASS_NOTE_COUNT];
+} bass_path_t;
+
+// Candidate references an existing partial bassline
+// (Avoid copying entire path until candidate retained)
+typedef struct {
+    uint16_t score;
+    uint8_t parent;
+    uint8_t pitch;
+} bass_candidate_t;
+
+// ========================================
+// === GENERATION WORKSPACE
+// ========================================
+// Static allocation avoids large Core 1 stack usage;
+// Used exclusively during bass generation (non-reentrant)
+static bass_path_t beams[2][BASS_BEAM_WIDTH];
+static bass_candidate_t candidates[BASS_BEAM_WIDTH];
+
+// ========================================
+// === PITCH-CLASS MASK
+// ========================================
+static uint16_t pitch_bit(uint8_t pitch) {
+    return (uint16_t)(1u &lt;&lt; (pitch % 12));
+}
+
+// ========================================
+// === BEAT PITCH CANDIDATES
+// ========================================
+// Reproduce original harmonic candidate selection
+static uint16_t bass_candidate_mask(
+    const chord_t *current,
+    const chord_t *previous,
+    const chord_t *next,
+    uint16_t beat
+) {
+    uint8_t root = current-&gt;root;
+    uint8_t beat_in_bar = beat % HEAD_BEATS_PER_MEASURE;
+
+    uint16_t chord_tones =
+        current-&gt;pitch_mask | pitch_bit(root);
+
+    bool chord_changed = !previous ||
+        (previous-&gt;start_tick != current-&gt;start_tick) ||
+        (previous-&gt;root != root);
+    bool root_changed = !previous || 
+        (previous-&gt;root != root);
+
+    // === Root emphasis ===
+    uint16_t desired = chord_tones;
+    if (root_changed || beat_in_bar == 0) {
+        desired = pitch_bit(root);
+
+    // === Fifth emphasis ===
+    } else if (beat_in_bar == 2) {
+        uint16_t fifth = pitch_bit(root + 7);
+        if (chord_tones &amp; fifth) desired = fifth;
+
+    // === Additional passing tones ===
+    } else {
+        static const uint8_t intervals[] = {
+            2, 4, 5, 9, 10
+        };
+
+        for (unsigned i = 0;
+             i &lt; sizeof(intervals); i++) {
+            desired |= pitch_bit(root + intervals[i]);
+        }
+    }
+
+    // === Chromatic approach to next root ===
+    if (next &amp;&amp; (next-&gt;root != root) &amp;&amp;
+        (beat_in_bar != 0) &amp;&amp; !chord_changed) {
+
+        uint16_t approaches =
+            pitch_bit(next-&gt;root + 11) |
+            pitch_bit(next-&gt;root + 1);
+
+        uint16_t matching = approaches &amp; chord_tones;
+        desired = matching ? matching : approaches;
+    }
+
+    return desired;
+}
+
+// ========================================
+// === BASS MOVEMENT SCORING
+// ========================================
+// Lower cost favors smoother, less repetitive lines
+static uint16_t bass_score(
+    const bass_path_t *path,
+    uint16_t beat,
+    uint8_t pitch
+) {
+    uint16_t score = path-&gt;score;
+    if (beat == 0) return score;
+
+    uint8_t previous = path-&gt;pitches[beat - 1];
+    unsigned movement = abs((int)pitch - previous);
+    score += movement;
+
+    // Large melodic leap
+    if (movement &gt; 7) score += 4;
+
+    // Immediate pitch repetition
+    if (pitch == previous) score += 6;
+
+    // Alternating two-note pattern
+    if ((beat &gt;= 2) &amp;&amp;
+        (pitch == path-&gt;pitches[beat - 2]) &amp;&amp;
+        (pitch != previous)) {
+
+        score += 5;
+    }
+
+    // Repeated four-beat pattern
+    if ((beat &gt;= 7) &amp;&amp;
+        ((beat % HEAD_BEATS_PER_MEASURE) ==
+            (HEAD_BEATS_PER_MEASURE - 1)) &amp;&amp;
+
+        (path-&gt;pitches[beat - 3] ==
+            path-&gt;pitches[beat - 7]) &amp;&amp;
+
+        (path-&gt;pitches[beat - 2] ==
+            path-&gt;pitches[beat - 6]) &amp;&amp;
+
+        (path-&gt;pitches[beat - 1] ==
+            path-&gt;pitches[beat - 5]) &amp;&amp;
+
+        (pitch == path-&gt;pitches[beat - 4])) {
+
+        score += 8;
+    }
+
+    return score;
+}
+
+// ========================================
+// === CANDIDATE COMPARISON
+// ========================================
+// Original Python sorts by:
+//  &gt; Accumulated score
+//  &gt; Lexicographic pitch sequence on tie
+//
+// Positive = a worse  than b
+// Negative = a better than b
+static int candidate_compare(
+    const bass_candidate_t *a,
+    const bass_candidate_t *b,
+    const bass_path_t *beam,
+    uint16_t beat
+) {
+    if (a-&gt;score != b-&gt;score) {
+        return (int)a-&gt;score - b-&gt;score;
+    }
+
+    int order = memcmp(
+        beam[a-&gt;parent].pitches,
+        beam[b-&gt;parent].pitches,
+        beat
+    );
+
+    if (order != 0) return order;
+    return (int)a-&gt;pitch - b-&gt;pitch;
+}
+
+// ========================================
+// === MAX-HEAP SIFT DOWN
+// ========================================
+// Worst retained candidate remains at heap root
+static void heap_sift_down(
+    uint16_t index,
+    uint16_t count,
+    const bass_path_t *beam,
+    uint16_t beat
+) {
+    while (true) {
+        uint16_t largest = index;
+        uint16_t left = 2 * index + 1;
+        uint16_t right = left + 1;
+
+        if ((left &lt; count) &amp;&amp;
+            candidate_compare(
+                &amp;candidates[left],
+                &amp;candidates[largest],
+                beam, beat
+            ) &gt; 0) {
+
+            largest = left;
+        }
+
+        if ((right &lt; count) &amp;&amp;
+            candidate_compare(
+                &amp;candidates[right],
+                &amp;candidates[largest],
+                beam, beat
+            ) &gt; 0) {
+
+            largest = right;
+        }
+
+        if (largest == index) break;
+        bass_candidate_t temp = candidates[index];
+        candidates[index] = candidates[largest];
+        candidates[largest] = temp;
+        index = largest;
+    }
+}
+
+// ========================================
+// === RETAIN BEAM CANDIDATE
+// ========================================
+static void heap_offer(
+    bass_candidate_t candidate,
+    uint16_t *count,
+    const bass_path_t *beam,
+    uint16_t beat
+) {
+    // Heap has available capacity
+    if (*count &lt; BASS_BEAM_WIDTH) {
+        uint16_t index = (*count)++;
+        candidates[index] = candidate;
+
+        // Restore max-heap ordering
+        while (index &gt; 0) {
+            uint16_t parent = (index - 1) / 2;
+
+            if (candidate_compare(
+                &amp;candidates[index],
+                &amp;candidates[parent],
+                beam, beat
+            ) &lt;= 0) {
+                break;
+            }
+
+            bass_candidate_t temp = candidates[index];
+            candidates[index] = candidates[parent];
+            candidates[parent] = temp;
+            index = parent;
+        }
+
+        return;
+    }
+
+    // Ignore candidate if no better than retained worst
+    if (candidate_compare(
+        &amp;candidate, &amp;candidates[0],
+        beam, beat
+    ) &gt;= 0) {
+        return;
+    }
+
+    // Replace worst candidate
+    candidates[0] = candidate;
+    heap_sift_down(0, *count, beam, beat);
+}
+
+// ========================================
+// === BUILD NEXT BEAM
+// ========================================
+// Remove candidates from worst to best, storing them
+// in reverse order to reproduce Python's sorted beam
+static void build_next_beam(
+    const bass_path_t *current,
+    bass_path_t *next,
+    uint16_t count,
+    uint16_t beat
+) {
+    while (count &gt; 0) {
+        bass_candidate_t selected = candidates[0];
+        bass_path_t *destination = &amp;next[count - 1];
+        destination-&gt;score = selected.score;
+
+        memcpy(
+            destination-&gt;pitches,
+            current[selected.parent].pitches,
+            beat
+        );
+
+        destination-&gt;pitches[beat] = selected.pitch;
+        count--;
+
+        if (count &gt; 0) {
+            candidates[0] = candidates[count];
+            heap_sift_down(0, count, current, beat);
+        }
+    }
+}
+
+// ========================================
+// === GENERATE WALKING LINE
+// ========================================
+static const bass_path_t *generate_bassline(
+    const chord_progression_t *progression
+) {
+    uint8_t active = 0;
+    uint16_t beam_count = 1;
+    beams[active][0].score = 0;
+
+    const chord_t *previous = NULL;
+    for (uint16_t beat = 0;
+         beat &lt; BASS_NOTE_COUNT; beat++) {
+        uint32_t tick = beat * BEAT;
+
+        const chord_t *current = chord_at_tick(
+            progression, tick
+        );
+        if (!current) return NULL;
+
+        const chord_t *next = chord_at_tick(
+            progression, tick + BEAT
+        );
+
+        uint16_t mask = bass_candidate_mask(
+            current, previous, next, beat
+        );
+
+        // Evaluate every legal continuation
+        uint16_t candidate_count = 0;
+        for (uint16_t p = 0; p &lt; beam_count; p++) {
+            const bass_path_t *path =
+                &amp;beams[active][p];
+
+            for (uint8_t pitch = BASS_MIN_PITCH;
+                 pitch &lt;= BASS_MAX_PITCH; pitch++) {
+
+                if (!(mask &amp; pitch_bit(pitch))) {
+                    continue;
+                }
+
+                bass_candidate_t candidate = {
+                    .score = bass_score(
+                        path, beat, pitch
+                    ),
+                    .parent = (uint8_t)p,
+                    .pitch = pitch
+                };
+
+                heap_offer(
+                    candidate,
+                    &amp;candidate_count,
+                    beams[active],
+                    beat
+                );
+            }
+        }
+
+        if (candidate_count == 0) return NULL;
+
+        // Materialize retained paths into inactive beam
+        build_next_beam(
+            beams[active],
+            beams[active ^ 1],
+            candidate_count,
+            beat
+        );
+
+        active ^= 1;
+        beam_count = candidate_count;
+        previous = current;
+    }
+
+    // Beam stored in ascending score order
+    return &amp;beams[active][0];
+}
+
+// ========================================
+// === GENERATE BASS TRACK
+// ========================================
+bool bass_generate_track(
+    const chord_progression_t *progression,
+    head_track_t *track,
+    uint16_t capacity
+) {
+    if (!progression || !track || !track-&gt;events ||
+        capacity &lt; BASS_EVENT_CAPACITY ||
+        capacity &gt; HEAD_MAX_EVENTS_PER_TRACK ||
+        progression-&gt;duration_ticks != HEAD_TOTAL_TICKS) {
+
+        return false;
+    }
+
+    track-&gt;instrument = INSTRUMENT_BASS;
+    track-&gt;event_count = 0;
+
+    const bass_path_t *line =
+        generate_bassline(progression);
+    if (!line) return false;
+
+    // Convert selected line directly into head events
+    for (uint16_t beat = 0;
+         beat &lt; BASS_NOTE_COUNT; beat++) {
+
+        if (!head_track_add_note(
+            track,
+            capacity,
+            HEAD_TOTAL_TICKS,
+            beat * BEAT,
+            BEAT,
+            line-&gt;pitches[beat],
+            BASS_VELOCITY,
+            ARTICULATION_NORMAL
+        )) {
+            track-&gt;event_count = 0;
+            return false;
+        }
+    }
+
+    return true;
+}</code></pre>
+</main>
+<script src="../../../../../source_view.js"></script>
+</body>
+</html>

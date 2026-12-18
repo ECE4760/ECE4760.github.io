@@ -1,0 +1,1507 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <!-- The above 3 meta tags *must* come first in the head; any other head content must come *after* these tags -->
+    <meta name="description" content="Star Pointer: a Pico 2 W based two-axis laser mount that points at a star chosen from an on-screen list. ECE4760 final project.">
+    <meta name="author" content="Nicolas Garcia, Sarayu Vankayala, Farah Abdullah">
+
+    <title>Star Pointer - ECE4760 Final Project</title>
+
+    <!-- Bootstrap core CSS -->
+    <link href="dist/css/bootstrap_min.css" rel="stylesheet">
+
+    <!-- Custom styles for this template -->
+    <link href="starter_template.css" rel="stylesheet">
+
+    <style>
+      /* Highlights anything still to be filled in, so it is easy to find before submitting */
+      .todo { background: #fff3cd; border: 1px dashed #b8860b; padding: 2px 6px; }
+      div.todo { padding: 10px 14px; margin: 10px 30px; }
+      .placeholder-img { border: 2px dashed #999; color: #777; text-align: center; padding: 60px 10px; margin: 15px auto; max-width: 640px; }
+      .section-body { text-align: left; padding: 0px 30px; font-size: 16px; }
+      .section-body h3, .section-body h4 { margin-top: 28px; }
+      pre.diagram { font-size: 12px; overflow-x: auto; }
+      table.table { font-size: 14px; }
+      .figure-block { margin: 20px 0; text-align: center; }
+      .figure-block img { border: 1px solid #ccc; max-height: 480px; width: auto; }
+      p.caption { font-size: 14px; color: #555; margin-top: 6px; }
+      pre.code { font-size: 12px; max-height: 600px; overflow: auto; }
+    </style>
+  </head>
+
+  <body>
+
+    <nav class="navbar navbar-inverse navbar-fixed-top">
+      <div class="container">
+        <div class="navbar-header">
+          <button type="button" class="navbar-toggle collapsed" data-toggle="collapse" data-target="#navbar" aria-expanded="false" aria-controls="navbar">
+            <span class="sr-only">Toggle navigation</span>
+            <span class="icon-bar"></span>
+            <span class="icon-bar"></span>
+            <span class="icon-bar"></span>
+          </button>
+          <a class="navbar-brand" href="#">Star Pointer</a>
+        </div>
+        <div id="navbar" class="collapse navbar-collapse">
+          <ul class="nav navbar-nav">
+            <li class="active"><a href="#">Home</a></li>
+            <li><a href="#intro">Introduction</a></li>
+            <li><a href="#highlevel">High Level Design</a></li>
+            <li><a href="#design">Program/Hardware Design</a></li>
+            <li><a href="#results">Results</a></li>
+            <li><a href="#conclusions">Conclusions</a></li>
+            <li><a href="#appendices">Appendices</a></li>
+          </ul>
+        </div><!--/.nav-collapse -->
+      </div>
+    </nav>
+
+    <div class="container">
+
+      <div class="starter-template">
+        <h1>Star Pointer</h1>
+        <p class="lead">ECE4760 Final Project<br>A Project By Nicolas Garcia (npg29), Sarayu Vankayala (sv488), and Farah Abdullah (ffa3).</p>
+      </div>
+
+      <hr>
+      <div class="center-block">
+          <iframe width="640" height="360" src="https://www.youtube.com/embed/FNuUxtPftM4" frameborder="0" allowfullscreen></iframe>
+          <h4 style="text-align:center;">Demonstration Video</h4>
+          <p style="text-align:center;"><a href="https://youtu.be/FNuUxtPftM4">https://youtu.be/FNuUxtPftM4</a></p>
+      </div>
+
+      <!-- ===================== PROJECT INTRODUCTION ===================== -->
+      <hr id="intro">
+
+      <div style="text-align:center;">
+        <h2>Project Introduction</h2>
+      </div>
+      <div class="section-body">
+        <h3>Project Introduction</h3>
+        <p><strong>Star Pointer is a Raspberry Pi Pico 2 W based, GPS-aware, two-axis laser mount that points at whichever of the brightest currently visible stars you select from a list on its screen.</strong></p>
+
+        <h3>Summary</h3>
+        <p>Star Pointer lets a user pick a star from a list and have a laser point at it. A NEO-6M GPS module supplies the location and the UTC time. The Pico 2 W (RP2350) shows a list of the 10 brightest stars that are currently above 10&deg; altitude on a TFT display. The user scrolls the list with a rotary encoder and presses the encoder's push button to select a star. Two stepper motors, one for azimuth and one for altitude, then move the mount so that the laser points at the selected star. The laser is turned off while the mount moves and turned on when it arrives, and a separate button toggles it manually.</p>
+        <p>The astronomy is done on a laptop rather than on the Pico. A Python script on the laptop (<code>sky_test.py</code>) holds a star catalog (the HYG database, v4.2), receives the GPS sentences that the Pico forwards, and computes each star's current altitude and azimuth. The Pico handles the user interface, the GPS passthrough and the motor motion. The two devices talk over a simple text protocol on a serial link at 115200 baud. Every request triggers a fresh GPS read, so the pointer aims at where the star is at the time of the request.</p>
+        <p>The idea came from a member of our group who was taking an astronomy course and wanted to build something that would let people get into star viewing without already knowing much about it. We chose this project as a way to explore that interest.</p>
+        <p>We also began adding an IMU so that the mount could measure its own heading and tilt and correct its motion. We did not finish it, so the demonstrated system moves open-loop. This is described under <a href="#didnotwork">Things we tried which did not work</a>.</p>
+<div class="figure-block"><img src="pics/outdoor_demo.jpg" class="img-responsive center-block" style="max-width:760px" alt="Star Pointer set up outside for testing, with the laptop, the breadboard, the two-motor mount, and the two 4 &amp;times; AA battery packs (about 12 V) for the motors."><p class="caption">Figure 1: Star Pointer set up outside for testing, with the laptop, the breadboard, the two-motor mount, and the two 4 &times; AA battery packs (about 12 V) for the motors.</p></div>
+      </div>
+
+      <!-- ===================== HIGH LEVEL DESIGN ===================== -->
+      <hr id="highlevel">
+
+      <div style="text-align:center;">
+        <h2>High Level Design</h2>
+      </div>
+      <div class="section-body">
+
+        <h3>Rationale and sources of the project idea</h3>
+        <p>The idea came from a group member taking an astronomy course. They wanted a way for people to start star viewing without much prior knowledge: rather than needing to know where a star is in the sky, the user selects it from a list and the laser shows where to look. We saw this as a good way to explore that interest in an embedded-systems project. We did not base our design on an existing product. Similar ideas do exist: computerized "GoTo" telescope mounts point a telescope at an object the user picks, hobby projects such as "Star Track" put a laser pointer on a small GoTo-style mount, and there is a patent for a laser device that points at celestial objects (see <a href="#patents">Patents, copyrights and trademarks</a>). Our version is built from scratch on the Pico 2 W using what we learned in ECE 4760: protothreads, interrupts, UART, SPI with PIO, and driving stepper motors.</p>
+        <p>Our proposal was more ambitious: planets, the Moon and satellites over WiFi, a joystick "identify" mode, an OLED screen, sine-wave microstepping, Hall-sensor homing, an emergency stop, and an automatic compass. We cut the scope to stars only so we could get the whole loop (pick a star, calculate where it is, point at it) working well. Each change is explained under <a href="#didnotwork">Things we tried which did not work</a>.</p>
+
+        <h3>Background math</h3>
+        <p>To point at a star we need its altitude (angle above the horizon) and azimuth (compass direction) at the observer's location and the current time. The catalog gives each star's right ascension (RA, in hours) and declination (dec, in degrees). The GPS gives the observer's latitude (&phi;), longitude (&lambda;, east positive, so west longitudes are negative) and the UTC time. <code>sky_test.py</code> computes the following:</p>
+<pre class="diagram">1. Julian date:               JD   = (Unix time in seconds) / 86400 + 2440587.5
+2. Greenwich sidereal time:   GMST = (280.46061837 + 360.98564736629 * (JD - 2451545.0)) mod 360
+3. Local sidereal time:       LST  = (GMST + longitude) mod 360
+4. Hour angle:                HA   = (LST - 15 * RA_hours) mod 360
+5. Altitude:                  sin(alt) = sin(dec) sin(lat) + cos(dec) cos(lat) cos(HA)
+6. Azimuth (0 = north,        az = atan2( -cos(dec) sin(HA),
+   increasing eastward):                     sin(dec) cos(lat) - cos(dec) sin(lat) cos(HA) )  mod 360</pre>
+        <p>Here 2440587.5 is the Julian date of 1 January 1970, 2451545.0 is the Julian date of the J2000 epoch, 360.98564736629&deg; is the amount the sky turns per solar day, and multiplying RA hours by 15 converts hours to degrees. The program does not correct for precession or atmospheric refraction. The mount's step size is 1.8&deg;, and our notes estimate these effects as smaller than that step (precession roughly 0.4&deg;).</p>
+        <p>These are the standard formulas for Julian date, mean sidereal time, and converting equatorial coordinates (RA, dec) to horizontal coordinates (altitude, azimuth), which we found through Google searches. We use <code>atan2</code> instead of <code>atan</code> so the azimuth lands in the correct quarter of the circle. As a check, a star crossing due south has HA = 0, so the top of the azimuth formula is 0 and the bottom is negative, which gives 180&deg; (south).</p>
+        <p><strong>Worked example.</strong> Vega (RA 18.61564 h, dec 38.783692&deg;) seen from Ithaca (42.4440&deg; N, 76.5019&deg; W) on December 9, 2026 at 23:00 UTC:</p>
+        <table class="table table-bordered" style="max-width:520px">
+          <thead><tr><th>Step</th><th>Result</th></tr></thead><tbody>
+            <tr><td>Julian date</td><td>2,461,384.458</td></tr>
+            <tr><td>GMST</td><td>63.70&deg;</td></tr>
+            <tr><td>LST</td><td>347.19&deg;</td></tr>
+            <tr><td>Hour angle</td><td>67.96&deg;</td></tr>
+            <tr><td>Altitude</td><td>39.7&deg;</td></tr>
+            <tr><td>Azimuth</td><td>290.1&deg; (west-northwest)</td></tr>
+          </tbody></table>
+        <p>That matches where Vega is on a December evening: low in the west-northwest.</p>
+
+        <p>On the mount, each stepper has 200 full steps per revolution, so one step is 360 / 200 = 1.8&deg;. Positions are tracked in degrees by counting commanded steps. The azimuth target is converted to a signed angle (0 to 180&deg; stays as is, and 181 to 360&deg; becomes &minus;179 to 0&deg;), so the mount never has to travel more than 180&deg; from its home position, which prevents the cables from wrapping around the base.</p>
+
+        <h3>Logical structure</h3>
+<div class="figure-block"><img src="pics/block_diagram.png" class="img-responsive center-block" style="max-width:900px" alt="Block diagram of the final system."><p class="caption">Figure 2: Block diagram of the final system.</p></div>
+        <p>Typical operation:</p>
+        <ol>
+          <li>On boot the Pico waits 5 seconds, then asks the laptop for the star list with <code>LIST</code>. While the request is pending, the Pico forwards the GPS sentences to the laptop.</li>
+          <li>The laptop waits for a valid GPS fix, picks the 10 brightest stars above 10&deg; altitude, and replies with the count. The Pico then asks for each name with <code>NAME k</code> and shows the list on the TFT.</li>
+          <li>The user scrolls with the encoder and presses the button to select a star. The Pico sends <code>GO &lt;name&gt;</code>.</li>
+          <li>The laptop waits for a fresh GPS fix, computes the star's current altitude and azimuth, and replies with <code>alt, az</code>, or <code>ERR</code>.</li>
+          <li>The Pico turns the laser off, sends the mount to its home position (0, 0), then to the star's altitude and azimuth, and turns the laser on when both motors have arrived.</li>
+        </ol>
+
+        <h4>Serial protocol (115200 baud, one text line per message)</h4>
+        <table class="table table-bordered">
+          <thead><tr><th>Pico sends</th><th>Laptop does</th><th>Laptop replies</th></tr></thead>
+          <tbody>
+            <tr><td><code>LIST</code></td><td>Waits for a GPS fix, picks the 10 brightest stars above 10&deg; altitude</td><td><code>10</code> (or <code>0</code> if no fix; the Pico retries after 2 s)</td></tr>
+            <tr><td><code>NAME k</code></td><td>Looks up list entry k (0 = brightest)</td><td>The star name (or <code>ERR</code> if k is invalid)</td></tr>
+            <tr><td><code>GO &lt;name&gt;</code></td><td>Looks the star up, waits for a fresh fix, computes the current altitude and azimuth</td><td><code>alt, az</code> (for example <code>45.23, 270.10</code>) or <code>ERR</code> (unknown star, no fix, or star below 10&deg;)</td></tr>
+          </tbody>
+        </table>
+        <p>While a request is pending, the Pico's GPS thread also forwards complete NMEA sentences over the same line so the laptop can read the location and time. The laptop ignores any line it does not recognize and never answers it, so a garbled line cannot leave a stray reply waiting in the Pico's input buffer.</p>
+
+        <h3>Hardware/software tradeoffs</h3>
+        <ul>
+          <li><strong>Astronomy on the laptop instead of the Pico.</strong> We did not want to load the Pico with the calculations and the database searching. The laptop holds the HYG star catalog (stars of magnitude 6.0 or brighter) and has floating-point math available, so the Pico only runs the user interface, GPS passthrough and motion. The cost is that the device is not standalone: it needs a laptop running the Python script.</li>
+          <li><strong>Full stepping instead of microstepping.</strong> At the scale of star viewing we were fine with an offset of about 2&deg;, which is what normal full-step operation gives (1.8&deg; per step), so we did not use microstepping. This also keeps the motor code simple: a four-pattern full-step sequence.</li>
+          <li><strong>Open-loop motion instead of IMU feedback.</strong> We wanted to add an IMU so the mount could measure its own heading and tilt, but we did not have time to finish the implementation. For the demo the mount runs open-loop: the code assumes that every commanded step actually happened. To keep the error from accumulating, the mount returns to home (0, 0) before every move. Because there is no heading sensor, the base must also be physically aligned to true north and level when it is powered up.</li>
+          <li><strong>A transistor for the laser.</strong> The laser module can draw up to about 25 mA, which is more than a Pico GPIO pin should supply. GP2 drives the gate of a BS170 MOSFET, and the MOSFET switches the laser's current from the 3.3 V rail. The pin only has to charge the gate.</li>
+          <li><strong>Coils off when a motor is idle.</strong> Turning the coils off when a motor reaches its target keeps the motors and drivers from heating up. The trade-off is that the motor is not actively holding its position.</li>
+        </ul>
+
+        <h3 id="patents">Patents, copyrights and trademarks</h3>
+        <p>The closest patent we found is U.S. Patent 7,197,829 B2, "Laser guided celestial identification device" (J. F. Acres, granted April 3, 2007). It describes a device with a laser on a movable mount and a database of celestial objects that can point the beam at an object the user selects. It was filed in 2005, and U.S. utility patents usually last 20 years from filing, so it has most likely expired. Our project is a one-off class project and is not sold. GoTo telescope mounts and hobby laser star pointers are also prior art for this idea.</p>
+        <p>The HYG star database is used under the Creative Commons Attribution-ShareAlike 4.0 license, and we credit it below. "Raspberry Pi", "Adafruit", "SparkFun" and the other product names on this page are trademarks of their owners and are used only to identify the parts we used. The code and data we reused from others are listed under <a href="#borrowed">Code and designs from others</a>.</p>
+      </div>
+
+      <!-- ===================== PROGRAM / HARDWARE DESIGN ===================== -->
+      <hr id="design">
+
+      <div style="text-align:center;">
+        <h2>Program/Hardware Design</h2>
+      </div>
+      <div class="section-body">
+
+        <h3>Program design: Pico firmware</h3>
+        <p>The firmware is written in C for the Pico SDK using the course protothreads library (<code>pt_cornell_rp2040_v1_4.h</code>) and the provided TFT driver (<code>TFTMaster.h</code>). It runs these protothreads:</p>
+        <table class="table table-bordered">
+          <thead><tr><th>Thread</th><th>Job</th></tr></thead>
+          <tbody>
+            <tr><td><code>tftdisplay</code></td><td>Draws the title bar ("Star Directory") and the star list. Eight rows are visible at a time, with a scrolling window and a highlighted row. The list is redrawn when <code>list_changed</code> is set. Runs every 10 ms.</td></tr>
+            <tr><td><code>gps</code></td><td>Reads the NEO-6M on UART1. While <code>gps_wanted</code> is set it forwards only complete NMEA sentences (starting at <code>$</code>, finishing at <code>\n</code>) to the laptop. Runs every 1 ms.</td></tr>
+            <tr><td><code>serial</code></td><td>State machine that talks to the laptop: <code>LIST</code>, then <code>NAME</code> 0 to n&minus;1, then waits for a selection, then <code>GO</code>, home, aim and laser on.</td></tr>
+            <tr><td><code>motor1</code></td><td>Azimuth stepper. Steps toward <code>target_azimuth</code> every 10 ms.</td></tr>
+            <tr><td><code>motor2</code></td><td>Altitude stepper. Steps toward <code>target_altitude</code> every 10 ms.</td></tr>
+          </tbody>
+        </table>
+        <p>The source also contains IMU, compass-test and motor-test threads. In the final build these are not started (their <code>pt_add_thread</code> calls and <code>imu_init()</code> are commented out).</p>
+
+        <h4>User interface</h4>
+        <p>The rotary encoder and its push button use pin interrupts. The RP2040/RP2350 SDK allows only one GPIO interrupt callback per core, so a single callback (<code>rotary_callback</code>) handles the encoder's A and B pins, the encoder button, and the laser button.</p>
+        <ul>
+          <li><strong>Encoder turning.</strong> Interrupts fire on both edges of A and B. A 4-bit index <code>[oldA, oldB, newA, newB]</code> looks up a +1, &minus;1 or 0 in a 16-entry table: valid transitions in one direction give +1, valid transitions in the other give &minus;1, and no-change or impossible jumps give 0. An accumulator acts only when it reaches &plusmn;4, which is one full detent. Contact bounce therefore cancels out and skipped states are ignored. In the code, turning clockwise moves the highlight up the list and turning counter-clockwise moves it down.</li>
+          <li><strong>Selection button.</strong> Falling-edge interrupt with a 200 ms software lockout (<code>BUTTON_DEBOUNCE_US</code>). It is ignored until a star list exists. A press stores the highlighted index in <code>star_sel_index</code>.</li>
+          <li><strong>Laser button.</strong> Falling-edge interrupt with the same 200 ms lockout. Each press flips the laser on or off.</li>
+          <li><strong>Display.</strong> Rows are 35 pixels apart, starting 45 pixels from the top, with divider lines under each row. The selected row is drawn blue on white and the others white on black. When the highlight moves past the first or last visible row, the window shifts by one and the eight rows are redrawn. Names are padded to the longest name in the list (between 8 and 15 characters) so a shorter name fully overwrites a longer one. Until a list arrives the screen shows "Waiting for GPS". Received names are cleaned to printable ASCII, so stray carriage-return, line-feed or null characters cannot reach the display. Names are limited to 15 characters.</li>
+        </ul>
+
+        <h4>Serial thread and GPS passthrough</h4>
+        <p>After a 5-second start-up wait, the serial thread requests the list when no stars are loaded. It sets <code>gps_wanted</code> while it waits for the laptop's reply, clears it afterwards, and then waits until the GPS thread has finished any sentence it was part-way through forwarding (<code>gps_fwd_busy</code>), so a half-sentence is never left on the line. If the laptop answers <code>0</code> (no fix), the thread waits 2 seconds and asks again. The count is limited to <code>MAX_STARS</code> (64) and the names are fetched one by one.</p>
+        <p>When a star is selected, the thread sends <code>GO &lt;name&gt;</code> using the same <code>gps_wanted</code> handshake and parses the reply with <code>sscanf("%f, %f")</code>. If it parses successfully it:</p>
+        <ol>
+          <li>stores the star's position in <code>pending_alt</code> and <code>pending_az</code>,</li>
+          <li>turns the laser off,</li>
+          <li>sets both targets to 0 and waits until <code>at_home()</code> is true (both axes within 2.0&deg; of zero, with azimuth treated modularly so 358&deg; counts as near 0),</li>
+          <li>sets the real targets and waits until <code>at_target()</code> is true (both axes within one step, 1.8&deg;, of the target),</li>
+          <li>turns the laser on.</li>
+        </ol>
+        <p>If the reply is <code>ERR</code> or does not parse, nothing moves and the selection is cleared. The star list is requested only once per boot.</p>
+
+        <h4>Motor control</h4>
+        <p>Each motor uses a full-step sequence of four coil patterns, 200 steps per revolution, with one step every 10 ms (100 steps per second). A motor steps in whichever direction reduces the error and de-energizes its coils when it is less than one step from the target, to avoid heating. The PWMA and PWMB inputs of both drivers are held high. Position is tracked in software by adding or subtracting 1.8&deg; per commanded step.</p>
+        <p>Each stepper has two coils, and each coil is driven by one H-bridge in a TB6612 driver. The driver's truth table (with PWM held high) says that IN1 = 1, IN2 = 0 sends current one way through the coil, IN1 = 0, IN2 = 1 sends it the other way, and 0, 0 turns the coil off. Our step table is the standard full-step (two-phase-on) sequence: <strong>both coils are on in every row</strong>, and only one coil flips from one row to the next, so each change pulls the rotor exactly one step:</p>
+<pre class="diagram">// each row = {AIN1, AIN2, BIN1, BIN2}
+{1, 0, 1, 0},   // row 0: A+ B+
+{0, 1, 1, 0},   // row 1: A- B+   (coil A flipped)
+{0, 1, 0, 1},   // row 2: A- B-   (coil B flipped)
+{1, 0, 0, 1}    // row 3: A+ B-   (coil A flipped)</pre>
+        <p>Each motor keeps its own row number <code>s</code>. <code>s = (s + 1) % 4</code> moves forward one row and <code>s = (s + 3) % 4</code> moves back one row (adding 3 instead of subtracting 1 keeps the row number from going negative). Which direction is "up" or "east" depends on how the coils are wired, so we found it by testing each motor.</p>
+
+        <h3>Program design: laptop (<code>sky_test.py</code>)</h3>
+        <ul>
+          <li><strong>Catalog.</strong> Loads <code>hygdata_v42.csv.gz</code> (HYG v4.2), drops the Sun ("Sol") and companion stars (so one point of light is not listed twice), and keeps stars of magnitude 6.0 or brighter. Each star is named by its proper name if it has one, otherwise by Bayer designation plus constellation, otherwise as "HIP n". The catalog is sorted brightest first.</li>
+          <li><strong>Astronomy.</strong> <code>altaz()</code> implements the math in the <a href="#highlevel">High Level Design</a> section.</li>
+          <li><strong>GPS parsing.</strong> <code>nmea_ok()</code> verifies the XOR checksum of each sentence. <code>parse_rmc()</code> accepts only valid <code>$GPRMC</code> or <code>$GNRMC</code> sentences whose status is <code>A</code> (valid fix), and converts the <code>ddmm.mmmm</code> latitude and longitude to signed decimal degrees and the date and time to a UTC datetime. <code>wait_for_fix()</code> gives up after 15 seconds and prints diagnostics (lines received, lines with a valid checksum, last RMC status).</li>
+          <li><strong>Indoor fallback.</strong> If a <code>FALLBACK</code> latitude and longitude is configured and no GPS fix arrives, the script uses that location and the laptop clock. In <code>sky_test.py</code> as provided, <code>FALLBACK</code> is <code>None</code>.</li>
+          <li><strong>Request handling.</strong> <code>handle_list</code> picks the 10 brightest stars with altitude above 10&deg;. <code>handle_name</code> returns a list entry. <code>handle_go</code> looks the star up by lowercase name, waits for a fresh fix, and replies <code>alt, az</code>, or <code>ERR</code> if the star is unknown, there is no fix, or its altitude is below 10&deg;.</li>
+          <li><strong>Robustness.</strong> If the serial port disappears (for example when the Pico resets), the script closes it and keeps retrying until it reappears. Unrecognized lines are ignored and never answered. The serial port name is set in the script (<code>PORT</code>); it was <code>COM3</code> for the demo and depends on the laptop being used.</li>
+        </ul>
+
+        <h3>What parts were tricky to write?</h3>
+        <ul>
+          <li><strong>The IMU.</strong> This was the hardest part and we did not get it working (see below).</li>
+          <li><strong>Serial communication.</strong> Getting the Pico-laptop link fully working with correct data took the most effort. The Pico has to forward GPS sentences over the same line that carries the requests and replies. The design that resulted forwards only whole sentences, waits for a sentence in progress to finish before continuing, and has the laptop ignore anything it does not recognize.</li>
+          <li><strong>A homing bug in the azimuth motor.</strong> In an earlier version, <code>protothread_motor1</code> only stepped forward if the target was 180&deg; or less and only stepped backward if it was more than 180&deg;. From any positive position a target of 0 could never be reached, so <code>at_home()</code> never became true and the serial thread waited forever. The altitude motor did not have the problem because it checks both directions. The fix, which is in the final code, converts the azimuth target to a signed angle and steps whichever way reduces the error.</li>
+        </ul>
+
+        <h3>Hardware design</h3>
+        <h4>Parts</h4>
+        <table class="table table-bordered">
+          <thead><tr><th>Part</th><th>Details</th></tr></thead>
+          <tbody>
+            <tr><td>Microcontroller</td><td>Raspberry Pi Pico 2 W (RP2350). The WiFi is not used.</td></tr>
+            <tr><td>GPS</td><td>NEO-6M module, UART1 at 9600 baud</td></tr>
+            <tr><td>Stepper motors (2)</td><td><a href="https://www.adafruit.com/product/324">Adafruit product 324</a>; 200 steps per revolution as used in the code</td></tr>
+            <tr><td>Motor drivers (2)</td><td>TB6612 drivers; <a href="https://www.adafruit.com/product/2448">Adafruit product 2448</a></td></tr>
+            <tr><td>Laser module</td><td><a href="https://www.adafruit.com/product/1054">Adafruit product 1054</a></td></tr>
+            <tr><td>Display</td><td>2.2-inch 240 &times; 320 color TFT display from the course lab, driven over SPI with the course TFT library.</td></tr>
+            <tr><td>Rotary encoder</td><td>SparkFun rotary encoder with push button</td></tr>
+            <tr><td>Laser switching</td><td>BS170 N-channel MOSFET. GP2 &rarr; 100 &Omega; &rarr; gate, with a 100 k&Omega; pull-down from gate to ground. The MOSFET switches the laser's ground side, and the laser's positive lead is on the 3.3 V rail.</td></tr>
+            <tr><td>Laser button</td><td>Push button from GP3 to ground (pressed = 0), internal pull-up enabled</td></tr>
+            <tr><td>PC link</td><td>USB-to-serial cable: cable RX &rarr; GP0 (Pico TX), cable TX &rarr; GP1 (Pico RX), GND &rarr; GND. Its 5 V wire is not connected.</td></tr>
+            <tr><td>Motor power</td><td>8 AA batteries in two 4-cell holders, about 12 V, to the drivers' VM pins only.</td></tr>
+          </tbody>
+        </table>
+        
+        <h4>Pin assignments (from the code)</h4>
+        <table class="table table-bordered">
+          <thead><tr><th>Function</th><th>Pico GPIO</th></tr></thead>
+          <tbody>
+            <tr><td>Encoder A / B / push button</td><td>14 / 15 / 13 (internal pull-ups; interrupts on A, B and the button)</td></tr>
+            <tr><td>GPS (UART1)</td><td>GP4 (Pico TX, to GPS RX), GP5 (Pico RX, from GPS TX)</td></tr>
+            <tr><td>Motor 1 (azimuth): AIN1, AIN2, PWMA, BIN1, BIN2, PWMB</td><td>6, 7, 8, 9, 10, 11</td></tr>
+            <tr><td>Motor 2 (altitude): AIN1, AIN2, PWMA, BIN1, BIN2, PWMB</td><td>12, 21, 22, 26, 27, 28</td></tr>
+            <tr><td>Laser output (BS170 gate, through 100 &Omega;)</td><td>2</td></tr>
+            <tr><td>Laser button</td><td>3</td></tr>
+            <tr><td>PC serial link (UART adapter)</td><td>0 and 1, plus ground</td></tr>
+            <tr><td>TFT</td><td>16, 17, 18, 19, 20</td></tr>
+          </tbody>
+        </table>
+        <p>GP2 and GP3 are the same pins that the code's IMU constants use for I2C (<code>IMU_SDA</code> and <code>IMU_SCL</code>). Because the IMU was dropped, those pins were reused for the laser.</p>
+
+        <h4>Mount and assembly</h4>
+        <p>Motor 1 turns the mount in azimuth and motor 2 changes the altitude. At power-up the mount's home position is (0, 0): the base must be physically aligned to true north and level, because nothing on the mount measures its heading. The laser is the pointer.</p>
+        <p>The mount was designed in CAD by Sarayu and 3D printed. It has four parts:</p>
+        <ul>
+          <li><strong>Base plate.</strong> A round plate that holds motor 1 (azimuth). The four small holes are for the motor's mounting screws, the center hole lets the motor shaft through, and the four larger holes hold the screws the mount stands on.</li>
+          <li><strong>Turntable.</strong> A round plate that sits on motor 1's shaft. The hub on the bottom has a D-shaped hole that matches the flat on the shaft, so the plate turns with the motor. The top has two slots that the U-bracket sits in, and four countersunk holes to screw the bracket down.</li>
+          <li><strong>U-bracket.</strong> Holds motor 2 (altitude) between its two side walls. The four holes on the side match the motor's face screws, the U-shaped cutout lets the motor's shaft through, and the holes in the floor screw it to the turntable.</li>
+          <li><strong>Laser holder.</strong> A tube that holds the laser module, with an arm that has a D-shaped hole for motor 2's shaft, so the laser tilts with the motor. The flat tab on the back is where we taped the IMU during compass testing.</li>
+        </ul>
+        <div class="row"><div class="col-sm-6"><div class="figure-block"><img src="pics/cad_base_plate.png" class="img-responsive center-block" style="max-width:100%" alt="Base plate (CAD)."><p class="caption">Figure 3: Base plate (CAD).</p></div></div><div class="col-sm-6"><div class="figure-block"><img src="pics/cad_turntable_top.png" class="img-responsive center-block" style="max-width:100%" alt="Turntable, top (CAD)."><p class="caption">Figure 4: Turntable, top (CAD).</p></div></div></div>
+        <div class="row"><div class="col-sm-6"><div class="figure-block"><img src="pics/cad_turntable_bottom.png" class="img-responsive center-block" style="max-width:100%" alt="Turntable, bottom, with the D-shaped hub for motor 1&#x27;s shaft (CAD)."><p class="caption">Figure 5: Turntable, bottom, with the D-shaped hub for motor 1's shaft (CAD).</p></div></div><div class="col-sm-6"><div class="figure-block"><img src="pics/cad_u_bracket.png" class="img-responsive center-block" style="max-width:100%" alt="U-bracket that holds motor 2 (CAD)."><p class="caption">Figure 6: U-bracket that holds motor 2 (CAD).</p></div></div></div>
+<div class="figure-block"><img src="pics/cad_laser_holder.png" class="img-responsive center-block" style="max-width:420px" alt="Laser holder, with the D-shaped hole for motor 2&#x27;s shaft (CAD)."><p class="caption">Figure 7: Laser holder, with the D-shaped hole for motor 2's shaft (CAD).</p></div>
+        <p>When assembled, motor 1 sits on the base plate and turns the turntable for azimuth. The U-bracket is screwed to the turntable and holds motor 2, which tilts the laser holder for altitude.</p>
+<div class="row"><div class="col-sm-7"><div class="figure-block"><img src="pics/pointer_assembled.jpg" class="img-responsive center-block" style="max-width:100%" alt="The laser on the two-motor mount, with the breadboard."><p class="caption">Figure 8: The laser on the two-motor mount, with the breadboard.</p></div></div><div class="col-sm-5"><div class="figure-block"><img src="pics/full_build.jpg" class="img-responsive center-block" style="max-width:100%" alt="The full build: mount, breadboard, GPS antenna, and the TFT showing &quot;Waiting for GPS&quot; at startup."><p class="caption">Figure 9: The full build: mount, breadboard, GPS antenna, and the TFT showing "Waiting for GPS" at startup.</p></div></div></div>
+
+        <h4>Power layout</h4>
+        <p>The 3.3 V rail (from Pico pin 36) is on one side of the breadboard and the 12 V rail is on the opposite side. All grounds are tied together. The battery packs are always connected last, after checking with a multimeter that the 12 V rail does not beep (continuity) to the 3.3 V rail.</p>
+        <h4>Schematics</h4>
+<div class="figure-block"><img src="pics/pin_diagram.png" class="img-responsive center-block" style="max-width:900px" alt="Pico 2 W pin connections in the final build."><p class="caption">Figure 10: Pico 2 W pin connections in the final build.</p></div><div class="figure-block"><img src="pics/driver_wiring.png" class="img-responsive center-block" style="max-width:850px" alt="Wiring for one TB6612 motor driver. Both motors are wired the same way; pins are shown as motor 1 / motor 2."><p class="caption">Figure 11: Wiring for one TB6612 motor driver. Both motors are wired the same way; pins are shown as motor 1 / motor 2.</p></div><div class="figure-block"><img src="pics/power_laser_circuit.png" class="img-responsive center-block" style="max-width:850px" alt="Power, laser switch (BS170) and laser button."><p class="caption">Figure 12: Power, laser switch (BS170) and laser button.</p></div>
+
+        <h3 id="borrowed">Code and designs from others</h3>
+        <ul>
+          <li><strong>Protothreads library for the RP2040</strong> (<code>pt_cornell_rp2040_v1_4.h</code>) by Bruce Land (Cornell), based on Adam Dunkels' protothreads, used for all threads, timing and the serial read/write macros.</li>
+          <li><strong>TFT library</strong> (<code>TFTMaster.c/.h</code>, <code>glcdfont.c</code>, and the PIO SPI program <code>SPIPIO.pio</code>), the course TFT library by Parth Sarthi Sharma, rewritten from Syed Tahmid Mahbub's port of the Adafruit graphics/ILI9340 library (Adafruit's license text is kept in the files).</li>
+          <li><strong>HYG star database v4.2</strong> (<code>hygdata_v42.csv.gz</code>), used as the star catalog. From <a href="https://astronexus.com/hyg">astronexus.com/hyg</a>, licensed CC BY-SA 4.0.</li>
+          <li><strong>Rotary encoder decoding:</strong> the lookup-table quadrature decoder was reused from our Lab 2 (Digital Galton Board).</li>
+          <li><strong>TB6612 wiring and truth table:</strong> Adafruit's and SparkFun's TB6612 guides.</li>
+          <li><strong>Pico SDK</strong> libraries (GPIO, UART, I2C, PWM, PIO, time).</li>
+          <li><strong>Python:</strong> the <code>pyserial</code> package.</li>
+        </ul>
+        <p>The astronomy formulas are standard published formulas that we found through Google searches. Beyond these, we built the project ourselves.</p>
+
+        <h3 id="didnotwork">Things we tried which did not work</h3>
+        <p><strong>IMU (LSM303AGR accelerometer and compass).</strong> We wanted the pointer to measure its own heading and tilt, which would also have let it detect skipped steps. The sensor did talk to the Pico: both parts answered their WHO_AM_I registers (0x33 for the accelerometer, 0x40 for the compass), and we read raw X, Y and Z values. With the board standing on the laser holder (X pointing down), we worked out that the compass Y and Z axes are the level directions, and we added a min/max calibration and Ithaca's &minus;11.55&deg; declination. When we compared four directions against a phone compass, the heading was still off by about 10&deg; to 30&deg;, and the error changed from place to place. The steel and magnets in the motors, the laptop, and nearby metal were all within inches of the sensor. That is not accurate enough to point at stars, so it was never finished, and we never confirmed a single root cause. Looking back at the original code, we found several possible problems:</p>
+        <ul>
+          <li>Block data update (BDU) was not enabled on either sensor, so a read during an output update could return mismatched low and high bytes.</li>
+          <li>The compass was left at its default 10 Hz output rate while the code polled every 50 ms.</li>
+          <li>There was no averaging, and I2C errors were ignored, so stale buffer bytes could be used as new data.</li>
+          <li>The accelerometer burst read used the register auto-increment bit but the compass read did not. We could not confirm from the datasheet text we had whether the magnetometer honors auto-increment, so this was a possible cause of repeated or shifted bytes.</li>
+          <li>Suspected physical causes: the stepper magnets and motor-driver current near the compass, and no tilt compensation if the IMU sat on the tilting axis. (We did not confirm these.)</li>
+        </ul>
+        <p>We wrote a revised initialization (accelerometer <code>CTRL_REG1_A = 0x57</code> and <code>CTRL_REG4_A = 0x80</code>; compass <code>CFG_REG_A_M = 0x8C</code>, <code>CFG_REG_B_M = 0x01</code>, <code>CFG_REG_C_M = 0x10</code>) and a byte-by-byte compass read, and checked them against the datasheet register tables. The IMU never became reliable, so we abandoned it. The code remains in the source (including a <code>DECLINATION</code> constant for Ithaca, &minus;11.55&deg;), but it is disabled in the final build. As a result, the demo uses open-loop motion with a manual north and level alignment at power-up.</p>
+<div class="figure-block"><img src="pics/mount_with_imu.jpg" class="img-responsive center-block" style="max-width:420px" alt="The IMU taped to the laser holder during compass testing. The stepper motors were only inches away."><p class="caption">Figure 13: The IMU taped to the laser holder during compass testing. The stepper motors were only inches away.</p></div>
+        <p><strong>12 V on the 3.3 V line, and a damaged Pico pin.</strong> During testing, a 12 V wire touched the 3.3 V line for less than a second. We moved to another Pico and a new breadboard, but then both motors only vibrated instead of turning. We ruled out the battery (12 V under load), the coils (about 35 &Omega; each, matching the motor's spec), and the drivers' power pins. Then we slowed the stepping to one step per second so a multimeter could follow each pin. First we found an AIN1 wire that was not plugged in. After fixing it, AIN1 sat at about 2.3 V instead of switching between 3.3 V and 0 V. Resistance and continuity tests showed that AIN1's path was shorted to ground. Unplugging the wire showed that the driver side of that wire was fine, and with the Pico completely on its own, GP12 (pin 16) still beeped to ground. So the pin was damaged inside the chip. We cannot prove exactly when it happened. We also found that one of our original TB6612 motor drivers was damaged, so we replaced it with a spare driver. We swapped the Pico, beep-tested every pin we use before placing it, and rebuilt the circuit one part at a time (Pico and rails, TFT, encoder, serial cable, GPS, motor 2, motor 1), checking each part with the meter and a short test program before adding the next. After the rebuild, both motors turned smoothly.</p>
+<div class="row"><div class="col-sm-7"><div class="figure-block"><img src="pics/breadboard_closeup.jpg" class="img-responsive center-block" style="max-width:100%" alt="The breadboard during debugging. The circled TB6612 driver is the one whose AIN1 line led us to the damaged GP12 pin."><p class="caption">Figure 14: The breadboard during debugging. The circled TB6612 driver is the one whose AIN1 line led us to the damaged GP12 pin.</p></div></div><div class="col-sm-5"><div class="figure-block"><img src="pics/multimeter.jpg" class="img-responsive center-block" style="max-width:100%" alt="The multimeter we used for the voltage, resistance and continuity checks."><p class="caption">Figure 15: The multimeter we used for the voltage, resistance and continuity checks.</p></div></div></div>
+        <p><strong>Other things we changed from the proposal:</strong></p>
+        <ul>
+          <li><strong>WiFi and online astronomy services.</strong> We dropped WiFi early and moved all sky data to the laptop over serial. Later we narrowed the scope to stars only.</li>
+          <li><strong>Skyfield and planets.</strong> Our early laptop design used the Skyfield library and a NASA JPL ephemeris file (de421.bsp) for planets and the Moon. The final version is stars only and uses our own formulas, so we could explain and check every step.</li>
+          <li><strong>OLED screen.</strong> We switched to the course TFT, which already had a working library.</li>
+          <li><strong>Hall-sensor homing, emergency stop, and 5 V regulator.</strong> We dropped these to keep the build simple. The start position is set by hand, and the Pico is powered from the laptop's USB.</li>
+          <li><strong>Joystick "identify" mode.</strong> The joystick is analog and needs the Pico's ADC pins (GP26 to GP28), which motor 2 uses. Freeing them would have meant rewiring the motor drivers right before the demo.</li>
+          <li><strong>Sine-wave microstepping.</strong> We wrote a first version early on, but switched to full steps: for pointing at stars, an error of about 2&deg; (one 1.8&deg; full step) was acceptable, and the four-pattern full-step sequence kept the motor code simple (see Hardware/software tradeoffs).</li>
+          <li><strong>Other bugs:</strong> the star list would not load while the GPS thread was commented out, because the laptop never got a fix. The motor test once changed <code>target_azimuth</code> while only the motor 2 thread (which follows <code>target_altitude</code>) was running. We also hit picotool "no accessible device in BOOTSEL" errors, which we worked around by dragging the .uf2 file onto the Pico.</li>
+        </ul>
+
+        <h3>Discussion of AI use</h3>
+        <p>We used an AI assistant (Claude, by Anthropic) during this project. What we used it for:</p>
+        <ul>
+          <li><strong>Code written with AI help:</strong> mainly debugging the IMU. AI helped us write the IMU (LSM303AGR) driver and the compass calibration test code, because we were struggling to get the IMU to read correct values.</li>
+          <li><strong>Debugging:</strong> AI helped us plan the step-by-step rebuild with multimeter checks and helped with the vibrating motors. It suggested putting the multimeter in continuity mode and checking each pin to see if any were shorted to ground. That is how we found that one of our original motor drivers and one of the Pico's pins (GP12) were damaged, so we replaced both.</li>
+          <li><strong>Understanding:</strong> AI explained the TB6612 truth table, the full-step sequence, and the astronomy math.</li>
+        </ul>
+        <p>We checked AI suggestions against datasheets and tested everything on our hardware. Some suggestions were wrong or did not fit, for example early compass calibration approaches that depended on hard-coded values, and we did not use them. <code>sky_test.py</code> was written by Nicolas and Farah, and the astronomy formulas came from Google searches.</p>
+      </div>
+
+      <!-- ===================== RESULTS ===================== -->
+      <hr id="results">
+
+      <div style="text-align:center;">
+        <h2>Results of the Design</h2>
+      </div>
+      <div class="section-body">
+        <div class="row"><div class="col-sm-5"><div class="figure-block"><img src="pics/star_directory_screen.jpg" class="img-responsive center-block" style="max-width:100%" alt="The TFT star list during our outdoor test, taken from our video and straightened. Capella is highlighted."><p class="caption">Figure 16: The TFT star list during our outdoor test, taken from our video and straightened. Capella is highlighted.</p></div></div><div class="col-sm-7"><div class="figure-block"><img src="pics/laser_on_at_star.jpg" class="img-responsive center-block" style="max-width:380px" alt="The mount after moving to a selected star, with the laser turned on automatically (frame from our test video)."><p class="caption">Figure 17: The mount after moving to a selected star, with the laser turned on automatically (frame from our test video).</p></div></div></div>
+        <h3>Test data</h3>
+        <table class="table table-bordered">
+          <thead><tr><th>Test</th><th>Result</th></tr></thead><tbody>
+            <tr><td>3.3 V rail (Pico pin 36 to GND)</td><td>about 3.3 V</td></tr>
+            <tr><td>Battery packs, under load while the motors run</td><td>about 12 V</td></tr>
+            <tr><td>Motor coil resistance (red-yellow and green-gray)</td><td>about 35 &Omega; each</td></tr>
+            <tr><td>Faulty Pico: AIN1 (GP12) while stepping at 1 step/s</td><td>stuck near 2.3 V while the other pins switched between 3.3 V and 0 V; GP12 shorted to ground</td></tr>
+            <tr><td>Replacement Pico: every GPIO we use, to GND (continuity)</td><td>no beep on any pin</td></tr>
+            <tr><td>IMU WHO_AM_I</td><td>0x33 (accelerometer) and 0x40 (compass)</td></tr>
+            <tr><td>Compass heading vs. phone compass, four directions</td><td>off by about 10&deg; to 30&deg;, so the IMU is not used</td></tr>
+            <tr><td>Star catalog after filtering</td><td>5,042 of 119,626 stars kept (5,039 unique names)</td></tr>
+            <tr><td>Star list on the TFT outdoors (Figure 16)</td><td>Vega, Capella, Altair, Aldebaran, Fomalhaut, Deneb, Elnath, Alioth, ...</td></tr>
+            <tr><td>Laser button</td><td>toggles the laser once per press</td></tr>
+            <tr><td>Automatic laser</td><td>off while moving, on when both motors arrive</td></tr>
+          </tbody></table>
+        <p><strong>Pointing.</strong> We tested the full system outdoors (Figures 1, 16 and 17): the star list loaded with real stars, selecting a star moved both motors and turned the laser on when they arrived, and the laser button toggled the laser. We checked where the laser pointed by eye and did not have time to record measured pointing angles, so the accuracy discussion below is based on the design.</p>
+        <h3>Speed of execution</h3>
+        <ul>
+          <li><strong>Motors:</strong> one step every 10 ms per motor, which is 180&deg; per second. The longest azimuth move (180&deg;) takes about 1 s, and both motors move at the same time, so the laser moves diagonally to the star.</li>
+          <li><strong>Screen:</strong> only the two rows that change are redrawn when the knob turns, so scrolling is smooth and does not flicker.</li>
+          <li><strong>Knob:</strong> handled by an interrupt on every edge, so no clicks are missed even while other threads are busy.</li>
+          <li><strong>Concurrency:</strong> while the serial thread waits for the laptop, it yields, so the screen, knob, buttons, GPS reading and motors all keep running.</li>
+          <li><strong>Startup:</strong> the Pico waits 5 s, then asks for the list. How long the list takes depends on the GPS fix: the laptop waits up to 15 s, and the Pico retries every 2 s if there is no fix.</li>
+        </ul>
+        <h3>Accuracy</h3>
+        <table class="table table-bordered">
+          <thead><tr><th>Error source</th><th>Size</th></tr></thead><tbody>
+            <tr><td>Motor step size</td><td>each motor stops when one more step would go past the target, so it ends 0 to just under 1.8&deg; short</td></tr>
+            <tr><td>Setting north by hand</td><td>before each run we lined the mount up with a phone compass so it read 0&deg; (north), so this depends on the phone compass and how carefully the mount is lined up</td></tr>
+            <tr><td>Leveling by hand</td><td>the laser is set level by eye at power-up</td></tr>
+            <tr><td>Skipped steps</td><td>not detected (open loop)</td></tr>
+            <tr><td>Math (no precession or refraction)</td><td>under about 0.4&deg;</td></tr>
+            <tr><td>GPS position</td><td>a few meters, which does not matter for stars</td></tr>
+            <tr><td>Time</td><td>we calculate once per selection, and the star then drifts about 15&deg; per hour</td></tr>
+          </tbody></table>
+        <p>The biggest source of error is setting north and level by hand, not the math or the motors.</p>
+        <h3>Safety</h3>
+        <ul>
+          <li><strong>Laser off while moving.</strong> The laser turns off as soon as a star is selected, stays off while the mount goes home and then moves, and only turns on when both motors arrive.</li>
+          <li><strong>Only stars above 10&deg;.</strong> The laptop only lists stars above 10&deg;, and it refuses a GO request (ERR) if the star has dropped below 10&deg;, so the automatic laser only turns on when the mount is aimed upward.</li>
+          <li><strong>Manual override.</strong> The laser button can turn the laser off at any time. It can also turn it on at any time, including at the home position (level), so whoever runs the device must keep it aimed away from people.</li>
+          <li><strong>Laser class.</strong> Our laser module (Adafruit 1054) is a 5 mW, Class IIIa laser, stronger than the under-1 mW Class 2 module in our proposal. We never aimed it at people or aircraft (aiming a laser at an aircraft is a federal crime in the US, 18 U.S.C. 39A).</li>
+          <li><strong>GPIO protection.</strong> The laser's current flows through the BS170 MOSFET, not through a Pico pin, and the 100 k&Omega; pull-down keeps the laser off while the Pico boots.</li>
+          <li><strong>Electrical.</strong> The 12 V and 3.3 V rails are on opposite sides of the breadboard. The batteries are connected last, after a continuity check between the rails. The motor coils turn off when idle so the motors do not overheat.</li>
+        </ul>
+        <h3>Usability</h3>
+        <p>The user only needs the knob: turn to scroll the list, press to choose. The list only shows bright stars that are above the horizon right now, so every choice is something you can actually see. The laptop terminal also prints each star's altitude and azimuth, which helps a user check the result. The main limits are that the device needs the laptop connected, the GPS needs a view of the sky to get a fix, and the user must point the mount north and level before turning it on.</p>
+      </div>
+
+      <!-- ===================== CONCLUSIONS ===================== -->
+      <hr id="conclusions">
+
+      <div style="text-align:center;">
+        <h2>Conclusions</h2>
+      </div>
+      <div class="section-body">
+        <h3>Did it meet our expectations?</h3>
+        <p>The core goal works: pick a star, and the laser turns to where that star is right now, using live GPS location and time. The laser turns itself off while moving and on at the star, and a button gives manual control. Compared with our proposal, we cut planets, satellites, WiFi, the joystick identify mode, microstepping, Hall-sensor homing, the emergency stop, and automatic north from the compass. We focused on making the main loop reliable.</p>
+        <h3>What we would do differently</h3>
+        <ul>
+          <li>Keep 12 V physically separate from 3.3 V from the first day, and beep-test every pin before using a new board.</li>
+          <li>Build and test one part at a time from the start. Our step-by-step rebuild found problems much faster than debugging everything at once.</li>
+          <li>Mount the compass on a non-metal arm away from the motors, so automatic north could work.</li>
+          <li>Plan the pin assignments so the ADC pins stay free for the joystick.</li>
+          <li>Use microstepping for smoother motion and steps finer than 1.8&deg;, and recalculate the star's position every few seconds so the laser tracks it.</li>
+          <li>Send the list position instead of the star name in the GO message. The Pico stores names up to 15 characters, and 5 star names in our filtered catalog are longer than that, so one of them would fail the lookup (this is rare for the 10 brightest stars).</li>
+        </ul>
+        <h3>Standards</h3>
+        <ul>
+          <li>The GPS sentences follow the NMEA 0183 format, and we verify each sentence's checksum.</li>
+          <li>The parts communicate over standard UART, SPI and I2C interfaces.</li>
+          <li>Laser safety is covered by ANSI Z136.1 (safe use of lasers) and IEC 60825-1 (laser classification), and laser products sold in the US fall under FDA 21 CFR 1040.10 and 1040.11. We used a commercial, labeled laser module instead of building our own laser driver.</li>
+          <li>The Pico 2 W's radio (FCC Part 15) is not used in our final design.</li>
+        </ul>
+        <h3>Intellectual property</h3>
+        <ul>
+          <li><strong>Reused code and designs:</strong> the course protothreads and TFT libraries (credited above, with their license notices kept), the Raspberry Pi Pico SDK, and our own Lab 2 encoder decoder. The 3D-printed mount was designed by our group (Sarayu).</li>
+          <li><strong>Public data:</strong> the HYG star database (CC BY-SA 4.0, credited). The sidereal time and alt/az formulas are standard published formulas.</li>
+          <li><strong>Reverse engineering:</strong> none.</li>
+          <li><strong>Non-disclosure agreements:</strong> none were needed. All parts were bought or borrowed from the lab.</li>
+          <li><strong>Patents:</strong> the closest patent we found, U.S. 7,197,829, covers a laser device that points at celestial objects from a database. Because of that and the existing GoTo systems, we do not think our project has a patent opportunity as it is.</li>
+        </ul>
+      </div>
+
+      <!-- ===================== APPENDICES ===================== -->
+      <hr id="appendices">
+
+      <div style="text-align:center;">
+        <h2>Appendix A: Permissions</h2>
+      </div>
+      <div class="section-body">
+        <p>The group approves this report for inclusion on the course website.</p>
+        <p>The group approves the video for inclusion on the course youtube channel.</p>
+      </div>
+
+      <hr>
+
+      <div style="text-align:center;">
+        <h2>Appendix B: Code Listings</h2>
+      </div>
+      <div class="section-body">
+                <h4>TFT_PIO.c (Pico firmware)</h4>
+<pre class="code">//Final Project - Laser Pointer
+
+
+
+#include <stdio.h> //The standard C library
+#include <stdlib.h> //C stdlib
+#include <string.h>
+#include "pico/stdlib.h" //Standard library for Pico
+#include <math.h> //The standard math library
+#include "hardware/gpio.h" //The hardware GPIO library
+#include "pico/time.h" //The pico time library
+#include "hardware/irq.h" //The hardware interrupt library
+#include "hardware/pwm.h" //The hardware PWM library
+#include "hardware/pio.h" //The hardware PIO library
+#include "TFTMaster.h" //The TFT Master library
+#include "hardware/uart.h" //The hardware UART library (for the GPS)
+#include "hardware/i2c.h" //The hardware I2C library (for the IMU)
+// Include protothreads
+#include "pt_cornell_rp2040_v1_4.h"
+
+//rotary encoder pins
+#define ROTARY_A_PIN 14
+#define ROTARY_B_PIN 15
+#define ROTARY_SW_PIN 13
+#define BUTTON_DEBOUNCE_US 200000 // ignore button presses within 200 ms of the last one
+#define ENC_DEBOUNCE_US 4000
+
+//GPS pins (UART1)
+#define GPS_UART  uart1
+#define GPS_TX    4     
+#define GPS_RX    5     
+#define GPS_BAUD  9600  
+
+//Motor 1 driver pins
+#define M1_AIN1 6
+#define M1_AIN2 7
+#define M1_PWMA 8
+#define M1_BIN1 9
+#define M1_BIN2 10
+#define M1_PWMB 11
+
+//Motor 2 driver pins
+#define M2_AIN1 12
+#define M2_AIN2 21
+#define M2_PWMA 22
+#define M2_BIN1 26
+#define M2_BIN2 27
+#define M2_PWMB 28
+
+#define STEPS_PER_REV 200   
+#define DEG_PER_STEP 1.8 
+#define HOME_TOL_DEG 2.0f // within two degrees 
+
+//IMU pins (on I2C1)
+#define IMU_I2C   i2c1
+#define IMU_SDA   2      
+#define IMU_SCL   3     
+#define ACCEL_ADDRESS    0x19   
+#define COMPASS_ADDRESS  0x1E   
+#define DECLINATION -11.55f   // Ithaca's declination from NOAA (west = negative)
+
+//Laser pins
+#define LASER_PIN 2            
+#define LASER_BUTTON_PIN 3     
+
+static float tilt_forward_back;   // degrees, 0 = flat
+static float tilt_side;           // degrees, 0 = flat
+static float facing_direction;    // degrees, 0 = north, 90 = east, 180 = south, 270 = west
+
+volatile int star_sel_index = -1; 
+volatile int star_hover_index = 0; 
+
+char title_text[] = "Star Directory";
+#define MAX_STARS 64    
+#define NAME_LEN  16    
+static char star_names[MAX_STARS][NAME_LEN]; 
+static int star_window_start = 0; 
+volatile int num_stars = 0;              
+volatile bool list_changed = true;       
+
+static float target_altitude; 
+static float target_azimuth; 
+static float current_altitude = 0;
+static float current_azimuth = 0;
+
+static float pending_alt, pending_az; 
+
+volatile uint32_t last_button_time = 0; // knob button debounce
+
+// knob decoding 
+static const int8_t enc_table[16] = {
+   0, -1,  1,  0,
+   1,  0,  0, -1,
+  -1,  0,  0,  1,
+   0,  1, -1,  0
+};
+static uint8_t enc_state = 0;
+static int8_t  enc_accum = 0;
+
+volatile bool gps_wanted = false;        // serial thread sets this while the PC is waiting for a GPS fix
+volatile bool gps_fwd_busy = false;      // true while the GPS thread is part-way through forwarding a sentence
+
+static int name_pad = 8; 
+
+volatile bool laser_on = false;               
+volatile uint32_t last_laser_button_time = 0; 
+
+// turn the laser on or off, and remember which
+static void set_laser(bool on)
+{
+  laser_on = on; // remember the state of the laser 
+  gpio_put(LASER_PIN, on);   
+}
+
+// rotary encoder interrupt function.
+void rotary_callback(uint gpio, uint32_t event_mask)
+{
+  if (gpio == LASER_BUTTON_PIN) {
+    uint32_t now = time_us_32(); 
+    if (now - last_laser_button_time > BUTTON_DEBOUNCE_US) {   // ignore bounces within 200 ms
+      set_laser(!laser_on);                                    
+      last_laser_button_time = now;
+    }
+    return;
+  }
+
+  if (gpio == ROTARY_SW_PIN) {
+    uint32_t now = time_us_32();
+    if (num_stars > 0 && now - last_button_time > BUTTON_DEBOUNCE_US) {   // ignore the button until there is a list
+      star_sel_index = star_hover_index;
+      last_button_time = now;
+    }
+    return;
+  }
+
+  // Turning the encoder knob
+  enc_state = ((enc_state << 2) | (gpio_get(ROTARY_A_PIN) << 1) | gpio_get(ROTARY_B_PIN)) & 0x0F; // (A << 1) | B = a number 0-3 for the current A and B 
+  enc_accum += enc_table[enc_state];
+
+  if (enc_accum >= 4) {                 // clockwise
+    enc_accum = 0;
+    if (star_hover_index > 0) star_hover_index--;
+  } else if (enc_accum <= -4) {         // counter-clockwise
+    enc_accum = 0;
+    if (star_hover_index < num_stars - 1) star_hover_index++;
+  }
+}
+
+// remove trailing CR / LF / spaces from a string
+static void trim_line(char *s)
+{
+  int n = strlen(s);
+  while (n > 0 && (s[n-1] == '\r' || s[n-1] == '\n' || s[n-1] == ' ')) s[--n] = '\0';
+}
+
+// tft display helper function
+static void draw_row(int i, bool highlighted)
+{
+  // skips rows that aren't real stars or aren't on screen 
+  if (i < 0 || i >= num_stars) return;                               
+  if (i < star_window_start || i > star_window_start + 7) return;    
+
+  short y = 45 + 35 * (i - star_window_start); 
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%-*s", name_pad, star_names[i]); 
+
+  // Highlighted rows are blue on white. Normal rows are white on black.
+  tft_setCursor(10, y);
+  if (highlighted) tft_setTextColor2(ILI9340_BLUE, ILI9340_WHITE);
+  else             tft_setTextColor2(ILI9340_WHITE, ILI9340_BLACK);
+  tft_writeString(buf);
+}
+
+// tft helper: wipe everything under the title bar and draw the list (or a waiting message)
+static void draw_list(void)
+{
+  // Sets name_pad to the longest name (8–15)
+  name_pad = 8; 
+  for (int i = 0; i < num_stars; i++) {
+    int len = strlen(star_names[i]);
+    if (len > name_pad) name_pad = len;
+  }
+  if (name_pad > 15) name_pad = 15;
+  
+  //Clears everything under the title
+  tft_fillRect(0, 36, 240, 284, ILI9340_BLACK);
+  star_window_start = 0;
+
+  // With no stars, writes "Waiting for GPS"
+  if (num_stars == 0) {
+    tft_setCursor(10, 60);
+    tft_setTextColor2(ILI9340_WHITE, ILI9340_BLACK);
+    tft_writeString("Waiting for GPS");
+    return;
+  }
+
+  // Otherwise draws up to 8 rows with divider lines.
+  int rows = (num_stars < 8) ? num_stars : 8;      
+  for (int i = 0; i < rows; i++) {
+    tft_drawFastHLine(0, 45 + 35 * i + 25, 240, ILI9340_WHITE);
+    tft_drawFastHLine(0, 45 + 35 * i + 26, 240, ILI9340_WHITE);
+  }
+  for (int i = 0; i < rows; i++) draw_row(i, false);
+}
+
+
+static void clean_name(char *dst, const char *src)
+{
+  int j = 0;
+  for (int i = 0; src[i] && j < NAME_LEN - 1; i++) {
+    if (src[i] < 32 || src[i] > 126) continue;     // drop control characters
+    if (j == 0 && src[i] == ' ') continue;         // drop leading spaces
+    dst[j++] = src[i];
+  }
+  dst[j] = '\0';
+}
+
+// tft display drawing thread
+static PT_THREAD (protothread_tftdisplay(struct pt *pt))
+{
+  PT_BEGIN(pt);
+  static int drawn_index = -1;
+
+  tft_fillScreen(ILI9340_BLACK);
+  tft_setCursor(35, 10);
+  tft_setTextSize(2);
+  tft_setTextColor(ILI9340_BLUE);
+  tft_writeString(title_text);
+  tft_fillRect(0, 30, 240, 5, ILI9340_BLUE);
+
+  while (1) {
+    if (list_changed) {
+      list_changed = false;
+      draw_list();
+      drawn_index = -1;
+    }
+
+    if (star_hover_index > (star_window_start + 7)){
+      star_window_start++;
+      for (int i = star_window_start; i <= star_window_start + 7; i++){
+        draw_row(i, false);
+      }
+    }
+    else if (star_hover_index < star_window_start){
+      star_window_start--;
+      for (int i = star_window_start; i <= (star_window_start + 7); i++){
+        draw_row(i, false);
+      }
+    }
+
+    if (num_stars > 0 && star_hover_index != drawn_index) {
+      if (drawn_index >= 0) draw_row(drawn_index, false);
+      draw_row(star_hover_index, true);
+      drawn_index = star_hover_index;
+    }
+    PT_YIELD_usec(10000);
+  }
+  PT_END(pt);
+}
+
+// GPS thread: drains the GPS UART. While gps_wanted is set it forwards whole
+// NMEA sentences to the serial port for the PC.
+static PT_THREAD (protothread_gps(struct pt *pt))
+{
+  PT_BEGIN(pt);
+  while (1) {
+    while (uart_is_readable(GPS_UART)) { 
+      char c = uart_getc(GPS_UART); 
+      // only start forwarding at the beginning of a sentence ('$')
+      if (!gps_fwd_busy && gps_wanted && c == '$') gps_fwd_busy = true;
+      if (gps_fwd_busy) {
+        putchar(c); // send to the laptop 
+        if (c == '\n') gps_fwd_busy = false; 
+      }
+    }
+    PT_YIELD_usec(1000); 
+  }
+  PT_END(pt);
+}
+
+static bool at_home(void)
+{
+  float az_err = (current_azimuth > 180.0f) ? (360.0f - current_azimuth) : current_azimuth;
+  return fabsf(current_altitude) < HOME_TOL_DEG && az_err < HOME_TOL_DEG;
+}
+
+// true when both motors have stopped at the star (within one step)
+static bool at_target(void)
+{
+  float az_err = fabsf(current_azimuth - target_azimuth);
+  if (az_err > 180.0f) az_err = 360.0f - az_err;   
+  return fabsf(current_altitude - target_altitude) < DEG_PER_STEP && az_err < DEG_PER_STEP;
+}
+
+static PT_THREAD (protothread_serial(struct pt *pt))
+{
+  PT_BEGIN(pt);
+  static float alt, az;
+  static int n, k;
+
+  PT_YIELD_usec(5000000);
+
+  while (1)
+  {
+    if (num_stars == 0){
+      sprintf(pt_serial_out_buffer, "LIST\n");
+      serial_write;
+      gps_wanted = true;
+      serial_read;
+      gps_wanted = false;
+      while (gps_fwd_busy){
+        PT_YIELD_usec(1000);
+      }
+
+      n = atoi(pt_serial_in_buffer);
+      if (n > MAX_STARS){
+        n = MAX_STARS;
+      }
+
+      for (k = 0; k < n; k++){
+        sprintf(pt_serial_out_buffer, "NAME %d\n", k);
+        serial_write;
+        serial_read;
+        clean_name(star_names[k], pt_serial_in_buffer);
+      }
+
+      if (n > 0){
+        star_hover_index = 0;
+        star_sel_index = -1;
+        num_stars = n;
+        list_changed = true;
+      }
+      else {
+        PT_YIELD_usec(2000000);
+      }
+    }
+    else if (star_sel_index != -1){
+      sprintf(pt_serial_out_buffer, "GO %s\n", star_names[star_sel_index]);
+      serial_write;
+      gps_wanted = true;
+      serial_read;
+      gps_wanted = false;
+      while(gps_fwd_busy){
+        PT_YIELD_usec(1000);
+      }
+      if (sscanf(pt_serial_in_buffer, "%f, %f", &alt, &az) == 2){
+        pending_alt = alt;
+        pending_az = az;
+
+        set_laser(false);                 // automatic: laser off while moving
+
+        target_altitude = 0.0f;           // go home first
+        target_azimuth = 0.0f;
+        while(!at_home()){
+          PT_YIELD_usec(50000);
+        }
+
+        target_altitude = pending_alt;    // then go to the star
+        target_azimuth = pending_az;
+        while(!at_target()){
+          PT_YIELD_usec(50000);           // wait until both motors arrive
+        }
+
+        set_laser(true);                  // automatic: laser on at the star
+      }
+      star_sel_index = -1;
+    }
+    PT_YIELD_usec(10000);
+  }
+  PT_END(pt);
+}
+
+// Full-step pattern: which way current flows in coil A and coil B for each of the 4 steps
+// each row = {AIN1, AIN2, BIN1, BIN2}
+static const int step_pattern[4][4] = {
+  {1, 0, 1, 0},
+  {0, 1, 1, 0},
+  {0, 1, 0, 1},
+  {1, 0, 0, 1}
+};
+
+static void motor1_step(int s)      // set the coils for step s (0 to 3)
+{
+  gpio_put(M1_AIN1, step_pattern[s][0]);
+  gpio_put(M1_AIN2, step_pattern[s][1]);
+  gpio_put(M1_BIN1, step_pattern[s][2]);
+  gpio_put(M1_BIN2, step_pattern[s][3]);
+}
+
+static void motor2_step(int s)
+{
+  gpio_put(M2_AIN1, step_pattern[s][0]);
+  gpio_put(M2_AIN2, step_pattern[s][1]);
+  gpio_put(M2_BIN1, step_pattern[s][2]);
+  gpio_put(M2_BIN2, step_pattern[s][3]); 
+}
+
+static void motor1_off(void)        // turn off both coils so the motor doesn't heat up
+{
+  gpio_put(M1_AIN1, 0);
+  gpio_put(M1_AIN2, 0);
+  gpio_put(M1_BIN1, 0);
+  gpio_put(M1_BIN2, 0);
+}
+
+static void motor2_off(void)        // turn off both coils so the motor doesn't heat up
+{
+  gpio_put(M2_AIN1, 0);
+  gpio_put(M2_AIN2, 0);
+  gpio_put(M2_BIN1, 0);
+  gpio_put(M2_BIN2, 0);
+}
+
+
+static PT_THREAD (protothread_motor1(struct pt *pt))
+{
+  PT_BEGIN(pt);
+  static int s = 0;
+  static float signed_pos = 0.0f;
+  static float tgt;
+
+  while (1) {
+    tgt = (target_azimuth <= 180.0f) ? target_azimuth : (target_azimuth - 360.0f);
+
+    if (signed_pos + DEG_PER_STEP <= tgt) {
+      s = (s + 3) % 4;
+      motor1_step(s);
+      signed_pos += DEG_PER_STEP;
+    }
+    else if (signed_pos - DEG_PER_STEP >= tgt) {
+      s = (s + 1) % 4;
+      motor1_step(s);
+      signed_pos -= DEG_PER_STEP;
+    }
+    else {
+      motor1_off();
+    }
+
+    current_azimuth = (signed_pos < 0.0f) ? (signed_pos + 360.0f) : signed_pos;
+
+    PT_YIELD_usec(10000);
+  }
+
+  PT_END(pt);
+}
+
+static PT_THREAD (protothread_motor2(struct pt *pt))
+{
+  PT_BEGIN(pt);
+  static int s = 0;
+  
+  while(1){
+    if (current_altitude + DEG_PER_STEP <= target_altitude){
+      s = (s + 3) % 4;
+      motor2_step(s);
+      current_altitude += DEG_PER_STEP; 
+    }
+    else if(current_altitude - DEG_PER_STEP >= target_altitude){
+      s = (s + 1) % 4;
+      motor2_step(s);
+      current_altitude -= DEG_PER_STEP;
+    }
+    else{
+      motor2_off();
+    }
+    PT_YIELD_usec(10000);
+  }
+  PT_END(pt);
+}
+
+// IMU
+// send one setting to the IMU (which part, which setting, what value)
+static void imu_send_setting(uint8_t address, uint8_t reg, uint8_t value)
+{
+  uint8_t buf[2] = {reg, value};                       
+  i2c_write_blocking(IMU_I2C, address, buf, 2, false); 
+}
+
+// read n numbers from the IMU, starting at one spot. returns false if the I2C transfer failed
+static bool imu_get_values(uint8_t address, uint8_t reg, uint8_t *data, int n)
+{
+  if (i2c_write_blocking(IMU_I2C, address, &reg, 1, true) != 1) return false;   
+  if (i2c_read_blocking(IMU_I2C, address, data, n, false) != n) return false;   
+  return true;
+}
+
+// set up the I2C pins and turn the IMU on
+static void imu_init(void)
+{
+  i2c_init(IMU_I2C, 400 * 1000);                   // start I2C at 400 kHz
+  gpio_set_function(IMU_SDA, GPIO_FUNC_I2C);       // GP2 = I2C data
+  gpio_set_function(IMU_SCL, GPIO_FUNC_I2C);       // GP3 = I2C clock
+  gpio_pull_up(IMU_SDA);                           // harmless if the breakout already has pull-ups
+  gpio_pull_up(IMU_SCL);
+  sleep_ms(20);                                    // let the sensor finish booting
+
+  imu_send_setting(ACCEL_ADDRESS, 0x20, 0x57);     // CTRL_REG1_A: 100 Hz, normal mode, XYZ on
+  imu_send_setting(ACCEL_ADDRESS, 0x23, 0x80);     // CTRL_REG4_A: BDU on
+  imu_send_setting(COMPASS_ADDRESS, 0x60, 0x8C);   // CFG_REG_A_M: temp comp, 100 Hz, continuous
+  imu_send_setting(COMPASS_ADDRESS, 0x61, 0x01);   // CFG_REG_B_M: low-pass filter on
+  imu_send_setting(COMPASS_ADDRESS, 0x62, 0x10);   // CFG_REG_C_M: BDU on
+}
+
+// IMU thread: checks the IMU is connected, then prints tilt and direction twice a second
+static PT_THREAD (protothread_imu(struct pt *pt))
+{
+  PT_BEGIN(pt);
+  static uint8_t d[6];   
+
+  PT_YIELD_usec(3000000);   
+
+
+  imu_get_values(ACCEL_ADDRESS, 0x0F, d, 1);
+  imu_get_values(COMPASS_ADDRESS, 0x4F, d + 1, 1);
+  if (d[0] == 0x33 && d[1] == 0x40) printf("IMU connected\n");
+  else                              printf("IMU not connected\n");
+
+  while (1) {
+    imu_get_values(ACCEL_ADDRESS, 0x28 | 0x80, d, 6);
+
+
+    int16_t ax = d[0] | (d[1] << 8);  
+    int16_t ay = d[2] | (d[3] << 8);  
+    int16_t az = d[4] | (d[5] << 8);   
+
+    imu_get_values(COMPASS_ADDRESS, 0x68, d, 6);
+
+
+    int16_t mx = d[0] | (d[1] << 8);  
+    int16_t my = d[2] | (d[3] << 8);  
+    int16_t mz = d[4] | (d[5] << 8);   
+
+    printf("Accel X: %d  Y: %d  Z: %d  |  Compass X: %d  Y: %d  Z: %d\n",
+           ax, ay, az, mx, my, mz);
+
+    PT_YIELD_usec(500000);   
+  }
+  PT_END(pt);
+}
+
+
+static bool read_compass(int16_t *cy, int16_t *cz)
+{
+  uint8_t d[4];
+  for (int i = 0; i < 4; i++) {
+    if (!imu_get_values(COMPASS_ADDRESS, 0x6A + i, &d[i], 1)) return false;   
+  }
+  *cy = (int16_t)((d[1] << 8) | d[0]);
+  *cz = (int16_t)((d[3] << 8) | d[2]);
+  return true;
+}
+
+// HAND TEST: turn the base by hand to calibrate, then it prints the direction the laser faces
+static PT_THREAD (protothread_compass_test(struct pt *pt))
+{
+  PT_BEGIN(pt);
+  static int i, got;
+  static int16_t cy, cz;
+  static int16_t min_y = 32767, max_y = -32768, min_z = 32767, max_z = -32768;
+  static float center_y, center_z, size_y, size_z;
+  static int32_t sum_y, sum_z;
+  static float avg_y, avg_z, facing;
+
+  PT_YIELD_usec(3000000);   
+  printf("Turn the base slowly, level, for one full circle (20 seconds)...\n");
+
+  // 1. calibration: record smallest and biggest compass Y and Z while you turn it
+  for (i = 0; i < 400; i++) {            // 400 readings x 50 ms = 20 seconds
+    if (read_compass(&cy, &cz)) {        
+      if (cy < min_y) min_y = cy;
+      if (cy > max_y) max_y = cy;
+      if (cz < min_z) min_z = cz;
+      if (cz > max_z) max_z = cz;
+    }
+    PT_YIELD_usec(50000);
+  }
+  center_y = (max_y + min_y) / 2.0f;  size_y = (max_y - min_y) / 2.0f;
+  center_z = (max_z + min_z) / 2.0f;  size_z = (max_z - min_z) / 2.0f;
+  printf("Calibration done. Y: %d..%d  Z: %d..%d\n", min_y, max_y, min_z, max_z);
+  printf("Point the laser and compare with your phone.\n");
+
+  // 2. print the direction the laser faces, about twice a second
+  while (1) {
+    sum_y = 0; sum_z = 0; got = 0;
+    for (i = 0; i < 8; i++) {            // average 8 samples, 20 ms apart
+      if (read_compass(&cy, &cz)) { sum_y += cy; sum_z += cz; got++; }
+      PT_YIELD_usec(20000);
+    }
+    if (got > 0) {
+      avg_y = (float)sum_y / got;
+      avg_z = (float)sum_z / got;
+      facing = atan2f((avg_y - center_y) / size_y, -(avg_z - center_z) / size_z) * 180.0f / M_PI + DECLINATION;
+      if (facing < 0)       facing += 360.0f;
+      if (facing >= 360.0f) facing -= 360.0f;
+      printf("Facing: %.1f   (raw Y %.0f  Z %.0f, %d/8 good)\n", facing, avg_y, avg_z, got);
+    } else {
+      printf("Compass read failed (check wiring)\n");
+    }
+    PT_YIELD_usec(300000);
+  }
+  PT_END(pt);
+}
+
+
+static PT_THREAD (protothread_motor_test(struct pt *pt))
+{
+  PT_BEGIN(pt);
+  while (1) {
+    target_azimuth = 90.0f;      
+    target_altitude = 90.0f;
+    PT_YIELD_usec(3000000);      
+    target_azimuth = 0.0f;       
+    target_altitude = 0.0f;
+    PT_YIELD_usec(3000000);      
+  }
+  PT_END(pt);
+}
+
+int main(){ 
+  int i, j; 
+  unsigned short col, count = 0; 
+  stdio_init_all(); 
+
+  // Initialize the GPIO
+  gpio_init(ROTARY_A_PIN);
+  gpio_set_dir(ROTARY_A_PIN, GPIO_IN);
+  gpio_pull_up(ROTARY_A_PIN);
+
+  gpio_init(ROTARY_B_PIN);
+  gpio_set_dir(ROTARY_B_PIN, GPIO_IN);
+  gpio_pull_up(ROTARY_B_PIN);
+
+  gpio_init(ROTARY_SW_PIN);
+  gpio_set_dir(ROTARY_SW_PIN, GPIO_IN);
+  gpio_pull_up(ROTARY_SW_PIN);
+
+  // capture the starting A/B state BEFORE enabling interrupts
+  enc_state = (gpio_get(ROTARY_A_PIN) << 1) | gpio_get(ROTARY_B_PIN);
+
+  // quadrature: interrupt on both edges of both pins
+  gpio_set_irq_enabled_with_callback(ROTARY_A_PIN, GPIO_IRQ_EDGE_FALL | GPIO_IRQ_EDGE_RISE, true, &rotary_callback);
+  gpio_set_irq_enabled(ROTARY_B_PIN, GPIO_IRQ_EDGE_FALL | GPIO_IRQ_EDGE_RISE, true);
+
+  gpio_set_irq_enabled(ROTARY_SW_PIN, GPIO_IRQ_EDGE_FALL, true);
+
+  // laser output pin
+  gpio_init(LASER_PIN);
+  gpio_set_dir(LASER_PIN, GPIO_OUT);
+  set_laser(false);                                   
+
+  // laser button: input with pull-up, interrupt when pressed
+  gpio_init(LASER_BUTTON_PIN);
+  gpio_set_dir(LASER_BUTTON_PIN, GPIO_IN);
+  gpio_pull_up(LASER_BUTTON_PIN);
+  gpio_set_irq_enabled(LASER_BUTTON_PIN, GPIO_IRQ_EDGE_FALL, true);
+
+  tft_init_hw(); //Initialize the hardware for the TFT
+  tft_begin(); //Initialize the TFT
+  tft_setRotation(0); //Set TFT rotation
+
+  // set up UART1 for the GPS
+  uart_init(GPS_UART, GPS_BAUD);
+  gpio_set_function(GPS_TX, GPIO_FUNC_UART);
+  gpio_set_function(GPS_RX, GPIO_FUNC_UART);
+
+    // set up motor 1 pins as outputs
+  const uint m1_pins[] = {M1_AIN1, M1_AIN2, M1_PWMA, M1_BIN1, M1_BIN2, M1_PWMB};
+  for (int k = 0; k < 6; k++) {
+    gpio_init(m1_pins[k]);
+    gpio_set_dir(m1_pins[k], GPIO_OUT);
+  }
+  const uint m2_pins[] = {M2_AIN1, M2_AIN2, M2_PWMA, M2_BIN1, M2_BIN2, M2_PWMB};
+  for (int k = 0; k < 6; k++) {
+    gpio_init(m2_pins[k]);
+    gpio_set_dir(m2_pins[k], GPIO_OUT);
+  }
+  gpio_put(M1_PWMA, 1);  
+  gpio_put(M1_PWMB, 1);   
+  motor1_off();
+  gpio_put(M2_PWMA, 1);
+  gpio_put(M2_PWMB, 1);
+  motor2_off();
+  //imu_init();
+
+  
+  pt_add_thread(protothread_tftdisplay);
+  pt_add_thread(protothread_gps);
+  pt_add_thread(protothread_motor1);
+  pt_add_thread(protothread_motor2);
+  //pt_add_thread(protothread_motor_test);
+  pt_add_thread(protothread_serial);
+  //pt_add_thread(protothread_imu);
+  //pt_add_thread(protothread_compass_test);
+
+  pt_schedule_start;
+}
+</pre>
+        <h4>sky_test.py (laptop)</h4>
+<pre class="code"> # sky_test.py - star pointer: PC side
+#
+# Protocol (one text line per message, 115200 baud):
+#   Pico -> "LIST"      PC waits for a GPS fix, picks the 10 brightest stars that are
+#                       above MIN_ALT right now, replies with how many ("10", or "0" if no fix)
+#   Pico -> "NAME k"    PC replies with the name of star k (0 = brightest)
+#   Pico -> "GO <name>" PC waits for a fix, replies "alt, az" (or "ERR")
+#
+# While a request is pending the Pico also forwards raw GPS NMEA lines ("$GPRMC,...").
+# Anything we don't recognise is ignored and never answered, so a stray line can't
+# leave an extra reply sitting in the Pico's buffer.
+
+import csv, gzip, math, time
+from datetime import datetime, timezone
+import serial   
+
+PORT = "COM3"       
+BAUD = 115200
+MAX_MAG = 6.0        
+MIN_ALT = 10         
+TOP_N = 10           
+FIX_TIMEOUT = 15     
+FALLBACK = None      
+
+# star catalog
+catalog = []  
+
+
+with gzip.open('hygdata_v42.csv.gz', 'rt', encoding='utf-8') as f:
+    for row in csv.DictReader(f):
+        # skip the Sun (it's in the catalog as "Sol")
+        if row['proper'] == 'Sol':
+            continue
+        # skip companion stars: if this star belongs to a group and isn't the main one,
+        # skip it so one point of light isn't listed twice
+        if row['comp_primary'] and row['comp_primary'] != row['id']:
+            continue
+        # skip stars with no brightness, or too faint to see by eye (magnitude over 6)
+        if not row['mag'] or float(row['mag']) > MAX_MAG:
+            continue
+        # pick the best name available
+        if row['proper']: 
+            name = row['proper']
+        elif row['bayer']: 
+            name = row['bayer'] + ' ' + row['con']
+        else: 
+            name = 'HIP ' + row['hip']
+        # save the 4 things we need; the CSV stores everything as text, so float() turns it into numbers
+        catalog.append((name, float(row['ra']), float(row['dec']), float(row['mag'])))
+
+catalog.sort(key=lambda s: s[3])        # # sort by magnitude (s[3]), so the brightest star is first 
+stars = {} 
+for s in catalog:
+    stars.setdefault(s[0].lower(), s)   
+
+top_list = []   
+
+#astronomy
+def altaz(ra_hours, dec_deg, lat_deg, lon_deg, when):
+    # ra_hours: the star's right ascension from the catalog (0–24 hours)
+    # dec_deg:  the star's declination from the catalog (−90 to +90 degrees)
+    # lat_deg, lon_deg: our latitude and longitude from the GPS (west longitude is negative)
+
+    jd = when.timestamp() / 86400.0 + 2440587.5
+
+    gmst = (280.46061837 + 360.98564736629 * (jd - 2451545.0)) % 360
+
+    lst = (gmst + lon_deg) % 360
+
+    ha = math.radians((lst - ra_hours * 15) % 360)
+
+    dec, lat = math.radians(dec_deg), math.radians(lat_deg)
+
+    alt = math.asin(math.sin(dec)*math.sin(lat) + math.cos(dec)*math.cos(lat)*math.cos(ha))
+
+    az = math.atan2(-math.cos(dec)*math.sin(ha),
+                    math.sin(dec)*math.cos(lat) - math.cos(dec)*math.sin(lat)*math.cos(ha))
+
+    return math.degrees(alt), math.degrees(az) % 360
+
+# GPS (NMEA)
+def nmea_ok(line):
+    """True if the line is '$....*HH' and the XOR checksum matches."""
+    if not line.startswith('$') or '*' not in line:
+        return False
+    body, _, chk = line[1:].partition('*')
+    calc = 0
+    for ch in body:
+        calc ^= ord(ch)
+    try:
+        return calc == int(chk[:2], 16)
+    except ValueError:
+        return False
+
+def parse_rmc(line):
+    """Return (lat, lon, utc_datetime) from a valid RMC sentence with a fix, else None.
+    Works for $GPRMC and $GNRMC. Corrupted or no-fix sentences return None."""
+    if not nmea_ok(line):
+        return None
+    f = line[1:line.index('*')].split(',')
+    if len(f) < 10 or f[0][2:] != 'RMC' or f[2] != 'A':   # 'A' = valid fix, 'V' = void
+        return None
+    try:
+        lat = int(f[3][:2]) + float(f[3][2:]) / 60          # ddmm.mmmmm
+        lon = int(f[5][:3]) + float(f[5][3:]) / 60          # dddmm.mmmmm
+        when = datetime.strptime(f[9] + f[1][:6], "%d%m%y%H%M%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    if f[4] == 'S':
+        lat = -lat
+    if f[6] == 'W':
+        lon = -lon
+    return lat, lon, when
+
+# serial helpers
+def read_line(ser):
+    return ser.readline().decode('ascii', errors='ignore').strip()
+
+def reply(ser, text):
+    print("  ->", text)
+    ser.write((text + "\r\n").encode('ascii', errors='replace'))
+
+def wait_for_fix(ser):
+    deadline = time.time() + FIX_TIMEOUT
+    seen = good = 0          # diagnostics: what actually arrived while we waited
+    status = None            # last RMC status seen: A = fix, V = no fix
+    while time.time() < deadline:
+        line = read_line(ser)
+        if line:
+            seen += 1
+            if nmea_ok(line):
+                good += 1
+                f = line[1:line.index('*')].split(',')
+                if f[0][2:] == 'RMC' and len(f) > 2:
+                    status = f[2] or '-'
+        fix = parse_rmc(line)
+        if fix:
+            return fix
+    print(f"  timed out: {seen} lines received, {good} with a valid checksum, last RMC status: {status}")
+    return None
+
+def get_location(ser):
+
+    fix = wait_for_fix(ser)
+    if fix:
+        lat, lon, when = fix
+        print(f"  GPS fix: {lat:.5f}, {lon:.5f}  {when:%Y-%m-%d %H:%M:%S} UTC")
+        return fix
+    if FALLBACK:
+        print("  no GPS fix, using fallback location and laptop clock")
+        return FALLBACK[0], FALLBACK[1], datetime.now(timezone.utc)
+    print("  no GPS fix")
+    return None
+
+
+def handle_list(ser):
+
+    global top_list
+    print("Request: star list")
+    loc = get_location(ser)
+    if loc is None:
+        reply(ser, "0")           # Pico retries in a couple of seconds
+        return
+    lat, lon, when = loc
+    top_list = []
+    for s in catalog:             # already sorted brightest first
+        alt, az = altaz(s[1], s[2], lat, lon, when)
+        if alt > MIN_ALT:
+            top_list.append(s)
+            print(f"  {len(top_list):2d}. {s[0]:16s} mag={s[3]:5.2f}  alt={alt:5.1f}  az={az:5.1f}")
+            if len(top_list) == TOP_N:
+                break
+    reply(ser, str(len(top_list)))
+
+def handle_name(ser, arg):
+    try:
+        k = int(arg)
+        if not 0 <= k < len(top_list):
+            raise ValueError
+    except ValueError:
+        reply(ser, "ERR")
+        return
+    reply(ser, top_list[k][0])
+
+def handle_go(ser, requested):
+    print("Request:", requested)
+    star = stars.get(requested.lower())
+    if star is None:
+        print("  unknown star")
+        reply(ser, "ERR")
+        return
+    name, ra, dec, mag = star
+
+    loc = get_location(ser)
+    if loc is None:
+        reply(ser, "ERR")
+        return
+    lat, lon, when = loc
+
+    alt, az = altaz(ra, dec, lat, lon, when)
+    print(f"  {name}: alt={alt:.1f} az={az:.1f}")
+    if alt < MIN_ALT:
+        print("  below the minimum altitude")
+        reply(ser, "ERR")
+        return
+    reply(ser, f"{alt:.2f}, {az:.2f}")
+
+# main
+def open_port():
+    while True:
+        try:
+            s = serial.Serial(PORT, BAUD, timeout=1)
+            s.reset_input_buffer()
+            return s
+        except (serial.SerialException, OSError):
+            time.sleep(0.5)
+
+def main():
+    print(f"{len(stars)} stars loaded.")
+    ser = None
+    while True:
+        try:
+            if ser is None:
+                print(f"Waiting for {PORT}...")
+                ser = open_port()
+                print("Connected.")
+            line = read_line(ser)
+            if line == "LIST":
+                handle_list(ser)
+            elif line.startswith("NAME "):
+                handle_name(ser, line[5:])
+            elif line.startswith("GO "):
+                handle_go(ser, line[3:].strip())
+            elif line and not line.startswith('$'):
+                print("  (ignored unrecognised line:", repr(line), ")")   
+        except (serial.SerialException, OSError):
+            print("Serial port lost (Pico reset or unplugged). Reconnecting...")
+            try:
+                ser.close()
+            except Exception:
+                pass
+            ser = None
+
+if __name__ == "__main__":
+    main()</pre>
+        <h4>CMakeLists.txt</h4>
+<pre class="code"># == DO NOT EDIT THE FOLLOWING LINES for the Raspberry Pi Pico VS Code Extension to work ==
+if(WIN32)
+    set(USERHOME $ENV{USERPROFILE})
+else()
+    set(USERHOME $ENV{HOME})
+endif()
+set(sdkVersion 2.3.1)
+set(toolchainVersion 15_2_Rel1)
+set(picotoolVersion 2.3.1)
+set(picoVscode ${USERHOME}/.pico-sdk/cmake/pico-vscode.cmake)
+if (EXISTS ${picoVscode})
+    include(${picoVscode})
+endif()
+# ====================================================================================
+set(PICO_BOARD pico2_w CACHE STRING &quot;Board type&quot;)
+
+cmake_minimum_required(VERSION 3.13)
+
+include(pico_sdk_import.cmake)
+
+project(TFT_PIO)
+
+pico_sdk_init()
+
+add_executable(TFT_PIO)
+
+pico_enable_stdio_usb(TFT_PIO 0)
+pico_enable_stdio_uart(TFT_PIO 1)
+
+pico_generate_pio_header(TFT_PIO ${CMAKE_CURRENT_LIST_DIR}/SPIPIO.pio)
+
+target_sources(TFT_PIO PRIVATE TFT_PIO.c TFTMaster.c glcdfont.c)
+
+target_link_libraries(TFT_PIO PRIVATE pico_stdlib hardware_gpio pico_time hardware_pio hardware_pwm hardware_irq hardware_uart hardware_i2c pico_bootsel_via_double_reset)
+
+pico_add_extra_outputs(TFT_PIO)</pre>
+        <p>The course libraries we used without changes (<code>TFTMaster.c</code>, <code>TFTMaster.h</code>, <code>glcdfont.c</code>, <code>SPIPIO.pio</code>, <code>pt_cornell_rp2040_v1_4.h</code>) are not reprinted here.</p>
+      </div>
+
+      <hr>
+
+      <div style="text-align:center;">
+        <h2>Appendix C: Schematics</h2>
+      </div>
+      <div class="section-body">
+        <div class="figure-block"><img src="pics/block_diagram.png" class="img-responsive center-block" style="max-width:900px" alt="Block diagram."><p class="caption">Block diagram.</p></div><div class="figure-block"><img src="pics/pin_diagram.png" class="img-responsive center-block" style="max-width:900px" alt="Pico 2 W pin connections."><p class="caption">Pico 2 W pin connections.</p></div><div class="figure-block"><img src="pics/driver_wiring.png" class="img-responsive center-block" style="max-width:850px" alt="TB6612 motor driver wiring (motor 1 / motor 2 pins)."><p class="caption">TB6612 motor driver wiring (motor 1 / motor 2 pins).</p></div><div class="figure-block"><img src="pics/power_laser_circuit.png" class="img-responsive center-block" style="max-width:850px" alt="Power, laser switch (BS170) and laser button."><p class="caption">Power, laser switch (BS170) and laser button.</p></div>
+      </div>
+
+      <hr>
+
+      <div class="row" style="text-align:center;">
+        <h2>Appendix D: Work Distribution</h2>
+        <div class="section-body">
+          <p><strong>Farah (ffa3)</strong> was responsible for the laptop software, including <code>sky_test.py</code> (written with Nick), which loads the HYG star catalog, reads the location and time from the GPS, and computes the altitude and azimuth of each star. Additional contributions included testing the GPS module, reading the IMU and calibrating the compass, and implementing the automatic laser control, which turns the laser off while the mount moves and on once it reaches the star. Farah also rebuilt and debugged the circuit after the 12 V accident, which is how the damaged Pico pin (GP12) and the damaged motor driver were found and replaced.</p>
+          <p><strong>Nick (npg29)</strong> was responsible for most of the Pico firmware: the TFT display and scrolling star list, the rotary encoder used to select a star, the serial communication between the Pico and the laptop, and the motor control that moves both axes to the selected star and returns the mount to its home position before each move. Nick also co-wrote <code>sky_test.py</code> with Farah and helped set up the website.</p>
+          <p><strong>Sarayu (sv488)</strong> was responsible for the mechanical design, which included designing the base plate, motor bracket, and laser holder in CAD, 3D printing the parts, and assembling the mount. Also assisted with debugging.</p>
+          <p>All three members contributed to wiring, system integration, testing, and the final demonstration.</p>
+        </div>
+      </div>
+
+      <hr>
+
+      <div style="font-size:18px">
+        <h2>Parts List</h2>
+                <ul>
+          <li>Raspberry Pi Pico 2 W (RP2350)</li>
+          <li>NEO-6M GPS module</li>
+          <li>2 &times; <a href="https://www.adafruit.com/product/324">stepper motor (Adafruit 324)</a></li>
+          <li>2 &times; <a href="https://www.adafruit.com/product/2448">TB6612 motor driver (Adafruit 2448)</a></li>
+          <li><a href="https://www.adafruit.com/product/1054">Laser module (Adafruit 1054)</a></li>
+          <li>SparkFun rotary encoder with push button</li>
+          <li>2.2-inch TFT display (ILI9340), from the course lab</li>
+          <li>BS170 N-channel MOSFET, 100 &Omega; and 100 k&Omega; resistors, push button</li>
+          <li>USB-to-serial cable</li>
+          <li>8 &times; AA batteries in two 4-cell holders</li>
+          <li>3D-printed two-axis mount, breadboard and jumper wires</li>
+        </ul>
+      </div>
+
+      <hr>
+
+      <div style="font-size:18px">
+        <h2>References</h2>
+        
+        <ul>
+          <li><a href="https://www.adafruit.com/product/324">Adafruit stepper motor (product 324)</a></li>
+          <li><a href="https://www.adafruit.com/product/2448">Adafruit TB6612 motor driver (product 2448)</a></li>
+          <li><a href="https://www.adafruit.com/product/1054">Adafruit laser module (product 1054)</a></li>
+          <li><a href="https://astronexus.com/hyg">HYG star database v4.2</a> (CC BY-SA 4.0)</li>
+          <li><a href="https://raspberry.tips/en/raspberrypi-tutorials/raspberry-pi-gps-module-positioning-navigation">NEO-6M GPS module tutorial we followed</a></li>
+          <li><a href="https://www.adafruit.com/product/4413">Adafruit LSM303AGR accelerometer + magnetometer (product 4413)</a></li>
+          <li>Julian date, sidereal time, and altitude/azimuth formulas: standard formulas found through Google searches</li>
+          <li><a href="https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf">Raspberry Pi RP2350 datasheet</a></li>
+          <li><a href="https://github.com/raspberrypi/pico-sdk">Raspberry Pi Pico SDK</a></li>
+          <li><a href="https://learn.adafruit.com/adafruit-tb6612-h-bridge-dc-stepper-motor-driver-breakout?view=all">Adafruit TB6612 driver guide</a></li>
+          <li><a href="https://learn.sparkfun.com/tutorials/tb6612fng-hookup-guide">SparkFun TB6612FNG hookup guide (truth table)</a></li>
+          <li><a href="https://learn.adafruit.com/all-about-stepper-motors?view=all">Adafruit, All About Stepper Motors</a></li>
+          <li><a href="https://parthssharma.github.io/Pico/TFTLibrary.html">Course TFT library (Parth Sarthi Sharma)</a></li>
+          <li><a href="https://vanhunteradams.com/Pico/CourseMaterials/Final_Project.html">ECE 4760 final project page (V. Hunter Adams)</a></li>
+          <li><a href="https://patents.google.com/patent/US7197829">U.S. Patent 7,197,829 B2, Laser guided celestial identification device</a></li>
+          <li><a href="https://blog.arduino.cc/?p=14648">Star Track, an Arduino laser star pointer (related project)</a></li>
+          <li><a href="https://www.ngdc.noaa.gov/geomag/calculators/magcalc.shtml">NOAA magnetic declination calculator</a></li>
+          <li>Course protothreads library and TFT driver (ECE4760)</li>
+          <li><a href="http://getbootstrap.com/">Bootstrap</a> (web page template)</li>
+        </ul>
+      </div>
+
+    </div><!-- /.container -->
+
+    <!-- Bootstrap core JavaScript
+    ================================================== -->
+    <!-- Placed at the end of the document so the pages load faster -->
+    <script src="dist/js/jquery_min.js"></script>
+    <script src="dist/js/bootstrap_min.js"></script>
+  </body>
+</html>

@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>midi_training_data.py | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>midi_training_data.py</h1>
+<p class="source-path"><code>intelligence/head/training/midi_training_data.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="midi_training_data.py source"><code data-lang="python">&quot;&quot;&quot;Extract monophonic melody and backing-chord events from the MIDI corpus.&quot;&quot;&quot;
+
+from bisect import bisect_right
+from pathlib import Path
+from statistics import median
+
+from music21 import chord, converter, note
+
+
+TICKS_PER_BEAT = 12
+BEATS_PER_BAR = 4
+MIN_CHORD_NOTES = 2
+
+
+def _to_ticks(value):
+    return max(1, round(float(value) * TICKS_PER_BEAT))
+
+
+def _element_pitches(element):
+    if isinstance(element, chord.Chord):
+        return [int(pitch.midi) for pitch in element.pitches]
+    if isinstance(element, note.Note):
+        return [int(element.pitch.midi)]
+    return []
+
+
+def extract_melody_events(part):
+    &quot;&quot;&quot;Extract the lead part as a single melodic line, inserting rests into gaps.&quot;&quot;&quot;
+    groups = {}
+    for element in part.flatten().notes:
+        pitches = _element_pitches(element)
+        if not pitches:
+            continue
+
+        start_tick = round(float(element.offset) * TICKS_PER_BEAT)
+        duration_ticks = _to_ticks(element.duration.quarterLength)
+        group = groups.setdefault(
+            start_tick,
+            {&quot;pitches&quot;: [], &quot;durations&quot;: []},
+        )
+        group[&quot;pitches&quot;].extend(pitches)
+        group[&quot;durations&quot;].append(duration_ticks)
+
+    starts = sorted(groups)
+    if not starts:
+        raise ValueError(&quot;The lead part contains no pitched events.&quot;)
+
+    events = []
+    cursor_tick = 0
+    previous_pitch = None
+
+    for index, start_tick in enumerate(starts):
+        if start_tick &gt; cursor_tick:
+            events.append({
+                &quot;type&quot;: &quot;rest&quot;,
+                &quot;start&quot;: cursor_tick / TICKS_PER_BEAT,
+                &quot;duration&quot;: (start_tick - cursor_tick) / TICKS_PER_BEAT,
+                &quot;beat_position&quot;: (cursor_tick % (BEATS_PER_BAR * TICKS_PER_BEAT))
+                / TICKS_PER_BEAT,
+                &quot;measure_number&quot;: cursor_tick // (BEATS_PER_BAR * TICKS_PER_BEAT) + 1,
+                &quot;pitch&quot;: None,
+                &quot;interval&quot;: None,
+            })
+
+        next_start = starts[index + 1] if index + 1 &lt; len(starts) else None
+        duration_ticks = round(median(groups[start_tick][&quot;durations&quot;]))
+        if next_start is not None:
+            duration_ticks = min(duration_ticks, next_start - start_tick)
+        duration_ticks = max(1, duration_ticks)
+
+        pitch = max(groups[start_tick][&quot;pitches&quot;])
+        interval = None if previous_pitch is None else pitch - previous_pitch
+        events.append({
+            &quot;type&quot;: &quot;note&quot;,
+            &quot;start&quot;: start_tick / TICKS_PER_BEAT,
+            &quot;duration&quot;: duration_ticks / TICKS_PER_BEAT,
+            &quot;beat_position&quot;: (start_tick % (BEATS_PER_BAR * TICKS_PER_BEAT))
+            / TICKS_PER_BEAT,
+            &quot;measure_number&quot;: start_tick // (BEATS_PER_BAR * TICKS_PER_BEAT) + 1,
+            &quot;pitch&quot;: pitch,
+            &quot;interval&quot;: interval,
+        })
+        cursor_tick = start_tick + duration_ticks
+        previous_pitch = pitch
+
+    return events
+
+
+def extract_chord_events(part):
+    &quot;&quot;&quot;Group simultaneous notes in the backing part into chord attacks.&quot;&quot;&quot;
+    groups = {}
+    for element in part.flatten().notes:
+        pitches = _element_pitches(element)
+        if not pitches:
+            continue
+
+        start_tick = round(float(element.offset) * TICKS_PER_BEAT)
+        group = groups.setdefault(
+            start_tick,
+            {&quot;pitches&quot;: set(), &quot;durations&quot;: []},
+        )
+        group[&quot;pitches&quot;].update(pitches)
+        group[&quot;durations&quot;].append(_to_ticks(element.duration.quarterLength))
+
+    events = []
+    for start_tick in sorted(groups):
+        group = groups[start_tick]
+        pitches = sorted(group[&quot;pitches&quot;])
+        if len(pitches) &lt; MIN_CHORD_NOTES:
+            continue
+
+        events.append({
+            &quot;start&quot;: start_tick / TICKS_PER_BEAT,
+            &quot;duration&quot;: round(median(group[&quot;durations&quot;])) / TICKS_PER_BEAT,
+            &quot;beat_position&quot;: (start_tick % (BEATS_PER_BAR * TICKS_PER_BEAT))
+            / TICKS_PER_BEAT,
+            &quot;measure_number&quot;: start_tick // (BEATS_PER_BAR * TICKS_PER_BEAT) + 1,
+            &quot;pitches&quot;: pitches,
+        })
+
+    if not events:
+        raise ValueError(&quot;The backing part contains no simultaneous chord attacks.&quot;)
+    return events
+
+
+def attach_active_chords(melody_events, chord_events):
+    chord_starts = [float(event[&quot;start&quot;]) for event in chord_events]
+    combined = []
+
+    for event in melody_events:
+        index = bisect_right(chord_starts, float(event[&quot;start&quot;]) + 1e-9) - 1
+        active = None
+        if index &gt;= 0:
+            chord_event = chord_events[index]
+            active = {
+                key: chord_event[key]
+                for key in (&quot;start&quot;, &quot;duration&quot;, &quot;beat_position&quot;, &quot;measure_number&quot;, &quot;pitches&quot;)
+            }
+        combined_event = dict(event)
+        combined_event[&quot;active_chord&quot;] = active
+        combined.append(combined_event)
+
+    return combined
+
+
+def extract_midi_corpus(midi_dir):
+    &quot;&quot;&quot;Return paired melody/chord datasets for every usable MIDI file.&quot;&quot;&quot;
+    midi_dir = Path(midi_dir)
+    midi_files = sorted(
+        list(midi_dir.glob(&quot;*.mid&quot;)) + list(midi_dir.glob(&quot;*.midi&quot;))
+    )
+    if not midi_files:
+        raise FileNotFoundError(f&quot;No MIDI files found in {midi_dir}&quot;)
+
+    combined_choruses = {}
+    chord_choruses = {}
+    failed_files = []
+
+    for midi_path in midi_files:
+        try:
+            score = converter.parse(str(midi_path))
+            parts = list(score.parts)
+            if len(parts) &lt; 2:
+                raise ValueError(
+                    f&quot;Expected a lead part and backing part; found {len(parts)} part(s).&quot;
+                )
+
+            melody = extract_melody_events(parts[0])
+            chords = extract_chord_events(parts[1])
+            combined_choruses[midi_path.name] = attach_active_chords(
+                melody, chords
+            )
+            chord_choruses[midi_path.stem] = chords
+        except Exception as exc:
+            failed_files.append({
+                &quot;file&quot;: midi_path.name,
+                &quot;reason&quot;: f&quot;{type(exc).__name__}: {exc}&quot;,
+            })
+
+    if not combined_choruses:
+        details = &quot;; &quot;.join(
+            f&quot;{item['file']}: {item['reason']}&quot; for item in failed_files
+        )
+        raise RuntimeError(f&quot;No usable MIDI files found in {midi_dir}. {details}&quot;)
+
+    combined_data = {
+        &quot;description&quot;: (
+            &quot;Paired melody and backing chords extracted from MIDI. &quot;
+            &quot;The first part (index 0) is treated as the lead and the &quot;
+            &quot;second part (index 1) as backing harmony; additional parts &quot;
+            &quot;are not used in melody/harmony training.&quot;
+        ),
+        &quot;alignment_rule&quot;: &quot;Most recent backing-chord onset at each melody onset.&quot;,
+        &quot;choruses&quot;: combined_choruses,
+        &quot;failed_files&quot;: failed_files,
+    }
+    chord_data = {
+        &quot;description&quot;: &quot;Simultaneous backing-part MIDI notes grouped into chords.&quot;,
+        &quot;choruses&quot;: chord_choruses,
+        &quot;failed_files&quot;: failed_files,
+    }
+    return combined_data, chord_data
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

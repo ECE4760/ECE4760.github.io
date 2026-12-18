@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>melody_refinement.c | pAI</title>
+<link rel="stylesheet" href="../../../../../../style.css">
+<link rel="stylesheet" href="../../../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>melody_refinement.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/intelligence/generation/melody_refinement.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="melody_refinement.c source"><code data-lang="c">/*
+ * melody_refinement.c
+ *
+ * Harmonic conditioning &amp; final melodic phrase refinement;
+ *
+ * Responsibilities...
+ *  &gt; Regenerate pitches against active harmony &amp; key
+ *  &gt; Preserve original rhythmic event structure
+ *  &gt; Correct unresolved chromatic pitches
+ *  &gt; Preserve valid passing &amp; neighbor tones
+ *  &gt; Maintain melodic continuity between sections
+ *  &gt; Resolve final phrase onto suitable chord tones
+ *
+ * Embedded adaptations...
+ *  &gt; In-place refinement of unique section templates
+ *  &gt; Pitch-class mask comparisons
+ *  &gt; Integer correction &amp; resolution scoring
+ *  &gt; Separate final-section storage
+ *
+ * Dependencies...
+ *  &gt; pitch_generator: conditioned pitch selection
+ *  &gt; chord_progression: active harmonic context
+ *  &gt; tonal_center: musical key mask
+ *
+ * ChatGPT-assisted C translation &amp; embedded adaptation of
+ * melodic refinement in generate_combined_melody.py
+ * 
+ */
+
+#include &quot;melody_refinement.h&quot;
+#include &quot;pitch_generator.h&quot;
+#include &quot;chord_progression.h&quot;
+#include &quot;tonal_center.h&quot;
+
+#include &lt;stddef.h&gt;
+#include &lt;string.h&gt;
+#include &lt;stdlib.h&gt;
+
+#define NC MARKOV_NO_CONTEXT
+#define BEAT MUSIC_TICKS_PER_QUARTER
+
+// ========================================
+// === PITCH-CLASS MEMBERSHIP
+// ========================================
+static bool pitch_in_mask(int pitch, uint16_t mask) {
+    return (mask &amp; (1u &lt;&lt; (pitch % 12))) != 0;
+}
+
+// ========================================
+// === CHROMATIC PASSING / NEIGHBOR TONES
+// ========================================
+static bool valid_chromatic_pitch(
+    int pitch,
+    int previous,
+    int next,
+    uint16_t key_mask
+) {
+    if (previous == NC || next == NC) {
+        return false;
+    }
+
+    if (!pitch_in_mask(previous, key_mask) ||
+        !pitch_in_mask(next, key_mask)) {
+        return false;
+    }
+
+    if (abs(pitch - previous) &gt; 2 ||
+        abs(next - pitch) &gt; 2) {
+        return false;
+    }
+
+    // Passing tone or chromatic neighbor
+    return previous == next ||
+        (previous &lt; pitch &amp;&amp; pitch &lt; next) ||
+        (next &lt; pitch &amp;&amp; pitch &lt; previous);
+}
+
+// ========================================
+// === CORRECT OUTSIDE PITCH
+// ========================================
+// Original Python's lexicographic correction priorities:
+//  &gt; Nearest scale tone
+//  &gt; Prefer chord tone
+//  &gt; Prefer lower pitch on tie
+//  &gt; Preserve previous melodic contour
+//  &gt; Minimize movement from previous pitch
+static uint8_t correct_pitch(
+    int original,
+    int previous,
+    uint16_t key_mask,
+    uint16_t chord_mask
+) {
+    uint32_t best_score = UINT32_MAX;
+    uint8_t best_pitch = (uint8_t)original;
+
+    for (int pitch = MELODY_MIN_PITCH; pitch &lt;= MELODY_MAX_PITCH; pitch++) {
+        if (!pitch_in_mask(pitch, key_mask))  continue;
+    
+        int direction = (previous != NC) ? original - previous : 0;
+        int candidate_direction = (previous != NC)
+                                    ? pitch - previous : 0;
+
+        bool reverses_contour = 
+                (direction != 0) &amp;&amp;
+                (candidate_direction == 0 ||
+                ((direction &gt; 0) != (candidate_direction &gt; 0)));
+
+        // Each higher-priority field dominates all
+        // possible lower-priority fields
+        uint32_t score =
+            (uint32_t)abs(pitch - original) * 1024u +
+            (!pitch_in_mask(pitch, chord_mask)) * 512u +
+            (pitch &gt; original) * 256u +
+            reverses_contour * 128u +
+            (previous != NC ? abs(pitch - previous) : 0);
+
+        if (score &lt; best_score) {
+            best_score = score;
+            best_pitch = (uint8_t)pitch;
+        }
+    }
+
+    return best_pitch;
+}
+
+// ========================================
+// === KEY-AWARE MELODY CORRECTION
+// ========================================
+// Preserve rests, chord tones and resolved chromaticism
+static bool enforce_key(
+    melody_section_t *section,
+    const chord_progression_t *progression,
+    uint32_t offset,
+    uint16_t key_mask
+) {
+    int previous = NC;
+    for (uint16_t i = 0; i &lt; section-&gt;event_count; i++) {
+        melody_event_t *event = &amp;section-&gt;events[i];
+        if (event-&gt;pitch == MELODY_REST) continue;
+
+        const chord_t *chord = chord_at_tick(
+            progression, offset + event-&gt;start_tick
+        );
+        if (!chord) return false;
+
+        if (!pitch_in_mask(event-&gt;pitch, key_mask) &amp;&amp;
+            !pitch_in_mask(event-&gt;pitch, chord-&gt;pitch_mask)) {
+
+            // Find following melodic note, skipping rests
+            int next = NC;
+            for (uint16_t j = i + 1; j &lt; section-&gt;event_count; j++) {
+                if (section-&gt;events[j].pitch != MELODY_REST) {
+                    next = section-&gt;events[j].pitch;
+                    break;
+                }
+            }
+
+            if (!valid_chromatic_pitch(
+                event-&gt;pitch,
+                previous,
+                next,
+                key_mask
+            )) {
+                event-&gt;pitch = correct_pitch(
+                                    event-&gt;pitch,
+                                    previous,
+                                    key_mask,
+                                    chord-&gt;pitch_mask
+                                );
+            }
+        }
+
+        previous = event-&gt;pitch;
+    }
+
+    return true;
+}
+
+// ========================================
+// === SECTION NOTE LOOKUP
+// ========================================
+static int first_note_index(
+    const melody_section_t *section
+) {
+    for (uint16_t i = 0; i &lt; section-&gt;event_count; i++) {
+        if (section-&gt;events[i].pitch != MELODY_REST) {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
+static int previous_note_index(
+    const melody_section_t *section,
+    int before
+) {
+    for (int i = before - 1; i &gt;= 0; i--) {
+        if (section-&gt;events[i].pitch != MELODY_REST) {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
+// ========================================
+// === SECTION PITCH HISTORY
+// ========================================
+static void replay_pitch_history(
+    const melody_section_t *section,
+    pitch_history_t *history
+) {
+    for (uint16_t i = 0; i &lt; section-&gt;event_count; i++) {
+        if (section-&gt;events[i].pitch != MELODY_REST) {
+            pitch_history_push(
+                history, section-&gt;events[i].pitch
+            );
+        }
+    }
+}
+
+// ========================================
+// === SECTION TRANSITION RESOLUTION
+// ========================================
+// Resolve outgoing note toward next known section's
+// initial pitch while retaining current chord membership
+static bool resolve_section_transition(
+    melody_section_t *section,
+    const melody_section_t *next,
+    const chord_progression_t *progression,
+    uint32_t offset,
+    int incoming_pitch
+) {
+    int last = previous_note_index(section, section-&gt;event_count);
+    int first = first_note_index(next);
+    if (last &lt; 0 || first &lt; 0) return true;
+
+    melody_event_t *event = &amp;section-&gt;events[last];
+    const chord_t *chord = chord_at_tick(
+        progression, offset + event-&gt;start_tick
+    );
+    if (!chord) return false;
+
+    int prior = previous_note_index(section, last);
+    int reference = (prior &gt;= 0)
+                    ? section-&gt;events[prior].pitch
+                    : incoming_pitch;
+
+    int target = next-&gt;events[first].pitch;
+
+    uint32_t best_score = UINT32_MAX;
+    for (int pitch = MELODY_MIN_PITCH; pitch &lt;= MELODY_MAX_PITCH; pitch++) {
+        if (!pitch_in_mask(pitch, chord-&gt;pitch_mask)) {
+            continue;
+        }
+
+        // Original score:
+        // distance_to_target + 0.25 * distance_to_reference
+        uint32_t score = 4u * abs(pitch - target);
+
+        if (reference != NC) {
+            score += abs(pitch - reference);
+        }
+        if (score &lt; best_score) {
+            best_score = score;
+            event-&gt;pitch = (uint8_t)pitch;
+        }
+    }
+
+    return true;
+}
+
+// ========================================
+// === FINAL HEAD RESOLUTION
+// ========================================
+// Favor chord root / third and stepwise approach
+// to final melodic pitch
+static bool resolve_final_ending(
+    melody_section_t *section,
+    const chord_progression_t *progression,
+    uint32_t offset
+) {
+    int last = previous_note_index(
+        section, section-&gt;event_count
+    );
+    if (last &lt; 0) return true;
+    int prior = previous_note_index(section, last);
+
+    melody_event_t *final = &amp;section-&gt;events[last];
+    const chord_t *chord = chord_at_tick(
+        progression, offset + final-&gt;start_tick
+    );
+    if (!chord) return false;
+
+    int reference = (prior &gt;= 0)
+                    ? section-&gt;events[prior].pitch
+                    : final-&gt;pitch;
+
+    uint8_t third_interval = 
+        (chord-&gt;quality_flags &amp;
+        (CHORD_FLAG_MINOR | CHORD_FLAG_DIMINISHED)) ? 3 : 4;
+    uint8_t third = (chord-&gt;root + third_interval) % 12;
+
+    // Resolve final note onto preferred chord tone
+    uint32_t best_score = UINT32_MAX;
+    for (int pitch = MELODY_MIN_PITCH; pitch &lt;= MELODY_MAX_PITCH; pitch++) {
+        if (!pitch_in_mask(pitch, chord-&gt;pitch_mask)) {
+            continue;
+        }
+
+        int pc = pitch % 12;
+        uint32_t penalty =
+            (pc == chord-&gt;root) ? 0 :
+            (pc == third) ? 2 : 8;
+
+        uint32_t score =
+            2u * (abs(pitch - reference) + penalty)
+            + (pc != chord-&gt;root);
+
+        if (score &lt; best_score) {
+            best_score = score;
+            final-&gt;pitch = (uint8_t)pitch;
+        }
+    }
+
+    // Adjust penultimate note to create stepwise approach
+    if (prior &gt;= 0) {
+        melody_event_t *previous = &amp;section-&gt;events[prior];
+        const chord_t *previous_chord = chord_at_tick(
+            progression, offset + previous-&gt;start_tick
+        );
+        if (!previous_chord) return false;
+
+        int original = previous-&gt;pitch;
+        int target = final-&gt;pitch;
+
+        best_score = UINT32_MAX;
+        for (int pitch = MELODY_MIN_PITCH; pitch &lt;= MELODY_MAX_PITCH; pitch++) {
+            if (!pitch_in_mask(pitch, previous_chord-&gt;pitch_mask)) {
+                continue;
+            }
+
+            int distance = abs(pitch - target);
+            if (distance == 0 || distance &gt; 2) {
+                continue;
+            }
+
+            uint32_t score = 4u * abs(pitch - original) + distance;
+            if (score &lt; best_score) {
+                best_score = score;
+                previous-&gt;pitch = (uint8_t)pitch;
+            }
+        }
+    }
+
+    return true;
+}
+
+// ========================================
+// === HARMONIC MELODY REFINEMENT
+// ========================================
+// ChatGPT-assisted translation &amp; embedded adaptation of
+// condition_melody_on_harmony() in original Python code...
+//
+// Refine unique section templates, preserve pitch
+// continuity across occurrences, and resolve ending
+bool head_refine_melody(
+    preliminary_melody_t *melody,
+    const chord_progression_t *progression,
+    musical_key_t key,
+    markov_rng_t *rng,
+    melody_section_t *final_section
+) {
+    if (!melody || !progression || !rng ||
+        !final_section || key.root &gt;= 12 ||
+        (key.mode != MUSIC_MODE_MAJOR &amp;&amp;
+         key.mode != MUSIC_MODE_MINOR)) {
+        return false;
+    }
+
+    if ((melody-&gt;section_count == 0) ||
+        (melody-&gt;section_count &gt; MELODY_MAX_UNIQUE_SECTIONS)) {
+        return false;
+    }
+
+    uint16_t key_mask = chord_key_mask(key);
+    bool conditioned[MELODY_MAX_UNIQUE_SECTIONS] = {false};
+
+    pitch_history_t history = {
+        .previous_pitch = NC,
+        .previous_two = NC,
+        .previous_one = NC
+    };
+
+    for (uint8_t s = 0; s &lt; HEAD_SECTION_COUNT; s++) {
+        uint8_t id = melody-&gt;order[s];
+        if (id &gt;= melody-&gt;section_count) return false;
+
+        melody_section_t *section = &amp;melody-&gt;sections[id];
+        uint32_t offset = s * HEAD_SECTION_TICKS;
+
+        // Repeated occurrence: preserve exact section
+        if (conditioned[id]) {
+            replay_pitch_history(section, &amp;history);
+            continue;
+        }
+
+        pitch_history_t incoming = history;
+
+        // Regenerate pitches using harmony &amp; key
+        if (!generate_section_pitches(
+            section, rng, &amp;history,
+            progression, offset, key_mask
+        )) {
+            return false;
+        }
+
+        // Correct unresolved chromatic notes
+        if (!enforce_key(
+            section, progression, offset, key_mask
+        )) {
+            return false;
+        }
+
+        // Resolve transition into previously generated section
+        if (s + 1 &lt; HEAD_SECTION_COUNT) {
+            uint8_t next_id = melody-&gt;order[s + 1];
+            if (next_id &gt;= melody-&gt;section_count) {
+                return false;
+            }
+
+            if (conditioned[next_id]) {
+                if (!resolve_section_transition(
+                    section,
+                    &amp;melody-&gt;sections[next_id],
+                    progression,
+                    offset,
+                    incoming.previous_pitch
+                )) {
+                    return false;
+                }
+            }
+        }
+
+        // Rebuild history from corrected melody
+        history = incoming;
+        replay_pitch_history(section, &amp;history);
+        conditioned[id] = true;
+    }
+
+    // Separate ending for final section occurrence
+    uint8_t last_id = melody-&gt;order[HEAD_SECTION_COUNT - 1];
+    *final_section = melody-&gt;sections[last_id];
+
+    return resolve_final_ending(
+        final_section,
+        progression,
+        (HEAD_SECTION_COUNT - 1) * HEAD_SECTION_TICKS
+    );
+}
+</code></pre>
+</main>
+<script src="../../../../../source_view.js"></script>
+</body>
+</html>

@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>horn_generator.c | pAI</title>
+<link rel="stylesheet" href="../../../../../../style.css">
+<link rel="stylesheet" href="../../../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>horn_generator.c</h1>
+<p class="source-path"><code>firmware/conductor/core1_control/intelligence/arrangement/horn_generator.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="horn_generator.c source"><code data-lang="c">/*
+ * horn_generator.c
+ *
+ * Three-part horn arrangement of the refined head melody;
+ *
+ * Responsibilities...
+ *  &gt; Primary trumpet melody &amp; register adjustment
+ *  &gt; Harmony-conditioned saxophone &amp; trombone voices
+ *  &gt; Pitch spacing &amp; melodic voice leading
+ *  &gt; Preservation of melody timing &amp; section structure
+ *  &gt; Instrument-specific head event construction
+ *
+ * Design...
+ *  &gt; Deterministic chord-tone selection
+ *  &gt; Instrument registers informed by sample banks
+ *  &gt; Independent track generation with shared voicing logic
+ *  &gt; No trained model or additional random state required
+ *
+ * Dependencies...
+ *  &gt; head_generator: refined melodic section templates
+ *  &gt; chord_progression: active harmonic context
+ *  &gt; head_arrangement: instrument event construction
+ *
+ * ChatGPT-assisted arrangement extends original single-voice
+ * Python melody -&gt; six-instrument embedded ensemble
+ * 
+ */
+
+#include &quot;horn_generator.h&quot;
+#include &quot;chord_progression.h&quot;
+
+#include &lt;stdlib.h&gt;
+#include &lt;stddef.h&gt;
+
+// ========================================
+// === HARMONIZATION CONFIGURATION
+// ========================================
+#define HORN_NO_PITCH 0xFF
+
+// Desired intervals between neighboring voices
+#define SAX_TARGET_INTERVAL       4
+#define TROMBONE_TARGET_INTERVAL  7
+
+// ========================================
+// === THREE-PART VOICING
+// ========================================
+typedef struct {
+    uint8_t trumpet;
+    uint8_t sax;
+    uint8_t trombone;
+} horn_voicing_t;
+
+// ========================================
+// === REGISTER ADJUSTMENT
+// ========================================
+// Preserve pitch class by octave transposition
+static uint8_t adjust_register(
+    uint8_t pitch,
+    uint8_t minimum,
+    uint8_t maximum
+) {
+    int adjusted = pitch;
+    
+    while (adjusted &lt; minimum) {
+        adjusted += 12;
+    }
+    while (adjusted &gt; maximum) {
+        adjusted -= 12;
+    }
+
+    return (uint8_t)adjusted;
+}
+
+// ========================================
+// === HARMONIC VOICE SCORING
+// ========================================
+// - Favor desired pitch spacing &amp; smooth voice leading
+// - Avoid voice crossing &amp; very narrow intervals
+static uint8_t select_harmony_pitch(
+    const chord_t *chord,
+    uint8_t upper_pitch,
+    uint8_t previous_pitch,
+    uint8_t minimum,
+    uint8_t maximum,
+    uint8_t target_interval
+) {
+    uint32_t best_score = UINT32_MAX;
+    uint8_t selected = HORN_NO_PITCH;
+
+    for (int pitch = minimum; pitch &lt;= maximum; pitch++) {
+        if (!chord_contains_pitch(
+            chord, (uint8_t)pitch
+        )) {
+            continue;
+        }
+
+        // Supporting voice must remain below
+        // neighboring upper voice
+        if (pitch &gt;= upper_pitch) continue;
+        int spacing = upper_pitch - pitch;
+
+        uint32_t score = 3u * 
+            abs(spacing - target_interval);
+
+        // Avoid semitone clusters
+        if (spacing == 1) score += 12;
+
+        // Favor smooth movement between notes
+        if (previous_pitch != HORN_NO_PITCH) {
+            unsigned movement = 
+                abs(pitch - previous_pitch);
+            score += movement;
+
+            if (movement &gt; 7) score += 4;
+        }
+
+        if (score &lt; best_score) {
+            best_score = score;
+            selected = (uint8_t)pitch;
+        }
+    }
+
+    // If no suitable chord tone exists below
+    // upper voice, omit this supporting note
+    return selected;
+}
+
+// ========================================
+// === CONSTRUCT THREE-PART VOICING
+// ========================================
+static horn_voicing_t construct_voicing(
+    uint8_t melody_pitch,
+    const chord_t *chord,
+    const horn_voicing_t *previous
+) {
+    horn_voicing_t voicing;
+
+    // === Trumpet: primary melody ===
+    voicing.trumpet = adjust_register(
+        melody_pitch,
+        TRUMPET_MIN_PITCH,
+        TRUMPET_MAX_PITCH
+    );
+
+    // === Saxophone: upper supporting voice ===
+    voicing.sax = select_harmony_pitch(
+        chord,
+        voicing.trumpet,
+        previous-&gt;sax,
+        SAX_MIN_PITCH,
+        SAX_MAX_PITCH,
+        SAX_TARGET_INTERVAL
+    );
+
+    // If saxophone rests, use trumpet as the
+    // upper reference for trombone spacing
+    uint8_t upper_pitch =
+        voicing.sax != HORN_NO_PITCH
+        ? voicing.sax
+        : voicing.trumpet;
+
+    uint8_t target_interval =
+        voicing.sax != HORN_NO_PITCH
+        ? TROMBONE_TARGET_INTERVAL
+        : SAX_TARGET_INTERVAL +
+          TROMBONE_TARGET_INTERVAL;
+
+    // === Trombone: lower supporting voice ===
+    voicing.trombone = select_harmony_pitch(
+        chord,
+        upper_pitch,
+        previous-&gt;trombone,
+        TROMBONE_MIN_PITCH,
+        TROMBONE_MAX_PITCH,
+        target_interval
+    );
+
+    return voicing;
+}
+
+// ========================================
+// === SELECT INSTRUMENT VOICE
+// ========================================
+static uint8_t instrument_pitch(
+    const horn_voicing_t *voicing,
+    instrument_id_t instrument
+) {
+    switch (instrument) {
+        case INSTRUMENT_TRUMPET:
+            return voicing-&gt;trumpet;
+
+        case INSTRUMENT_SAX:
+            return voicing-&gt;sax;
+
+        case INSTRUMENT_TROMBONE:
+            return voicing-&gt;trombone;
+
+        default:
+            return HORN_NO_PITCH;
+    }
+}
+
+// ========================================
+// === INSTRUMENT VELOCITY
+// ========================================
+static uint8_t instrument_velocity(
+    instrument_id_t instrument
+) {
+    switch (instrument) {
+        case INSTRUMENT_TRUMPET:
+            return TRUMPET_VELOCITY;
+
+        case INSTRUMENT_SAX:
+            return SAX_VELOCITY;
+
+        case INSTRUMENT_TROMBONE:
+            return TROMBONE_VELOCITY;
+
+        default:
+            return 0;
+    }
+}
+
+// ========================================
+// === APPEND HORN SECTION
+// ========================================
+// - Preserve melody note positions, durations &amp; rests
+// - Supporting voices terminate at harmonic changes
+static bool append_section(
+    const melody_section_t *section,
+    const chord_progression_t *progression,
+    uint32_t offset,
+    instrument_id_t instrument,
+    horn_voicing_t *previous,
+    head_track_t *track,
+    uint16_t capacity
+) {
+    if (section-&gt;event_count &gt;
+        MELODY_MAX_SECTION_EVENTS) {
+        return false;
+    }
+
+    for (uint16_t i = 0; i &lt; section-&gt;event_count; i++) {
+        const melody_event_t *event =
+            &amp;section-&gt;events[i];
+
+        if (event-&gt;pitch == MELODY_REST) {
+            continue;
+        }
+
+        if ((event-&gt;pitch &lt; MELODY_MIN_PITCH) ||
+            (event-&gt;pitch &gt; MELODY_MAX_PITCH)) {
+
+            return false;
+        }
+
+        uint32_t start = offset + event-&gt;start_tick;
+        const chord_t *chord = chord_at_tick(
+            progression, start
+        );
+        if (!chord) return false;
+
+        horn_voicing_t voicing = construct_voicing(
+            event-&gt;pitch,
+            chord,
+            previous
+        );
+
+        uint8_t pitch = instrument_pitch(
+            &amp;voicing, instrument
+        );
+
+        // Update shared voice-leading history
+        if (voicing.trumpet != HORN_NO_PITCH) {
+            previous-&gt;trumpet = voicing.trumpet;
+        }
+
+        if (voicing.sax != HORN_NO_PITCH) {
+            previous-&gt;sax = voicing.sax;
+        }
+
+        if (voicing.trombone != HORN_NO_PITCH) {
+            previous-&gt;trombone = voicing.trombone;
+        }
+
+        // No legal supporting voice for this note
+        if (pitch == HORN_NO_PITCH) {
+            continue;
+        }
+
+        uint32_t duration = event-&gt;duration_ticks;
+
+        // Keep primary melody unchanged; Supporting notes 
+        // not sustained across incompatible harmonic change
+        if (instrument != INSTRUMENT_TRUMPET) {
+            uint32_t chord_end =
+                chord-&gt;start_tick + chord-&gt;duration_ticks;
+
+            if (duration &gt; (chord_end - start)) {
+                duration = chord_end - start;
+            }
+        }
+
+        if (!head_track_add_note(
+            track,
+            capacity,
+            HEAD_TOTAL_TICKS,
+            start,
+            duration,
+            pitch,
+            instrument_velocity(instrument),
+            ARTICULATION_NORMAL
+        )) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// ========================================
+// === GENERATE COMPLETE HORN TRACK
+// ========================================
+// (1) Repeated section templates are reused
+// (2) Final occurrence uses separately resolved ending
+//  **All instrument calls reconstruct same 3-part voicing 
+//    sequence deterministically
+bool horn_generate_track(
+    const preliminary_melody_t *melody,
+    const melody_section_t *final_section,
+    const chord_progression_t *progression,
+    instrument_id_t instrument,
+    head_track_t *track,
+    uint16_t capacity
+) {
+    if (!melody || !final_section ||
+        !progression || !progression-&gt;chords ||
+        !track || !track-&gt;events ||
+        (capacity == 0) ||
+        (capacity &gt; HEAD_MAX_EVENTS_PER_TRACK) ||
+        (progression-&gt;duration_ticks != HEAD_TOTAL_TICKS) ||
+        (melody-&gt;section_count == 0) ||
+        (melody-&gt;section_count &gt; MELODY_MAX_UNIQUE_SECTIONS) ||
+        (instrument_velocity(instrument) == 0)) {
+
+        return false;
+    }
+
+    track-&gt;instrument = instrument;
+    track-&gt;event_count = 0;
+
+    horn_voicing_t previous = {
+        .trumpet = HORN_NO_PITCH,
+        .sax = HORN_NO_PITCH,
+        .trombone = HORN_NO_PITCH
+    };
+
+    for (uint8_t s = 0; s &lt; HEAD_SECTION_COUNT; s++) {
+        uint8_t id = melody-&gt;order[s];
+        if (id &gt;= melody-&gt;section_count) {
+            track-&gt;event_count = 0;
+            return false;
+        }
+
+        const melody_section_t *section =
+            (s == HEAD_SECTION_COUNT - 1)
+            ? final_section
+            : &amp;melody-&gt;sections[id];
+
+        uint32_t offset = s * HEAD_SECTION_TICKS;
+
+        if (!append_section(
+            section,
+            progression,
+            offset,
+            instrument,
+            &amp;previous,
+            track,
+            capacity
+        )) {
+
+            track-&gt;event_count = 0;
+            return false;
+        }
+    }
+
+    head_track_sort(track);
+    return true;
+}
+</code></pre>
+</main>
+<script src="../../../../../source_view.js"></script>
+</body>
+</html>

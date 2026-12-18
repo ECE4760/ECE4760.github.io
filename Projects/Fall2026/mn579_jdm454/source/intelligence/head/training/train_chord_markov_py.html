@@ -1,0 +1,865 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>train_chord_markov.py | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>train_chord_markov.py</h1>
+<p class="source-path"><code>intelligence/head/training/train_chord_markov.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="train_chord_markov.py source"><code data-lang="python">
+import json
+from pathlib import Path
+from collections import Counter, defaultdict
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
+BASE_DIR = Path(__file__).resolve().parent
+
+INPUT_FILE = BASE_DIR / &quot;standardized_chords.json&quot;
+OUTPUT_FILE = BASE_DIR.parent / &quot;models&quot; / &quot;chord_markov_model.json&quot;
+
+CONFIDENT_LEVELS = {
+    &quot;strong_candidate&quot;,
+    &quot;moderate_candidate&quot;,
+}
+
+
+# ============================================================
+# PITCH CLASS UTILITIES
+# ============================================================
+
+NOTE_TO_PC = {
+    &quot;C&quot;: 0,
+    &quot;C#&quot;: 1,
+    &quot;DB&quot;: 1,
+    &quot;D&quot;: 2,
+    &quot;D#&quot;: 3,
+    &quot;EB&quot;: 3,
+    &quot;E&quot;: 4,
+    &quot;F&quot;: 5,
+    &quot;F#&quot;: 6,
+    &quot;GB&quot;: 6,
+    &quot;G&quot;: 7,
+    &quot;G#&quot;: 8,
+    &quot;AB&quot;: 8,
+    &quot;A&quot;: 9,
+    &quot;A#&quot;: 10,
+    &quot;BB&quot;: 10,
+    &quot;B&quot;: 11,
+}
+
+
+def get_pitch_class(root):
+    if root is None:
+        return None
+
+    if isinstance(root, (int, float)):
+        return int(root) % 12
+
+    root = str(root).strip().upper()
+    root = root.rstrip(&quot;0123456789&quot;)
+
+    return NOTE_TO_PC.get(root)
+
+
+def normalize_intervals(intervals):
+    if not isinstance(intervals, list):
+        return []
+
+    return sorted({
+        int(interval) % 12
+        for interval in intervals
+        if interval is not None
+    })
+
+
+def normalize_label(value, default=&quot;unknown&quot;):
+    if value is None:
+        return default
+
+    value = str(value).strip()
+
+    return value if value else default
+
+
+def get_confidence_label(event):
+    confidence = event.get(&quot;root_confidence&quot;)
+
+    if isinstance(confidence, dict):
+        return normalize_label(
+            confidence.get(
+                &quot;status&quot;,
+                confidence.get(
+                    &quot;classification&quot;,
+                    confidence.get(&quot;level&quot;)
+                )
+            )
+        )
+
+    return normalize_label(confidence)
+
+
+# ============================================================
+# CHORD STATE REPRESENTATION
+# ============================================================
+
+def get_chord_state(event):
+
+    family = normalize_label(
+        event.get(&quot;suggested_family&quot;)
+    )
+
+    quality = normalize_label(
+        event.get(&quot;suggested_quality&quot;)
+    )
+
+    intervals = normalize_intervals(
+        event.get(&quot;intervals_from_bass&quot;, [])
+    )
+
+    bass_interval = event.get(
+        &quot;suggested_bass_interval_from_root&quot;
+    )
+
+    if bass_interval is not None:
+        bass_interval = int(bass_interval) % 12
+
+    return {
+        &quot;family&quot;: family,
+        &quot;quality&quot;: quality,
+        &quot;intervals_from_bass&quot;: intervals,
+        &quot;bass_interval_from_root&quot;: bass_interval,
+    }
+
+
+def state_to_key(state):
+    return json.dumps(
+        state,
+        sort_keys=True,
+        separators=(&quot;,&quot;, &quot;:&quot;)
+    )
+
+
+# ============================================================
+# JOINT TRANSITION REPRESENTATION
+# ============================================================
+
+def get_joint_outcome(
+    current_event,
+    next_event,
+    current_root,
+    next_root
+):
+    &quot;&quot;&quot;
+    Represent the next chord as one combined outcome.
+
+    The outcome contains:
+        - Root movement
+        - Next chord family
+        - Next chord quality
+        - Next chord intervals
+        - Next chord inversion
+    &quot;&quot;&quot;
+
+    root_movement = (
+        next_root - current_root
+    ) % 12
+
+    next_state = get_chord_state(next_event)
+
+    return {
+        &quot;root_movement&quot;: root_movement,
+        &quot;next_family&quot;: next_state[&quot;family&quot;],
+        &quot;next_quality&quot;: next_state[&quot;quality&quot;],
+        &quot;next_intervals_from_bass&quot;: (
+            next_state[&quot;intervals_from_bass&quot;]
+        ),
+        &quot;next_bass_interval_from_root&quot;: (
+            next_state[&quot;bass_interval_from_root&quot;]
+        ),
+    }
+
+
+def outcome_to_key(outcome):
+    return json.dumps(
+        outcome,
+        sort_keys=True,
+        separators=(&quot;,&quot;, &quot;:&quot;)
+    )
+
+
+# ============================================================
+# PROBABILITY UTILITIES
+# ============================================================
+
+def counts_to_probabilities(counter):
+
+    total = sum(counter.values())
+
+    if total == 0:
+        return {}
+
+    return {
+        str(key): count / total
+        for key, count in counter.items()
+    }
+
+
+def nested_counts_to_probabilities(nested_counter):
+
+    return {
+        str(state): counts_to_probabilities(transitions)
+        for state, transitions in nested_counter.items()
+    }
+
+
+def serialize_nested_counter(nested_counter):
+
+    return {
+        str(state): {
+            str(next_state): count
+            for next_state, count in transitions.items()
+        }
+        for state, transitions in nested_counter.items()
+    }
+
+
+# ============================================================
+# DATA LOADING
+# ============================================================
+
+def load_training_data():
+
+    with open(INPUT_FILE, &quot;r&quot;) as file:
+        data = json.load(file)
+
+    choruses = data.get(&quot;choruses&quot;)
+
+    if not isinstance(choruses, dict):
+        raise ValueError(
+            &quot;Expected standardized_chords.json to contain &quot;
+            &quot;a top-level 'choruses' dictionary.&quot;
+        )
+
+    return choruses
+
+
+# ============================================================
+# MODEL TRAINING
+# ============================================================
+
+def train_model(choruses):
+
+    # --------------------------------------------------------
+    # General counters
+    # --------------------------------------------------------
+
+    initial_state_counts = Counter()
+    state_counts = Counter()
+
+    state_transition_counts = defaultdict(Counter)
+    family_transition_counts = defaultdict(Counter)
+    quality_transition_counts = defaultdict(Counter)
+
+    root_motion_counts = Counter()
+    root_motion_by_family = defaultdict(Counter)
+    root_motion_by_quality = defaultdict(Counter)
+
+    duration_counts_by_state = defaultdict(Counter)
+
+    root_counts = Counter()
+    family_counts = Counter()
+    quality_counts = Counter()
+    confidence_counts = Counter()
+
+    # --------------------------------------------------------
+    # NEW: Joint transition counters
+    # --------------------------------------------------------
+
+    joint_transition_counts = defaultdict(Counter)
+
+    confident_joint_transition_counts = defaultdict(Counter)
+
+    # --------------------------------------------------------
+    # Statistics
+    # --------------------------------------------------------
+
+    song_summaries = {}
+
+    total_events = 0
+    total_state_transitions = 0
+    total_root_transitions = 0
+
+    total_joint_transitions = 0
+    total_confident_joint_transitions = 0
+
+    # ========================================================
+    # PROCESS EACH SONG INDEPENDENTLY
+    # ========================================================
+
+    for song_name, events in choruses.items():
+
+        if not isinstance(events, list):
+            print(f&quot;Skipping {song_name}: invalid event list.&quot;)
+            continue
+
+        events = sorted(
+            events,
+            key=lambda event: float(event.get(&quot;start&quot;, 0))
+        )
+
+        if not events:
+            continue
+
+        song_states = []
+        song_roots = []
+        song_confidences = []
+
+        # ----------------------------------------------------
+        # Extract chord information
+        # ----------------------------------------------------
+
+        for event in events:
+
+            state = get_chord_state(event)
+            state_key = state_to_key(state)
+
+            root = get_pitch_class(
+                event.get(
+                    &quot;suggested_root&quot;,
+                    event.get(&quot;suggested_root_name&quot;)
+                )
+            )
+
+            confidence = get_confidence_label(event)
+
+            song_states.append(state_key)
+            song_roots.append(root)
+            song_confidences.append(confidence)
+
+            state_counts[state_key] += 1
+
+            family_counts[state[&quot;family&quot;]] += 1
+            quality_counts[state[&quot;quality&quot;]] += 1
+
+            if root is not None:
+                root_counts[root] += 1
+
+            confidence_counts[confidence] += 1
+
+            # Preserve duration information.
+            duration = event.get(&quot;duration&quot;)
+
+            if duration is not None:
+                duration = round(float(duration), 6)
+
+                duration_counts_by_state[state_key][
+                    str(duration)
+                ] += 1
+
+            total_events += 1
+
+        # ----------------------------------------------------
+        # Initial chord state
+        # ----------------------------------------------------
+
+        if song_states:
+            initial_state_counts[song_states[0]] += 1
+
+        # ----------------------------------------------------
+        # Learn transitions
+        # ----------------------------------------------------
+
+        song_state_transitions = 0
+        song_root_transitions = 0
+        song_joint_transitions = 0
+        song_confident_joint_transitions = 0
+
+        for i in range(len(events) - 1):
+
+            current_event = events[i]
+            next_event = events[i + 1]
+
+            current_state = song_states[i]
+            next_state = song_states[i + 1]
+
+            current_root = song_roots[i]
+            next_root = song_roots[i + 1]
+
+            current_confidence = song_confidences[i]
+            next_confidence = song_confidences[i + 1]
+
+            current_chord = get_chord_state(current_event)
+            next_chord = get_chord_state(next_event)
+
+            current_family = current_chord[&quot;family&quot;]
+            next_family = next_chord[&quot;family&quot;]
+
+            current_quality = current_chord[&quot;quality&quot;]
+            next_quality = next_chord[&quot;quality&quot;]
+
+            # -----------------------------------------------
+            # Chord-state transitions
+            # -----------------------------------------------
+
+            state_transition_counts[
+                current_state
+            ][next_state] += 1
+
+            song_state_transitions += 1
+            total_state_transitions += 1
+
+            # -----------------------------------------------
+            # Family transitions
+            # -----------------------------------------------
+
+            family_transition_counts[
+                current_family
+            ][next_family] += 1
+
+            # -----------------------------------------------
+            # Quality transitions
+            # -----------------------------------------------
+
+            quality_transition_counts[
+                current_quality
+            ][next_quality] += 1
+
+            # -----------------------------------------------
+            # Root movements and joint transitions
+            # -----------------------------------------------
+
+            # A root movement requires both roots to be valid.
+            if current_root is None or next_root is None:
+                continue
+
+            movement = (
+                next_root - current_root
+            ) % 12
+
+            root_motion_counts[movement] += 1
+
+            root_motion_by_family[
+                current_family
+            ][movement] += 1
+
+            root_motion_by_quality[
+                current_quality
+            ][movement] += 1
+
+            song_root_transitions += 1
+            total_root_transitions += 1
+
+            # -----------------------------------------------
+            # NEW: Joint transition
+            # -----------------------------------------------
+
+            outcome = get_joint_outcome(
+                current_event,
+                next_event,
+                current_root,
+                next_root
+            )
+
+            outcome_key = outcome_to_key(outcome)
+
+            joint_transition_counts[
+                current_state
+            ][outcome_key] += 1
+
+            song_joint_transitions += 1
+            total_joint_transitions += 1
+
+            # -----------------------------------------------
+            # NEW: Confidence-filtered joint transition
+            # -----------------------------------------------
+
+            both_roots_confident = (
+                current_confidence in CONFIDENT_LEVELS
+                and next_confidence in CONFIDENT_LEVELS
+            )
+
+            if both_roots_confident:
+
+                confident_joint_transition_counts[
+                    current_state
+                ][outcome_key] += 1
+
+                song_confident_joint_transitions += 1
+                total_confident_joint_transitions += 1
+
+        # ----------------------------------------------------
+        # Save song summary
+        # ----------------------------------------------------
+
+        song_summaries[song_name] = {
+            &quot;chord_events&quot;: len(events),
+            &quot;state_transitions&quot;: song_state_transitions,
+            &quot;root_transitions&quot;: song_root_transitions,
+            &quot;joint_transitions&quot;: song_joint_transitions,
+            &quot;confident_joint_transitions&quot;: (
+                song_confident_joint_transitions
+            ),
+            &quot;first_state&quot;: song_states[0],
+            &quot;last_state&quot;: song_states[-1],
+        }
+
+        print(
+            f&quot;Processed {song_name}: &quot;
+            f&quot;{len(events)} chords, &quot;
+            f&quot;{song_state_transitions} transitions, &quot;
+            f&quot;{song_confident_joint_transitions} &quot;
+            f&quot;confident joint transitions&quot;
+        )
+
+    # ========================================================
+    # BUILD PROBABILITY DISTRIBUTIONS
+    # ========================================================
+
+    state_transition_probabilities = (
+        nested_counts_to_probabilities(
+            state_transition_counts
+        )
+    )
+
+    family_transition_probabilities = (
+        nested_counts_to_probabilities(
+            family_transition_counts
+        )
+    )
+
+    quality_transition_probabilities = (
+        nested_counts_to_probabilities(
+            quality_transition_counts
+        )
+    )
+
+    root_motion_probabilities = counts_to_probabilities(
+        root_motion_counts
+    )
+
+    root_motion_by_family_probabilities = (
+        nested_counts_to_probabilities(
+            root_motion_by_family
+        )
+    )
+
+    root_motion_by_quality_probabilities = (
+        nested_counts_to_probabilities(
+            root_motion_by_quality
+        )
+    )
+
+    # --------------------------------------------------------
+    # NEW: Joint transition probabilities
+    # --------------------------------------------------------
+
+    joint_transition_probabilities = (
+        nested_counts_to_probabilities(
+            joint_transition_counts
+        )
+    )
+
+    confident_joint_transition_probabilities = (
+        nested_counts_to_probabilities(
+            confident_joint_transition_counts
+        )
+    )
+
+    # ========================================================
+    # CREATE FINAL MODEL
+    # ========================================================
+
+    model = {
+
+        &quot;model_type&quot;: &quot;Hierarchical Chord Markov Model&quot;,
+
+        &quot;training_input&quot;: INPUT_FILE.name,
+
+        &quot;state_representation&quot;: {
+            &quot;family&quot;: &quot;Chord family&quot;,
+            &quot;quality&quot;: &quot;Specific chord quality&quot;,
+            &quot;intervals_from_bass&quot;: (
+                &quot;Transposition-independent pitch intervals&quot;
+            ),
+            &quot;bass_interval_from_root&quot;: (
+                &quot;Inversion information&quot;
+            ),
+        },
+
+        &quot;root_representation&quot;: (
+            &quot;Pitch-class movement modulo 12&quot;
+        ),
+
+        &quot;transition_rule&quot;: (
+            &quot;Transitions are counted only between &quot;
+            &quot;consecutive chords within the same song.&quot;
+        ),
+
+        &quot;duration_in_state&quot;: False,
+
+        &quot;totals&quot;: {
+            &quot;songs&quot;: len(song_summaries),
+            &quot;chord_events&quot;: total_events,
+            &quot;state_transitions&quot;: total_state_transitions,
+            &quot;root_transitions&quot;: total_root_transitions,
+            &quot;joint_transitions&quot;: total_joint_transitions,
+            &quot;confident_joint_transitions&quot;: (
+                total_confident_joint_transitions
+            ),
+            &quot;unique_states&quot;: len(state_counts),
+        },
+
+        # ----------------------------------------------------
+        # Initial states
+        # ----------------------------------------------------
+
+        &quot;initial_state_counts&quot;: dict(initial_state_counts),
+
+        &quot;initial_state_probabilities&quot;: (
+            counts_to_probabilities(initial_state_counts)
+        ),
+
+        # ----------------------------------------------------
+        # Individual chord states
+        # ----------------------------------------------------
+
+        &quot;state_counts&quot;: dict(state_counts),
+
+        &quot;state_transition_counts&quot;: (
+            serialize_nested_counter(
+                state_transition_counts
+            )
+        ),
+
+        &quot;state_transition_probabilities&quot;: (
+            state_transition_probabilities
+        ),
+
+        # ----------------------------------------------------
+        # Family transitions
+        # ----------------------------------------------------
+
+        &quot;family_counts&quot;: dict(family_counts),
+
+        &quot;family_transition_counts&quot;: (
+            serialize_nested_counter(
+                family_transition_counts
+            )
+        ),
+
+        &quot;family_transition_probabilities&quot;: (
+            family_transition_probabilities
+        ),
+
+        # ----------------------------------------------------
+        # Quality transitions
+        # ----------------------------------------------------
+
+        &quot;quality_counts&quot;: dict(quality_counts),
+
+        &quot;quality_transition_counts&quot;: (
+            serialize_nested_counter(
+                quality_transition_counts
+            )
+        ),
+
+        &quot;quality_transition_probabilities&quot;: (
+            quality_transition_probabilities
+        ),
+
+        # ----------------------------------------------------
+        # Root movement
+        # ----------------------------------------------------
+
+        &quot;root_counts&quot;: {
+            str(root): count
+            for root, count in root_counts.items()
+        },
+
+        &quot;root_motion_counts&quot;: {
+            str(interval): count
+            for interval, count in root_motion_counts.items()
+        },
+
+        &quot;root_motion_probabilities&quot;: (
+            root_motion_probabilities
+        ),
+
+        &quot;root_motion_by_family_counts&quot;: (
+            serialize_nested_counter(
+                root_motion_by_family
+            )
+        ),
+
+        &quot;root_motion_by_family_probabilities&quot;: (
+            root_motion_by_family_probabilities
+        ),
+
+        &quot;root_motion_by_quality_counts&quot;: (
+            serialize_nested_counter(
+                root_motion_by_quality
+            )
+        ),
+
+        &quot;root_motion_by_quality_probabilities&quot;: (
+            root_motion_by_quality_probabilities
+        ),
+
+        # ----------------------------------------------------
+        # NEW: Joint transition model
+        # ----------------------------------------------------
+
+        &quot;joint_transition_description&quot;: (
+            &quot;P(next root movement, next family, next quality, &quot;
+            &quot;and next chord voicing | current chord state)&quot;
+        ),
+
+        &quot;joint_transition_counts&quot;: (
+            serialize_nested_counter(
+                joint_transition_counts
+            )
+        ),
+
+        &quot;joint_transition_probabilities&quot;: (
+            joint_transition_probabilities
+        ),
+
+        # ----------------------------------------------------
+        # NEW: Confidence-filtered joint model
+        # ----------------------------------------------------
+
+        &quot;confident_joint_transition_description&quot;: (
+            &quot;Joint transitions where both current and next &quot;
+            &quot;root classifications are strong or moderate.&quot;
+        ),
+
+        &quot;confident_joint_transition_counts&quot;: (
+            serialize_nested_counter(
+                confident_joint_transition_counts
+            )
+        ),
+
+        &quot;confident_joint_transition_probabilities&quot;: (
+            confident_joint_transition_probabilities
+        ),
+
+        # ----------------------------------------------------
+        # Durations
+        # ----------------------------------------------------
+
+        &quot;duration_counts_by_state&quot;: (
+            serialize_nested_counter(
+                duration_counts_by_state
+            )
+        ),
+
+        # ----------------------------------------------------
+        # Confidence information
+        # ----------------------------------------------------
+
+        &quot;root_confidence_counts&quot;: dict(confidence_counts),
+
+        # ----------------------------------------------------
+        # Song summaries
+        # ----------------------------------------------------
+
+        &quot;songs&quot;: song_summaries,
+    }
+
+    return model
+
+
+# ============================================================
+# SAVE MODEL
+# ============================================================
+
+def save_model(model):
+
+    with open(OUTPUT_FILE, &quot;w&quot;) as file:
+        json.dump(model, file, indent=4)
+
+    print(&quot;\nModel saved successfully:&quot;)
+    print(OUTPUT_FILE)
+
+
+# ============================================================
+# MAIN
+# ============================================================
+
+def main():
+
+    print(&quot;Loading standardized chord data...&quot;)
+
+    choruses = load_training_data()
+
+    print(f&quot;Found {len(choruses)} songs.&quot;)
+
+    print(&quot;\nTraining chord Markov model...\n&quot;)
+
+    model = train_model(choruses)
+
+    save_model(model)
+
+    print(&quot;\n========== TRAINING SUMMARY ==========&quot;)
+
+    for key, value in model[&quot;totals&quot;].items():
+        print(f&quot;{key}: {value}&quot;)
+
+    print(&quot;\nRoot confidence classifications:&quot;)
+
+    for label, count in model[&quot;root_confidence_counts&quot;].items():
+        print(f&quot;{label}: {count}&quot;)
+
+    print(&quot;\nChord family counts:&quot;)
+
+    for family, count in model[&quot;family_counts&quot;].items():
+        print(f&quot;{family}: {count}&quot;)
+
+    print(&quot;\nMost common root movements:&quot;)
+
+    for interval, count in sorted(
+        model[&quot;root_motion_counts&quot;].items(),
+        key=lambda item: item[1],
+        reverse=True
+    )[:12]:
+
+        print(f&quot;{interval} semitones: {count}&quot;)
+
+    print(&quot;\nMost common joint transitions:&quot;)
+
+    joint_examples = []
+
+    for current_state, outcomes in (
+        model[&quot;joint_transition_counts&quot;].items()
+    ):
+        for outcome, count in outcomes.items():
+            joint_examples.append((count, current_state, outcome))
+
+    for count, current_state, outcome in sorted(
+        joint_examples,
+        reverse=True
+    )[:10]:
+
+        print(f&quot;\nOccurrences: {count}&quot;)
+        print(f&quot;Current state: {current_state}&quot;)
+        print(f&quot;Joint outcome: {outcome}&quot;)
+
+    print(&quot;\nTraining complete!&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    main()
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>test_gui.py | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>test_gui.py</h1>
+<p class="source-path"><code>tests/transport/test_gui.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="test_gui.py source"><code data-lang="python">&quot;&quot;&quot;Offscreen GUI transport tests; no audio or serial device is opened.&quot;&quot;&quot;
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from collections import deque
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'interface'))
+from PySide6.QtWidgets import QApplication
+from PySide6.QtTest import QTest
+from ui.main_window import MainWindow
+
+APP = QApplication.instance() or QApplication([])
+
+class FakeControl:
+    connected = True
+    def disconnect(self): self.connected = False
+
+class GuiTests(unittest.TestCase):
+    def setUp(self):
+        self.patches = [patch('ui.main_window.MainWindow.refresh_devices'),
+                        patch('ui.main_window.ConductorControl', FakeControl)]
+        for p in self.patches: p.start()
+        self.w = MainWindow()
+        self.w.timer.stop()
+        self.w.control_timer.stop()
+
+    def tearDown(self):
+        self.w.close()
+        for p in self.patches: p.stop()
+
+    def state(self, state, sample=0, duration=2304000):
+        self.w.process_response(f'STATE {state} 63 {sample} {duration} 0')
+
+    def test_ready_stop_and_reset_callbacks(self):
+        self.state('READY')
+        self.assertTrue(self.w.start_button.isEnabled())
+        self.assertTrue(self.w.stop_button.isEnabled())
+        self.w.stop_button.click()
+        self.assertEqual(list(self.w.commands), ['STOP', 'STATUS'])
+        self.assertFalse(self.w.stop_button.isEnabled())
+        self.assertFalse(self.w.start_button.isEnabled())
+        self.w.commands.clear()
+        self.state('STOPPED')
+        self.assertFalse(self.w.generate_button.isEnabled())
+        self.w.reset_button.click()
+        self.assertEqual(list(self.w.commands), ['RESET', 'STATUS'])
+        self.w.commands.clear()
+        self.state('WAIT_HOST', duration=0)
+        self.assertTrue(self.w.generate_button.isEnabled())
+        self.assertTrue(self.w.tempo_select.isEnabled())
+
+    def test_cancellation_priority_and_stale_status(self):
+        self.state('WAIT_HOST', duration=0)
+        self.w.generate_button.click()
+        self.assertTrue(self.w.stop_button.isEnabled())
+        self.w.active_command = 'STATUS' # Response to a poll sent before click.
+        self.state('WAIT_HOST')
+        self.assertFalse(self.w.generate_button.isEnabled())
+        self.w.stop_button.click()
+        self.assertEqual(list(self.w.commands), ['STOP', 'STATUS'])
+        self.assertEqual(self.w.active_command, 'STATUS')
+
+    def test_sample_progress_wrap_and_no_clock_extrapolation(self):
+        self.state('RUNNING', 1152000)
+        self.assertEqual(self.w.section_progress.value(), 5000)
+        self.assertIn('Head · chorus 1 · bar 17/32', self.w.section_status.text())
+        self.assertIn('0:24 left', self.w.section_status.text())
+        self.state('RUNNING', 1200000)
+        QTest.qWait(250)
+        self.assertEqual(self.w.section_progress.value(), 1200000 * 10000 // 2304000)
+        value = self.w.section_progress.value()
+        QTest.qWait(300) # No new samples: animation must stop here.
+        self.assertEqual(value, self.w.section_progress.value())
+        self.state('RUNNING', 2304000)
+        self.assertEqual(self.w.section_progress.value(), 0)
+        self.assertIn('chorus 2 · bar 1/32', self.w.section_status.text())
+        self.assertIn('improv disabled', self.w.section_status.text())
+        self.state('STOPPING')
+        self.assertEqual(self.w.section_progress.value(), 0)
+
+    def test_reset_preserves_controls_and_preset(self):
+        self.state('RUNNING')
+        self.w.mixer_widgets[2][0].setValue(777)
+        self.w.tempo_select.setValue(200)
+        self.w.seed_select.setValue(99)
+        self.w.reset_button.click()
+        self.w.commands.clear()
+        self.state('WAIT_HOST', duration=0)
+        self.assertEqual(self.w.mixer_widgets[2][0].value(), 777)
+        self.assertEqual(self.w.tempo_select.value(), 200)
+        self.assertEqual(self.w.seed_select.value(), 99)
+        self.w.generate_button.click()
+        self.assertTrue(self.w.commands[0].startswith('GENERATE 200 99 '))
+
+    def test_legacy_firmware_and_disconnect(self):
+        self.w.process_response('STATE RUNNING 63')
+        self.assertFalse(self.w.stop_button.isEnabled())
+        self.assertFalse(self.w.reset_button.isEnabled())
+        self.assertIn('updated conductor', self.w.section_status.text())
+        self.state('RUNNING', 1000000)
+        self.w.disconnect_control()
+        self.assertEqual(self.w.section_progress.value(), 0)
+        self.assertFalse(self.w.reset_button.isEnabled())
+
+    def test_improv_generation_sections_completion_and_preset(self):
+        self.w.process_response('STATE WAIT_HOST 63 0 0 0 2 255')
+        self.assertTrue(self.w.improv_select.isEnabled())
+        self.w.process_response('CONFIG 160 42 0 2 -1 1')
+        self.assertEqual(self.w.improv_select.currentIndex(), 1)
+        self.w.generate_button.click()
+        self.assertEqual(self.w.commands[0], 'GENERATE 160 42 0 2 -1 1')
+        self.w.commands.clear()
+        duration=2304000
+        for index,soloist in [(0,255),(1,3),(2,255),(3,4),(4,255),(5,5),(6,255)]:
+            section=2 if soloist==255 else 3
+            self.w.process_response(f'STATE RUNNING 63 {index*duration+duration//2} {duration} 1 {section} {soloist}')
+            title='Head' if soloist==255 else {3:'Trumpet',4:'Trombone',5:'Sax'}[soloist]+' improv'
+            self.assertIn(title, self.w.section_status.text())
+            self.assertIn(f'section {index+1}/7', self.w.section_status.text())
+            self.assertNotIn('disabled', self.w.section_status.text())
+        self.w.process_response(f'STATE COMPLETED 63 {7*duration} {duration} 1 4 255')
+        self.assertTrue(self.w.reset_button.isEnabled())
+        self.assertFalse(self.w.start_button.isEnabled())
+        self.assertEqual(self.w.section_progress.value(),10000)
+        self.assertIn('complete',self.w.section_status.text())
+        self.w.commands.clear()
+        with patch('ui.main_window.QMessageBox.information'):
+            self.w.copy_preset()
+        import json
+        preset=json.loads(APP.clipboard().text())
+        self.assertTrue(preset['improvisation'])
+        self.w.validate_preset(preset)
+        self.w.process_response('STATE WAIT_HOST 63 0 0 1 2 255')
+        self.w.improv_select.setCurrentIndex(0)
+        with patch('ui.main_window.QMessageBox.information'):
+            self.w.paste_preset()
+        self.assertEqual(self.w.improv_select.currentIndex(),1)
+
+if __name__ == '__main__': unittest.main()
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

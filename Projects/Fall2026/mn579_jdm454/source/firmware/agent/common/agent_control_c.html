@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent_control.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>agent_control.c</h1>
+<p class="source-path"><code>firmware/agent/common/agent_control.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="agent_control.c source"><code data-lang="c">/*
+ * agent_control.c
+ *
+ * Processes received I2C commands outside interrupt context:
+ *  --&gt; Receives, stores, &amp; validates musical head arrangements
+ * 
+ */
+
+#include &quot;agent_control.h&quot;
+
+#include &lt;stddef.h&gt;
+#include &lt;string.h&gt;
+
+#include &quot;agent_i2c.h&quot;
+#include &quot;audio_config.h&quot;
+
+// ========================================
+// === INITIALIZATION
+// ========================================
+void agent_control_init(agent_control_t *control) {
+    // Emptry control pointer
+    if (control == NULL) { return; }
+
+    // Initialize control memory
+    memset(control, 0, sizeof(*control));
+    control-&gt;status = AGENT_STATUS_IDLE;
+
+    control-&gt;head_track.instrument = (instrument_id_t)AGENT_INSTRUMENT_ID;
+    control-&gt;head_track.events = control-&gt;head_events;
+}
+
+// ========================================
+// === LOAD HEAD BEGIN
+// ========================================
+// Process incoming head metadata packet
+static i2c_result_t agent_control_load_begin(
+    agent_control_t *control,
+    const i2c_packet_t *packet
+) {
+    // Head metadata = payload size
+    if (packet-&gt;length != I2C_LOAD_BEGIN_SIZE) { 
+        return I2C_RESULT_INVALID_LENGTH; 
+    }
+
+    // Prevent overwriting active arrangement
+    if ((control-&gt;status == AGENT_STATUS_PLAYING) ||
+        (control-&gt;status == AGENT_STATUS_PREPARING)) {
+        return I2C_RESULT_INVALID_STATE;
+    }
+
+    // Extract head metadata from payload
+    uint16_t head_id;
+    uint32_t duration_ticks;
+    uint16_t event_count;
+
+    // { destination, source_start, num_bytes }
+    memcpy(&amp;head_id,        &amp;packet-&gt;payload[0], 2); // bytes 0-1, uint16_t
+    memcpy(&amp;duration_ticks, &amp;packet-&gt;payload[2], 4); // bytes 2-5, uint32_t
+    memcpy(&amp;event_count,    &amp;packet-&gt;payload[6], 2); // bytes 6-7, uint16_t
+
+    // Validate metadata || reject
+    if ((duration_ticks == 0) ||
+        (event_count &gt; HEAD_MAX_EVENTS_PER_TRACK) ||
+        (event_count % 2 != 0)) {
+        return I2C_RESULT_INVALID_DATA;
+    }
+
+    memset(&amp;control-&gt;improv, 0, sizeof(control-&gt;improv));
+
+    // Begin new transfer
+    control-&gt;head_id = head_id;
+    control-&gt;duration_ticks = duration_ticks;
+    control-&gt;expected_events = event_count;
+    control-&gt;received_events = 0;
+
+    control-&gt;head_track.event_count = 0;
+    memset(&amp;control-&gt;head_player, 0, sizeof(control-&gt;head_player));
+    control-&gt;status = AGENT_STATUS_LOADING;
+
+    return I2C_RESULT_OK;
+}
+
+// ========================================
+// === LOAD HEAD DATA
+// ========================================
+// Process incoming event data packets,
+// check if fit, then copy into agent's head_event_t array
+static i2c_result_t agent_control_load_data(
+    agent_control_t *control,
+    const i2c_packet_t *packet
+) {
+    // Verify agent is in loading state
+    if (control-&gt;status != AGENT_STATUS_LOADING) {
+        return I2C_RESULT_INVALID_STATE;
+    }
+
+    // Require index &amp; ≥1 complete event
+    if (packet-&gt;length &lt;
+        (I2C_LOAD_INDEX_SIZE + sizeof(head_event_t))) {
+        return I2C_RESULT_INVALID_LENGTH;
+    }
+
+    uint16_t data_size = packet-&gt;length - I2C_LOAD_INDEX_SIZE;
+
+    // Reject incomplete events
+    if (data_size % sizeof(head_event_t) != 0) {
+        return I2C_RESULT_INVALID_LENGTH;
+    }
+
+    uint16_t event_count = data_size / sizeof(head_event_t);
+
+    uint16_t start_index;
+    memcpy(&amp;start_index, packet-&gt;payload, sizeof(start_index));
+
+    // Require chronological tx order
+    if (start_index != control-&gt;received_events) {
+        return I2C_RESULT_SEQUENCE_ERROR;
+    }
+
+    // Prevent writing beyond expected event count
+    if (((uint32_t)start_index + event_count) &gt;
+        control-&gt;expected_events) {
+        return I2C_RESULT_BUFFER_FULL;
+    }
+
+    // Copy incoming events directly into track storage
+    memcpy(
+        &amp;control-&gt;head_events[start_index],
+        &amp;packet-&gt;payload[I2C_LOAD_INDEX_SIZE],
+        data_size
+    );
+
+    control-&gt;received_events += event_count;
+    return I2C_RESULT_OK;
+}
+
+// ========================================
+// === LOAD HEAD END
+// ========================================
+// Process incoming load-completion packet
+static i2c_result_t agent_control_load_end(
+    agent_control_t *control,
+    const i2c_packet_t *packet
+) {
+    // Verify agent is in loading state
+    if (control-&gt;status != AGENT_STATUS_LOADING) {
+        return I2C_RESULT_INVALID_STATE;
+    }
+
+    // Verify packet length matches size
+    if (packet-&gt;length != I2C_LOAD_END_SIZE) {
+        return I2C_RESULT_INVALID_LENGTH;
+    }
+
+    uint16_t head_id;
+    memcpy(&amp;head_id, packet-&gt;payload, sizeof(head_id));
+
+    // Verify tx completion
+    if ((head_id != control-&gt;head_id) || 
+        (control-&gt;received_events != control-&gt;expected_events)) {
+        control-&gt;status = AGENT_STATUS_ERROR;
+        return I2C_RESULT_INVALID_DATA;
+    }
+
+    control-&gt;head_track.event_count = control-&gt;received_events;
+
+    // Reuse existing head-player validation
+    if (!head_player_init(
+            &amp;control-&gt;head_player,
+            &amp;control-&gt;head_track,
+            control-&gt;duration_ticks)) {
+
+        control-&gt;head_track.event_count = 0;
+        control-&gt;status = AGENT_STATUS_ERROR;
+        return I2C_RESULT_INVALID_DATA;
+    }
+
+    // Match the original head MIDI's sustained repeated pitches. The solo
+    // player retains its default separate-note behavior; backing is unchanged.
+    control-&gt;head_player.merge_repeated_notes =
+        AGENT_INSTRUMENT_ID &gt;= INSTRUMENT_TRUMPET &amp;&amp; AGENT_INSTRUMENT_ID &lt;= INSTRUMENT_SAX;
+    control-&gt;status = AGENT_STATUS_READY;
+    return I2C_RESULT_OK;
+}
+
+// ========================================
+// === AGENT STATUS RESPONSE
+// ========================================
+// Send current agent status to conductor (builds 6-byte status payload)
+static void agent_control_report_status(
+    const agent_control_t *control,
+    const i2c_packet_t *request
+) {
+    i2c_packet_t response = {
+        .version = I2C_PROTOCOL_VERSION,
+        .command = CMD_STATUS,
+        .sequence = request-&gt;sequence,
+        .length = I2C_STATUS_PAYLOAD_SIZE
+    };
+
+    response.payload[0] = AGENT_INSTRUMENT_ID;
+    response.payload[1] = (uint8_t)control-&gt;status;
+    memcpy(&amp;response.payload[2], &amp;control-&gt;head_id, 2); 
+    memcpy(&amp;response.payload[4], &amp;control-&gt;received_events, 2);
+
+    agent_i2c_publish_response(&amp;response);
+}
+
+
+// ========================================
+// === ACK / NACK RESPONSE
+// ========================================
+static void agent_control_respond(
+    uint8_t command,
+    uint8_t sequence,
+    i2c_result_t result
+) {
+    i2c_packet_t response = {
+        .version = I2C_PROTOCOL_VERSION,
+        .command = (result == I2C_RESULT_OK)
+                    ? CMD_ACK : CMD_NACK,
+        .sequence = sequence,
+        .length = I2C_ACK_PAYLOAD_SIZE,
+        .payload = {
+            command,
+            (uint8_t)result,
+            AGENT_INSTRUMENT_ID
+        }
+    };
+
+    agent_i2c_publish_response(&amp;response);
+}
+
+// ========================================
+// === START PLAYBACK
+// ========================================
+static i2c_result_t agent_control_start_at(
+    agent_control_t *control,
+    const i2c_packet_t *packet
+) {
+    if (packet-&gt;length != I2C_START_AT_SIZE) {
+        return I2C_RESULT_INVALID_LENGTH;
+    }
+
+    // Require previously validated head
+    if (control-&gt;status != AGENT_STATUS_READY) {
+        return I2C_RESULT_INVALID_STATE;
+    }
+
+    uint64_t origin_sample;
+    uint16_t tempo_bpm;
+
+    memcpy(&amp;origin_sample, &amp;packet-&gt;payload[0], 8);
+    memcpy(&amp;tempo_bpm, &amp;packet-&gt;payload[8], 2);
+
+    // Prepare existing head player
+    if (!head_player_start(
+            &amp;control-&gt;head_player,
+            origin_sample,
+            tempo_bpm)) {
+
+        return I2C_RESULT_INVALID_DATA;
+    }
+
+    // Retain sequence for deferred ACK
+    control-&gt;start_sequence = packet-&gt;sequence;
+    control-&gt;status = AGENT_STATUS_PREPARING;
+
+    return I2C_RESULT_OK;
+}
+
+// ========================================
+// === COMPLETE PLAYBACK PREPARATION
+// ========================================
+void agent_control_start_prepared(
+    agent_control_t *control,
+    i2c_result_t result
+) {
+    if ((control == NULL) ||
+        (control-&gt;status != AGENT_STATUS_PREPARING)) {
+        return;
+    }
+
+    if (result == I2C_RESULT_OK) {
+        // Playback armed; waiting for PCM clocks
+        control-&gt;status = AGENT_STATUS_PLAYING;
+    } else {
+        // Preparation failed; reset to READY state
+        control-&gt;status = AGENT_STATUS_ERROR;
+        control-&gt;head_player.active = false;
+    }
+
+    agent_control_respond(
+        CMD_START_AT,
+        control-&gt;start_sequence,
+        result
+    );
+}
+
+// ========================================
+// === PREPARE NEXT SECTION
+// ========================================
+static i2c_result_t agent_control_prepare_section(
+    agent_control_t *control,
+    const i2c_packet_t *packet
+) {
+    if (packet-&gt;length != I2C_PREPARE_SECTION_SIZE) {
+        return I2C_RESULT_INVALID_LENGTH;
+    }
+
+    if ((control-&gt;status != AGENT_STATUS_PLAYING) ||
+        control-&gt;next_section_pending) {
+        return I2C_RESULT_INVALID_STATE;
+    }
+
+    uint64_t origin_sample;
+    memcpy(&amp;origin_sample, packet-&gt;payload, 8);
+
+    agent_mode_t mode = (agent_mode_t)packet-&gt;payload[8];
+    // Validate requested playing mode
+    if (mode &gt; AGENT_MODE_SOLO) {
+        return I2C_RESULT_INVALID_DATA;
+    }
+
+    if (mode == AGENT_MODE_SOLO &amp;&amp; !control-&gt;improv.ready) {
+        return I2C_RESULT_INVALID_STATE;
+    }
+
+    // Require transition at next chorus boundary
+    if (origin_sample != control-&gt;section_end_sample) {
+        return I2C_RESULT_INVALID_DATA;
+    }
+
+    // Require ≥50ms preparation margin
+    if (origin_sample &lt;= 
+        (control-&gt;submitted_samples + AUDIO_SAMPLE_RATE / 20)) {
+        return I2C_RESULT_INVALID_STATE;
+    }
+
+    // Store upcoming section without interrupting playback
+    control-&gt;next_mode = mode;
+    control-&gt;next_section_pending = true;
+
+    return I2C_RESULT_OK;
+}
+
+// Harmonic context is received only while the validated head is idle.
+// Generation occurs before either PCM core is launched; STOP remains an IRQ.
+static i2c_result_t agent_control_context(agent_control_t *control, const i2c_packet_t *packet) {
+    if (AGENT_INSTRUMENT_ID &lt; INSTRUMENT_TRUMPET || control-&gt;status != AGENT_STATUS_READY)
+        return I2C_RESULT_INVALID_STATE;
+    improvisation_t *solo=&amp;control-&gt;improv;
+    if (packet-&gt;command == CMD_SET_CONTEXT) {
+        if (packet-&gt;length != 9) return I2C_RESULT_INVALID_LENGTH;
+        memset(solo,0,sizeof(*solo));
+        memcpy(&amp;solo-&gt;seed,packet-&gt;payload,4);
+        memcpy(&amp;solo-&gt;key_mask,packet-&gt;payload+4,2);
+        solo-&gt;feel=(music_feel_t)packet-&gt;payload[6];
+        memcpy(&amp;solo-&gt;expected_chords,packet-&gt;payload+7,2);
+        if (!solo-&gt;expected_chords || solo-&gt;expected_chords&gt;CHORD_PROGRESSION_MAX_CHORDS ||
+            !solo-&gt;key_mask || (solo-&gt;key_mask &amp; ~CHORD_PITCH_CLASS_MASK) ||
+            (solo-&gt;feel != MUSIC_FEEL_STRAIGHT &amp;&amp; solo-&gt;feel != MUSIC_FEEL_SWING)) {
+            solo-&gt;expected_chords=0;
+            return I2C_RESULT_INVALID_DATA;
+        }
+        return I2C_RESULT_OK;
+    }
+    if (!solo-&gt;expected_chords || solo-&gt;ready) return I2C_RESULT_INVALID_STATE;
+    if (packet-&gt;command == CMD_CONTEXT_CHORDS) {
+        if (packet-&gt;length&lt;11 || (packet-&gt;length-2)%9) return I2C_RESULT_INVALID_LENGTH;
+        uint16_t index; memcpy(&amp;index,packet-&gt;payload,2);
+        uint16_t count=(packet-&gt;length-2)/9;
+        if (index != solo-&gt;received_chords) return I2C_RESULT_SEQUENCE_ERROR;
+        if ((uint32_t)index+count &gt; solo-&gt;expected_chords) return I2C_RESULT_BUFFER_FULL;
+        for (uint16_t i=0;i&lt;count;i++) {
+            const uint8_t *data=packet-&gt;payload+2+i*9;
+            chord_t *chord=&amp;solo-&gt;chords[index+i];
+            uint16_t duration;
+            memcpy(&amp;chord-&gt;start_tick,data,4); memcpy(&amp;duration,data+4,2);
+            chord-&gt;duration_ticks=duration;
+            memcpy(&amp;chord-&gt;pitch_mask,data+6,2); chord-&gt;root=data[8];
+        }
+        solo-&gt;received_chords+=count;
+        return I2C_RESULT_OK;
+    }
+    if (packet-&gt;length) return I2C_RESULT_INVALID_LENGTH;
+    return improvisation_generate(solo,&amp;control-&gt;head_track,(instrument_id_t)AGENT_INSTRUMENT_ID)
+        ? I2C_RESULT_OK : I2C_RESULT_INVALID_DATA;
+}
+
+static head_player_t *agent_control_player(agent_control_t *control) {
+    return control-&gt;current_mode == AGENT_MODE_SOLO ? &amp;control-&gt;improv.player : &amp;control-&gt;head_player;
+}
+
+bool agent_control_schedule(agent_control_t *control, event_scheduler_t *scheduler,
+    uint64_t lookahead, uint64_t chorus_samples) {
+    if (!control || !scheduler || !chorus_samples || control-&gt;status != AGENT_STATUS_PLAYING) return false;
+    head_player_t *player=agent_control_player(control);
+    if (control-&gt;current_mode != AGENT_MODE_SILENT) head_player_schedule(player,scheduler,lookahead);
+    if (head_player_failed(player)) return false;
+    if (lookahead &lt; control-&gt;section_end_sample) return true;
+    if (!control-&gt;next_section_pending) return false;
+    if (control-&gt;current_mode != AGENT_MODE_SILENT &amp;&amp; !head_player_finished(player)) {
+        // Queue pressure can delay final submissions; retry within lookahead.
+        return control-&gt;submitted_samples+ AUDIO_SAMPLE_RATE/100 &lt; control-&gt;section_end_sample;
+    }
+    uint64_t next_origin=control-&gt;section_end_sample;
+    control-&gt;current_mode=control-&gt;next_mode;
+    control-&gt;next_section_pending=false;
+    control-&gt;section_end_sample+=chorus_samples;
+    if (control-&gt;current_mode != AGENT_MODE_SILENT) {
+        player=agent_control_player(control);
+        if (!head_player_start(player,next_origin,control-&gt;head_player.tempo_bpm)) return false;
+        head_player_schedule(player,scheduler,lookahead);
+        if (head_player_failed(player)) return false;
+    }
+    return true;
+}
+
+// ========================================
+// === PROCESS RECEIVED COMMANDS
+// ========================================
+// Poll for new I2C packets, process them, &amp; send ACK/NACK response
+void agent_control_poll(agent_control_t *control) {
+    // Empty control pointer
+    if (control == NULL) { return; }
+
+    i2c_packet_t packet;
+    if (!agent_i2c_receive_packet(&amp;packet)) {
+        return;
+    }
+
+    // Increment processed packet count &amp; handle command
+    control-&gt;processed_packets++;
+    i2c_result_t result = I2C_RESULT_INVALID_COMMAND;
+    switch (packet.command) {
+        case CMD_LOAD_BEGIN:
+            result = agent_control_load_begin(control, &amp;packet);
+            break;
+
+        case CMD_LOAD_DATA:
+            result = agent_control_load_data(control, &amp;packet);
+            break;
+
+        case CMD_LOAD_END:
+            result = agent_control_load_end(control, &amp;packet);
+            break;
+
+        case CMD_GET_STATUS:
+            if (packet.length == 0) {
+                agent_control_report_status(control, &amp;packet);
+                return;
+            }
+            result = I2C_RESULT_INVALID_LENGTH;
+            break;
+
+        case CMD_START_AT:
+            result = agent_control_start_at(control, &amp;packet);
+            if (result == I2C_RESULT_OK) {
+                return;
+            }
+            break;
+        
+        case CMD_SET_CONTEXT:
+        case CMD_CONTEXT_CHORDS:
+        case CMD_CONTEXT_END:
+            result = agent_control_context(control, &amp;packet);
+            break;
+
+        case CMD_PREPARE_SECTION:
+            result = agent_control_prepare_section(control, &amp;packet);
+            break;
+
+        default:
+            break;
+    }
+
+    if (result != I2C_RESULT_OK) {
+        control-&gt;rejected_commands++;
+    }
+
+    agent_control_respond(
+        packet.command,
+        packet.sequence,
+        result
+    );
+}</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

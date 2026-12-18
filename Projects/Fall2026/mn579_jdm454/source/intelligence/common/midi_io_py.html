@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>midi_io.py | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>midi_io.py</h1>
+<p class="source-path"><code>intelligence/common/midi_io.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="midi_io.py source"><code data-lang="python">&quot;&quot;&quot;MIDI channel isolation shared by head and performance exports.&quot;&quot;&quot;
+from music21 import midi
+
+def separate_midi_part_channels(midi_path):
+    &quot;&quot;&quot;Keep note-offs on one piano part from cutting off the other part.&quot;&quot;&quot;
+    midi_file = midi.MidiFile()
+    midi_file.open(str(midi_path))
+    midi_file.read()
+    midi_file.close()
+
+    note_tracks = [
+        track
+        for track in midi_file.tracks
+        if any(
+            event.type in (
+                midi.ChannelVoiceMessages.NOTE_ON,
+                midi.ChannelVoiceMessages.NOTE_OFF,
+            )
+            for event in track.events
+        )
+    ]
+
+    drum_tracks = [
+        track for track in note_tracks
+        if any(
+            event.type == midi.MetaEvents.SEQUENCE_TRACK_NAME
+            and event.data == b&quot;Percussion&quot;
+            for event in track.events
+        )
+    ]
+    other_tracks = [
+        track for track in note_tracks if track not in drum_tracks
+    ]
+    available_channels = [
+        channel for channel in range(1, 17) if channel != 10
+    ]
+    if len(other_tracks) &gt; len(available_channels):
+        raise ValueError(
+            f&quot;Cannot assign separate MIDI channels to &quot;
+            f&quot;{len(other_tracks)} melodic tracks while reserving channel 10.&quot;
+        )
+
+    for channel, track in zip(available_channels, other_tracks):
+        for event in track.events:
+            if isinstance(event.type, midi.ChannelVoiceMessages):
+                event.channel = channel
+
+    for track in drum_tracks:
+        for event in track.events:
+            if isinstance(event.type, midi.ChannelVoiceMessages):
+                event.channel = 10
+
+    midi_file.open(str(midi_path), &quot;wb&quot;)
+    midi_file.write()
+    midi_file.close()
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

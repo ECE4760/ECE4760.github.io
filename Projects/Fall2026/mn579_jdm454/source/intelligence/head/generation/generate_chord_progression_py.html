@@ -1,0 +1,754 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>generate_chord_progression.py | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>generate_chord_progression.py</h1>
+<p class="source-path"><code>intelligence/head/generation/generate_chord_progression.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="generate_chord_progression.py source"><code data-lang="python">
+import json
+import random
+from pathlib import Path
+from collections import Counter
+
+from music21 import (
+    stream,
+    chord,
+    instrument,
+    meter,
+    tempo,
+)
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
+BASE_DIR = Path(__file__).resolve().parent
+
+MODEL_FILE = BASE_DIR.parent / &quot;models&quot; / &quot;chord_markov_model.json&quot;
+OUTPUT_JSON = BASE_DIR.parent / &quot;output&quot; / &quot;generated_chord_progression.json&quot;
+OUTPUT_MIDI = BASE_DIR.parent / &quot;output&quot; / &quot;generated_chord_progression.mid&quot;
+
+# Available forms. Repeated letters always reuse the exact
+# same generated section.
+AVAILABLE_FORMS = [
+    &quot;AABA&quot;,
+    &quot;ABAC&quot;,
+    &quot;ABAB&quot;,
+]
+
+DEFAULT_FORM = &quot;AABA&quot;
+
+# Each section is 8 bars in 4/4.
+BARS_PER_SECTION = 8
+BEATS_PER_BAR = 4
+
+# MIDI settings
+TEMPO_BPM = 120
+BASS_OCTAVE = 3
+MIN_TAIL_CHORD_BEATS = 0.5
+
+# Random seed. Set to an integer for reproducible results.
+RANDOM_SEED = None
+
+# If True, use only strong/moderate confidence joint
+# transitions when available for the current state.
+USE_CONFIDENT_TRANSITIONS = False
+
+# Minimum number of confident transitions required before
+# preferring the confidence-filtered distribution.
+MIN_CONFIDENT_TRANSITIONS = 2
+
+# Melody-aware chord selection remains probabilistic while
+# preferring chords that support sustained melody pitches.
+MELODY_HARMONY_BIAS = 4.0
+NON_CHORD_TONE_FIT = 0.2
+
+# ============================================================
+# PITCH UTILITIES
+# ============================================================
+
+PITCH_CLASS_NAMES = [
+    &quot;C&quot;, &quot;C#&quot;, &quot;D&quot;, &quot;Eb&quot;, &quot;E&quot;, &quot;F&quot;,
+    &quot;F#&quot;, &quot;G&quot;, &quot;Ab&quot;, &quot;A&quot;, &quot;Bb&quot;, &quot;B&quot;
+]
+
+
+def pitch_class_name(pitch_class):
+    return PITCH_CLASS_NAMES[int(pitch_class) % 12]
+
+
+def root_to_midi(root, octave=BASS_OCTAVE):
+    &quot;&quot;&quot;
+    Convert a pitch class into a MIDI pitch in the
+    requested octave.
+    &quot;&quot;&quot;
+
+    return 12 * (octave + 1) + int(root)
+
+
+def get_chord_pitches(root, state):
+    &quot;&quot;&quot;
+    Reconstruct a chord from:
+        - Root pitch class
+        - Bass interval relative to root
+        - Intervals measured from bass
+
+    The voicing is reconstructed in a comfortable register.
+    &quot;&quot;&quot;
+
+    bass_interval = state.get(
+        &quot;bass_interval_from_root&quot;
+    )
+
+    if bass_interval is None:
+        bass_interval = 0
+
+    bass_pitch_class = (
+        root + int(bass_interval)
+    ) % 12
+
+    bass_midi = root_to_midi(bass_pitch_class)
+
+    intervals = state.get(
+        &quot;intervals_from_bass&quot;, []
+    )
+
+    pitches = sorted({
+        bass_midi + int(interval)
+        for interval in intervals
+    })
+
+    # Guarantee at least one note.
+    if not pitches:
+        pitches = [root_to_midi(root)]
+
+    return pitches
+
+
+# ============================================================
+# RANDOM SAMPLING UTILITIES
+# ============================================================
+
+def weighted_choice(counter):
+    &quot;&quot;&quot;
+    Choose a key using its associated count as weight.
+    &quot;&quot;&quot;
+
+    if not counter:
+        raise ValueError(&quot;Cannot sample from an empty distribution.&quot;)
+
+    items = list(counter.items())
+
+    return random.choices(
+        [item[0] for item in items],
+        weights=[item[1] for item in items],
+        k=1
+    )[0]
+
+
+def sample_initial_state(model):
+    &quot;&quot;&quot;
+    Sample the initial chord state from the training data.
+    &quot;&quot;&quot;
+
+    counts = model[&quot;initial_state_counts&quot;]
+
+    candidates = {}
+
+    for state_key, count in counts.items():
+
+        state = json.loads(state_key)
+
+        if (
+            state[&quot;family&quot;] != &quot;unknown&quot;
+            and state[&quot;quality&quot;] != &quot;unknown&quot;
+        ):
+            candidates[state_key] = count
+
+    if not candidates:
+        candidates = counts
+
+    return json.loads(
+        weighted_choice(candidates)
+    )
+
+
+def sample_initial_root(model):
+    &quot;&quot;&quot;
+    Choose an initial root using the observed root
+    distribution.
+    &quot;&quot;&quot;
+
+    root_counts = {
+        int(root): count
+        for root, count in model[&quot;root_counts&quot;].items()
+    }
+
+    return weighted_choice(root_counts)
+
+
+def sample_duration(model, state):
+    &quot;&quot;&quot;
+    Sample a chord duration from the durations observed
+    for this chord state.
+
+    Falls back to the global duration distribution if
+    the state has no recorded durations.
+    &quot;&quot;&quot;
+
+    state_key = json.dumps(
+        state,
+        sort_keys=True,
+        separators=(&quot;,&quot;, &quot;:&quot;)
+    )
+
+    duration_data = model.get(
+        &quot;duration_counts_by_state&quot;, {}
+    )
+
+    durations = duration_data.get(state_key, {})
+
+    if not durations:
+        global_durations = Counter()
+
+        for state_durations in duration_data.values():
+            for duration, count in state_durations.items():
+                global_durations[duration] += count
+
+        durations = global_durations
+
+    if not durations:
+        return 4.0
+
+    selected = weighted_choice(durations)
+
+    return float(selected)
+
+
+def melody_chord_fit(root, state, melody_events, start, end):
+    chord_pitch_classes = {
+        pitch % 12 for pitch in get_chord_pitches(root, state)
+    }
+    weighted_duration = 0.0
+    weighted_match = 0.0
+
+    for event in melody_events:
+        if event.get(&quot;type&quot;) != &quot;note&quot; or event.get(&quot;pitch&quot;) is None:
+            continue
+
+        overlap = max(
+            0.0,
+            min(end, event[&quot;start&quot;] + event[&quot;duration&quot;])
+            - max(start, event[&quot;start&quot;])
+        )
+        if overlap == 0:
+            continue
+
+        weighted_duration += overlap
+        if int(event[&quot;pitch&quot;]) % 12 in chord_pitch_classes:
+            weighted_match += overlap
+        else:
+            weighted_match += overlap * NON_CHORD_TONE_FIT
+
+    if not weighted_duration:
+        return 0.0
+
+    return weighted_match / weighted_duration
+
+
+def sample_initial_chord(model, melody_events):
+    candidates = {}
+
+    for state_key, state_count in model[&quot;initial_state_counts&quot;].items():
+        state = json.loads(state_key)
+        if state[&quot;family&quot;] == &quot;unknown&quot; or state[&quot;quality&quot;] == &quot;unknown&quot;:
+            continue
+
+        for root, root_count in model[&quot;root_counts&quot;].items():
+            root = int(root)
+            fit = melody_chord_fit(
+                root,
+                state,
+                melody_events,
+                0,
+                BEATS_PER_BAR
+            )
+            candidates[(state_key, root)] = (
+                state_count * root_count
+                * (1 + MELODY_HARMONY_BIAS * fit)
+            )
+
+    if not candidates:
+        state = sample_initial_state(model)
+        return state, sample_initial_root(model)
+
+    state_key, root = weighted_choice(candidates)
+    return json.loads(state_key), root
+
+
+# ============================================================
+# JOINT TRANSITION SAMPLING
+# ============================================================
+
+def get_joint_transition_distribution(model, state):
+    &quot;&quot;&quot;
+    Retrieve the joint transition distribution for the
+    current chord state.
+    &quot;&quot;&quot;
+
+    state_key = json.dumps(
+        state,
+        sort_keys=True,
+        separators=(&quot;,&quot;, &quot;:&quot;)
+    )
+
+    full_counts = model.get(
+        &quot;joint_transition_counts&quot;, {}
+    )
+
+    confident_counts = model.get(
+        &quot;confident_joint_transition_counts&quot;, {}
+    )
+
+    full_distribution = full_counts.get(
+        state_key, {}
+    )
+
+    confident_distribution = confident_counts.get(
+        state_key, {}
+    )
+
+    # Optionally prefer confident transitions when enough
+    # examples are available.
+    if USE_CONFIDENT_TRANSITIONS:
+
+        confident_total = sum(
+            confident_distribution.values()
+        )
+
+        if confident_total &gt;= MIN_CONFIDENT_TRANSITIONS:
+            return confident_distribution
+
+    if full_distribution:
+        return full_distribution
+
+    return None
+
+
+def sample_next_chord(
+    model,
+    current_state,
+    current_root,
+    melody_events=None,
+    start_time=0
+):
+    &quot;&quot;&quot;
+    Sample the next chord using learned transitions and optional melody fit.
+
+    The root movement, family, quality, and voicing
+    information are selected together.
+    &quot;&quot;&quot;
+
+    distribution = get_joint_transition_distribution(
+        model,
+        current_state
+    )
+
+    if not distribution:
+        print(
+            &quot;Warning: No transitions found for current &quot;
+            &quot;state. Using global joint distribution.&quot;
+        )
+
+        distribution = Counter()
+        for transitions in model[&quot;joint_transition_counts&quot;].values():
+            distribution.update(transitions)
+
+    if melody_events is not None:
+        weighted_outcomes = {}
+        for outcome_key, count in distribution.items():
+            candidate = json.loads(outcome_key)
+            candidate_root = (
+                current_root + int(candidate[&quot;root_movement&quot;])
+            ) % 12
+            candidate_state = {
+                &quot;family&quot;: candidate[&quot;next_family&quot;],
+                &quot;quality&quot;: candidate[&quot;next_quality&quot;],
+                &quot;intervals_from_bass&quot;: (
+                    candidate[&quot;next_intervals_from_bass&quot;]
+                ),
+                &quot;bass_interval_from_root&quot;: (
+                    candidate[&quot;next_bass_interval_from_root&quot;]
+                ),
+            }
+            fit = melody_chord_fit(
+                candidate_root,
+                candidate_state,
+                melody_events,
+                start_time,
+                start_time + BEATS_PER_BAR
+            )
+            weighted_outcomes[outcome_key] = (
+                count * (1 + MELODY_HARMONY_BIAS * fit)
+            )
+        outcome_key = weighted_choice(weighted_outcomes)
+    else:
+        outcome_key = weighted_choice(distribution)
+
+    outcome = json.loads(outcome_key)
+
+    movement = int(outcome[&quot;root_movement&quot;])
+
+    next_root = (
+        current_root + movement
+    ) % 12
+
+    next_state = {
+        &quot;family&quot;: outcome[&quot;next_family&quot;],
+        &quot;quality&quot;: outcome[&quot;next_quality&quot;],
+        &quot;intervals_from_bass&quot;: (
+            outcome[&quot;next_intervals_from_bass&quot;]
+        ),
+        &quot;bass_interval_from_root&quot;: (
+            outcome[&quot;next_bass_interval_from_root&quot;]
+        ),
+    }
+
+    return next_state, next_root
+
+
+# ============================================================
+# SECTION GENERATION
+# ============================================================
+
+def generate_section(
+    model,
+    section_name,
+    bars=BARS_PER_SECTION,
+    melody_events=None
+):
+    &quot;&quot;&quot;
+    Generate one unique section.
+
+    The section is generated once. Repeated sections in
+    the final form reuse this exact event list.
+    &quot;&quot;&quot;
+
+    target_length = bars * BEATS_PER_BAR
+
+    if melody_events is None:
+        current_state = sample_initial_state(model)
+        current_root = sample_initial_root(model)
+    else:
+        current_state, current_root = sample_initial_chord(
+            model,
+            melody_events
+        )
+
+    events = []
+
+    current_time = 0.0
+
+    while current_time &lt; target_length:
+
+        duration = sample_duration(
+            model,
+            current_state
+        )
+
+        # Ensure positive duration.
+        duration = max(duration, 0.25)
+
+        # Prevent the section from exceeding its target.
+        duration = min(
+            duration,
+            target_length - current_time
+        )
+
+        pitches = get_chord_pitches(
+            current_root,
+            current_state
+        )
+
+        event = {
+            &quot;start&quot;: round(current_time, 6),
+            &quot;duration&quot;: round(duration, 6),
+            &quot;root&quot;: current_root,
+            &quot;root_name&quot;: pitch_class_name(current_root),
+            &quot;family&quot;: current_state[&quot;family&quot;],
+            &quot;quality&quot;: current_state[&quot;quality&quot;],
+            &quot;intervals_from_bass&quot;: (
+                current_state[&quot;intervals_from_bass&quot;]
+            ),
+            &quot;bass_interval_from_root&quot;: (
+                current_state[&quot;bass_interval_from_root&quot;]
+            ),
+            &quot;pitches&quot;: pitches,
+            &quot;section&quot;: section_name,
+        }
+
+        events.append(event)
+
+        current_time += duration
+
+        if current_time &gt;= target_length:
+            break
+
+        remaining = target_length - current_time
+        if remaining &lt; MIN_TAIL_CHORD_BEATS:
+            events[-1][&quot;duration&quot;] = round(
+                events[-1][&quot;duration&quot;] + remaining,
+                6,
+            )
+            current_time = target_length
+            break
+
+        # Generate the next chord.
+        current_state, current_root = sample_next_chord(
+            model,
+            current_state,
+            current_root,
+            melody_events,
+            current_time
+        )
+
+    return events
+
+
+# ============================================================
+# FORM GENERATION
+# ============================================================
+
+def choose_form():
+    &quot;&quot;&quot;
+    Choose a form for the generated progression.
+    &quot;&quot;&quot;
+
+    if DEFAULT_FORM is not None:
+        return DEFAULT_FORM
+
+    return random.choice(AVAILABLE_FORMS)
+
+
+def generate_progression(model, form=None, melody_sections=None):
+    &quot;&quot;&quot;
+    Generate a complete progression.
+
+    Each unique section letter is generated only once.
+    When melody sections are supplied, chord choices are biased
+    toward their sustained pitches. Repeated letters reuse the
+    exact same chord events, roots, voicings, and durations.
+    &quot;&quot;&quot;
+
+    if form is None:
+        form = choose_form()
+
+    form = form.upper()
+
+    if not form or not form.isalpha():
+        raise ValueError(&quot;Invalid musical form.&quot;)
+
+    print(f&quot;\nSelected form: {form}&quot;)
+
+    unique_sections = {}
+
+    # Generate each unique section exactly once.
+    for section_letter in dict.fromkeys(form):
+
+        print(f&quot;Generating section {section_letter}...&quot;)
+
+        unique_sections[section_letter] = generate_section(
+            model,
+            section_letter,
+            BARS_PER_SECTION,
+            (
+                melody_sections[section_letter]
+                if melody_sections is not None
+                else None
+            )
+        )
+
+    # --------------------------------------------------------
+    # Assemble the complete progression
+    # --------------------------------------------------------
+
+    progression = []
+
+    section_length = (
+        BARS_PER_SECTION * BEATS_PER_BAR
+    )
+
+    for section_index, section_letter in enumerate(form):
+
+        section_offset = section_index * section_length
+
+        section_events = unique_sections[section_letter]
+
+        for original_event in section_events:
+
+            event = original_event.copy()
+
+            event[&quot;start&quot;] = round(
+                event[&quot;start&quot;] + section_offset,
+                6
+            )
+
+            event[&quot;section_instance&quot;] = section_index + 1
+
+            progression.append(event)
+
+    return {
+        &quot;form&quot;: form,
+        &quot;bars_per_section&quot;: BARS_PER_SECTION,
+        &quot;beats_per_bar&quot;: BEATS_PER_BAR,
+        &quot;tempo&quot;: TEMPO_BPM,
+        &quot;total_bars&quot;: len(form) * BARS_PER_SECTION,
+        &quot;total_beats&quot;: len(form) * section_length,
+        &quot;sections&quot;: unique_sections,
+        &quot;events&quot;: progression,
+    }
+
+
+# ============================================================
+# MIDI EXPORT
+# ============================================================
+
+def export_midi(progression):
+    &quot;&quot;&quot;
+    Export the generated progression as a MIDI file.
+    &quot;&quot;&quot;
+
+    score = stream.Score()
+    part = stream.Part()
+
+    part.insert(0, instrument.Piano())
+    part.insert(0, meter.TimeSignature(&quot;4/4&quot;))
+    part.insert(0, tempo.MetronomeMark(
+        number=TEMPO_BPM
+    ))
+
+    for event in progression[&quot;events&quot;]:
+
+        notes = [
+            chord.pitch.Pitch(midi=pitch_number)
+            for pitch_number in event[&quot;pitches&quot;]
+        ]
+
+        generated_chord = chord.Chord(notes)
+
+        generated_chord.duration.quarterLength = (
+            event[&quot;duration&quot;]
+        )
+
+        part.insert(
+            event[&quot;start&quot;],
+            generated_chord
+        )
+
+    score.insert(0, part)
+
+    score.write(
+        &quot;midi&quot;,
+        fp=str(OUTPUT_MIDI)
+    )
+
+    print(f&quot;\nMIDI saved to: {OUTPUT_MIDI}&quot;)
+
+
+# ============================================================
+# JSON EXPORT
+# ============================================================
+
+def export_json(progression):
+
+    with open(OUTPUT_JSON, &quot;w&quot;) as file:
+        json.dump(progression, file, indent=4)
+
+    print(f&quot;JSON saved to: {OUTPUT_JSON}&quot;)
+
+
+# ============================================================
+# DISPLAY PROGRESSION
+# ============================================================
+
+def print_progression(progression):
+
+    print(&quot;\n========== GENERATED PROGRESSION ==========&quot;)
+
+    print(f&quot;Form: {progression['form']}&quot;)
+    print(f&quot;Total bars: {progression['total_bars']}&quot;)
+    print(f&quot;Tempo: {progression['tempo']} BPM&quot;)
+
+    for section_index, section_letter in enumerate(
+        progression[&quot;form&quot;]
+    ):
+
+        section_start = (
+            section_index
+            * progression[&quot;bars_per_section&quot;]
+            * progression[&quot;beats_per_bar&quot;]
+        )
+
+        print(
+            f&quot;\nSECTION {section_letter} &quot;
+            f&quot;(starts at beat {section_start})&quot;
+        )
+
+        events = progression[&quot;sections&quot;][section_letter]
+
+        for event in events:
+
+            print(
+                f&quot;Beat {event['start']:&gt;6.2f} | &quot;
+                f&quot;{event['root_name']:&lt;3} &quot;
+                f&quot;{event['quality']:&lt;20} | &quot;
+                f&quot;Duration: {event['duration']:&gt;5.2f}&quot;
+            )
+
+
+# ============================================================
+# MAIN
+# ============================================================
+
+def main():
+
+    if RANDOM_SEED is not None:
+        random.seed(RANDOM_SEED)
+
+    print(&quot;Loading chord Markov model...&quot;)
+
+    with open(MODEL_FILE, &quot;r&quot;) as file:
+        model = json.load(file)
+
+    if &quot;joint_transition_counts&quot; not in model:
+        raise ValueError(
+            &quot;The model does not contain joint transition &quot;
+            &quot;data. Run train_chord_markov.py first.&quot;
+        )
+
+    progression = generate_progression(model)
+
+    print_progression(progression)
+
+    export_json(progression)
+
+    export_midi(progression)
+
+    print(&quot;\nGeneration complete!&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    main()
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

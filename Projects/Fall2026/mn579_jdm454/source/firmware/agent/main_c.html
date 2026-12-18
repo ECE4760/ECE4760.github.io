@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>main.c | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>main.c</h1>
+<p class="source-path"><code>firmware/agent/main.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="main.c source"><code data-lang="c">/* 
+ * Core 0:  Receives commands, schedules upcoming musical events, and transmits PCM samples
+ * Core 1:  Renders musical events into PCM blocks using the existing audio engine
+ * PIO:     Consumes PCM samples according to the conductor's shared clock
+ *
+ */
+
+#include &lt;stdio.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;string.h&gt;
+
+#include &quot;pico/stdlib.h&quot;
+#include &quot;pico/multicore.h&quot;
+#include &quot;pico/util/queue.h&quot;
+#include &quot;pt_cornell_rp2040_v1_4.h&quot;
+
+#include &quot;agent_i2c.h&quot;
+#include &quot;agent_control.h&quot;
+#include &quot;pcm_transmitter.h&quot;
+#include &quot;status_leds.h&quot;
+
+#include &quot;audio_config.h&quot;
+#include &quot;audio_types.h&quot;
+#include &quot;timing.h&quot;
+
+#include &quot;musical_events.h&quot;
+#include &quot;event_scheduler.h&quot;
+#include &quot;audio_engine.h&quot;
+
+// Shared sample-based synthesis (all instrument agents)
+#include &quot;synthesis_interface.h&quot;
+
+// ========================================
+// === AGENT CONFIGURATION
+// ========================================
+#ifndef AGENT_INSTRUMENT_NAME
+#define AGENT_INSTRUMENT_NAME &quot;unknown&quot;
+#endif
+
+#ifndef AGENT_INSTRUMENT_ID
+#error &quot;AGENT_INSTRUMENT_ID must be defined by CMake&quot;
+#endif
+
+#define LED_PIN PICO_DEFAULT_LED_PIN
+
+// Schedule musical events 20ms ahead of PCM submission
+#define HEAD_LOOKAHEAD_SAMPLES (AUDIO_SAMPLE_RATE / 50)
+
+// ========================================
+// === SHARED SYNTHESIS COMPONENTS
+// ========================================
+// Event queue and renderer shared between both agent cores
+static event_scheduler_t event_scheduler;
+static audio_engine_t audio_engine;
+static agent_control_t agent_control;
+
+// ========================================
+// === DUAL-CORE PCM BUFFERING
+// ========================================
+// Four completed audio blocks may wait for transmission
+#define AGENT_PCM_QUEUE_BLOCKS 4
+
+// Thread-safe queue transferring complete PCM blocks
+// from Core 1 (producer) to Core 0 (consumer)
+static queue_t pcm_queue;
+
+// Track occasions when Core 0 needs PCM but queue is empty
+static uint32_t pcm_underrun_count = 0;
+
+// Core 1 audio rendering diagnostics
+static volatile uint32_t render_max_us = 0;
+static volatile uint32_t render_last_us = 0;
+static volatile uint32_t render_deadline_misses = 0;
+static volatile uint32_t rendered_blocks = 0;
+
+// ========================================
+// === TRANSMIT ONE PCM BLOCK (CORE 0)
+// ========================================
+static void pcm_transmit_block(
+    const audio_agent_block_t *block
+) {
+
+    // Queue all 48 PCM samples into PIO transmitter
+    for (uint32_t frame = 0; frame &lt; AUDIO_BLOCK_FRAMES; frame++) {
+        pcm_transmitter_write(block-&gt;samples[frame]);
+    }
+}
+
+// === CORE 1: PCM GENERATION PROTOTHREAD
+//     (1) Generate one complete PCM block
+//     (2) Wait cooperatively for queue capacity
+//     (3) Transfer block to Core 0
+//     (4) Yield to other Core 1 protothreads
+// ========================================
+static PT_THREAD(protothread_pcm_generate(struct pt *pt)) {
+    PT_BEGIN(pt);
+    // Static storage preserves block contents across yields
+    static audio_agent_block_t block;
+    while (true) {
+        // Measure complete block generation time,
+        // including musical event dispatch and synthesis.
+        uint32_t render_start_us = time_us_32();
+        if (!audio_engine_render_block(&amp;audio_engine, &amp;block)) {
+            memset(&amp;block, 0, sizeof(block));
+        }
+
+        uint32_t elapsed_us = time_us_32() - render_start_us;
+        render_last_us = elapsed_us;
+
+        if (elapsed_us &gt; render_max_us)  render_max_us = elapsed_us;
+        if (elapsed_us &gt; 1000)           render_deadline_misses++;
+        rendered_blocks++;
+
+        // Yield until queue slot available; queue_try_add():
+        // copies completed block --&gt; multicore-safe queue on success
+        PT_YIELD_UNTIL(
+            pt,
+            queue_try_add(&amp;pcm_queue, &amp;block)
+        );
+
+        // Allow Core 1 to execute
+        PT_YIELD(pt);
+    }
+    PT_END(pt);
+}
+
+// ========================================
+// === CORE 1: PROTOTHREAD SCHEDULER
+// ========================================
+static void core1_main(void) {
+    // Register audio-generation protothread
+    pt_add_thread(protothread_pcm_generate);
+
+    // Future:
+    // pt_add_thread(protothread_music_generation);
+    // pt_add_thread(protothread_agent_diagnostics);
+
+    // Begin cooperative scheduling on Core 1
+    pt_schedule_start;
+}
+
+
+// ========================================
+// === MAIN (CORE 0)
+// ========================================
+int main(void) {
+    // === SYSTEM INITIALIZATION ===
+    stdio_init_all();
+    agent_i2c_init();
+    agent_control_init(&amp;agent_control);
+
+    gpio_init(LED_PIN);
+    gpio_set_dir(LED_PIN, GPIO_OUT);
+    status_leds_init(false);
+
+    // === RECEIVE HEAD &amp; START COMMAND ===
+    // Remain responsive to I2C before PCM clocks generated by conductor
+    while (agent_control.status != AGENT_STATUS_PREPARING) {
+        agent_control_poll(&amp;agent_control);
+
+        gpio_put(
+            AGENT_LED_PIN_READY,
+            agent_control.status == AGENT_STATUS_READY
+        );
+
+        gpio_put(
+            AGENT_LED_PIN_ERROR,
+            agent_control.status == AGENT_STATUS_ERROR
+        );
+
+        tight_loop_contents();
+    }
+
+    // === SYNTHESIS INITIALIZATION ===
+    event_scheduler_init(&amp;event_scheduler);
+
+    // === SELECT INSTRUMENT SYNTHESIZER ===
+    // All agents use shared sample-based synthesis;
+    // instrument-specific PCM bank &amp; polyphony determined
+    // at compile time (CMake)
+    const synthesis_interface_t *selected_synth = synthesis_get_interface();
+
+    bool audio_ready = audio_engine_init(
+        &amp;audio_engine,
+        &amp;event_scheduler,
+        selected_synth,
+        0
+    );
+
+    bool pcm_ready = pcm_transmitter_init();
+
+    // Calculate duration of one complete head
+    uint64_t chorus_samples;
+
+    bool timing_ready = music_ticks_to_samples(
+        agent_control.duration_ticks,
+        agent_control.head_player.tempo_bpm,
+        &amp;chorus_samples
+    );
+
+    if (!audio_ready || !pcm_ready ||
+        !timing_ready || (chorus_samples == 0)) {
+
+        agent_control_start_prepared(
+            &amp;agent_control,
+            I2C_RESULT_INTERNAL_ERROR
+        );
+
+        gpio_put(AGENT_LED_PIN_ERROR, 1);
+
+        while (true) {
+            tight_loop_contents();
+        }
+    }
+
+    // Initial performance section always the head
+    agent_control.current_mode = AGENT_MODE_HEAD;
+    agent_control.section_end_sample =
+        (agent_control.head_player.origin_sample + chorus_samples);
+
+    // === INITIAL HEAD SCHEDULING ===
+    // Queue events before Core 1 begins rendering
+    head_player_schedule(
+        &amp;agent_control.head_player,
+        &amp;event_scheduler,
+        HEAD_LOOKAHEAD_SAMPLES
+    );
+
+    if (head_player_failed(&amp;agent_control.head_player)) {
+        agent_control_start_prepared(
+            &amp;agent_control,
+            I2C_RESULT_INTERNAL_ERROR
+        );
+
+        gpio_put(AGENT_LED_PIN_ERROR, 1);
+
+        while (true) {
+            tight_loop_contents();
+        }
+    }
+
+    // === DUAL-CORE PCM QUEUE ===
+    queue_init(
+        &amp;pcm_queue,
+        sizeof(audio_agent_block_t),
+        AGENT_PCM_QUEUE_BLOCKS
+    );
+
+    multicore_reset_core1();
+    multicore_launch_core1(core1_main);
+
+    // Wait for initial audio blocks
+    uint64_t prepare_start_us = time_us_64();
+
+    while (queue_get_level(&amp;pcm_queue) &lt; 2) {
+        if (time_us_64() - prepare_start_us &gt; 50000) {
+            agent_control_start_prepared(
+                &amp;agent_control,
+                I2C_RESULT_INTERNAL_ERROR
+            );
+
+            gpio_put(AGENT_LED_PIN_ERROR, 1);
+
+            while (true) {
+                tight_loop_contents();
+            }
+        }
+
+        tight_loop_contents();
+    }
+
+    // === SYNCHRONIZED PCM STARTUP ===
+    audio_agent_block_t tx_block;
+    queue_remove_blocking(&amp;pcm_queue, &amp;tx_block);
+
+    // Prefill four-entry PIO TX FIFO before enabling state machine
+    for (uint32_t i = 0; i &lt; 4; i++) {
+        pcm_transmitter_write(tx_block.samples[i]);
+    }
+
+    // PIO waits for conductor-generated FSYNC
+    pcm_transmitter_start();
+
+    // Ack only after initial PCM prepared
+    agent_control_start_prepared(
+        &amp;agent_control,
+        I2C_RESULT_OK
+    );
+
+    gpio_put(AGENT_LED_PIN_READY, 1);
+    gpio_put(AGENT_LED_PIN_ACTIVITY, 1);
+
+    // Send remainder of first audio block;
+    // Block until conductor enables PCM clocks
+    for (uint32_t i = 4; i &lt; AUDIO_BLOCK_FRAMES; i++) {
+        pcm_transmitter_write(tx_block.samples[i]);
+    }
+
+    agent_control.submitted_samples = AUDIO_BLOCK_FRAMES;
+
+    // === CONTINUOUS PLAYBACK ===
+    while (true) {
+        // Process pending musical commands
+        agent_control_poll(&amp;agent_control);
+
+        uint64_t lookahead = 
+            (agent_control.submitted_samples + HEAD_LOOKAHEAD_SAMPLES);
+
+        if (!agent_control_schedule(&amp;agent_control,&amp;event_scheduler,lookahead,chorus_samples)) {
+            agent_control.status=AGENT_STATUS_ERROR;
+        }
+
+        // === RETRIEVE &amp; TRANSMIT PCM ===
+        if (!queue_try_remove(&amp;pcm_queue, &amp;tx_block)) {
+            // Substitute silence on queue underrun
+            memset(&amp;tx_block, 0, sizeof(tx_block));
+            pcm_underrun_count++;
+        }
+
+        pcm_transmit_block(&amp;tx_block);
+        agent_control.submitted_samples += AUDIO_BLOCK_FRAMES;
+
+        // === STATUS INDICATORS ===
+        bool playback_error = (pcm_underrun_count &gt; 0) ||
+                              (agent_control.status == AGENT_STATUS_ERROR);
+
+        gpio_put(AGENT_LED_PIN_ERROR, playback_error);
+        gpio_put(LED_PIN, !playback_error);
+
+        // === IMPROVISATION INDICATOR ===
+        bool currently_improvising =
+            agent_control.current_mode == AGENT_MODE_SOLO;
+
+        bool on_deck =
+            agent_control.next_section_pending &amp;&amp;
+            agent_control.next_mode == AGENT_MODE_SOLO;
+
+        // Solid            = currently improvising
+        // Blinking (2 Hz)  = upcoming soloist
+        gpio_put(
+            AGENT_LED_PIN_IMPROV,
+            currently_improvising ||
+            (on_deck &amp;&amp; ((time_us_64() / 250000) % 2))
+        );
+
+        gpio_put(
+            AGENT_LED_PIN_ACTIVITY,
+            agent_control.current_mode != AGENT_MODE_SILENT
+        );
+    }
+
+    return 0;
+}
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

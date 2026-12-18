@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>synthesis.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>synthesis.c</h1>
+<p class="source-path"><code>firmware/agent/common/synthesis.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="synthesis.c source"><code data-lang="c">
+/*
+ * synthesis.c
+ *
+ * Shared implementation of sample-based instrument synthesis...
+ *
+ * SAMPLE SELECTION:
+ *  - Select nearest recorded MIDI pitch
+ *  - Select velocity layer &amp; round-robin variation
+ *
+ * VOICE MANAGEMENT:
+ *  - Assign available voices to new notes
+ *  - Reuse releasing / oldest voices when necessary
+ *
+ * SAMPLE PLAYBACK:
+ *  - UQ20.12 fixed-point playback position
+ *  - Pitch adjustment via fractional playback rate
+ *  - Linear interpolation between PCM samples
+ *  - Support one-shot, finite &amp; sustained playback
+ *
+ * AUDIO GENERATION:
+ *  - Apply fix15 velocity gain &amp; release envelopes
+ *  - Mix active voices into signed 16-bit mono PCM
+ *
+ */
+
+#include &quot;synthesis.h&quot;
+#include &quot;sample_bank.h&quot;
+#include &quot;voice_manager.h&quot;
+
+#include &lt;stdint.h&gt;
+#include &lt;math.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+
+// ========================================
+// === SYNTHESIS CONFIGURATION
+// ========================================
+#define SAMPLE_RATE         48000u  // 48kHz
+
+// UQ20.12 playback position
+// -&gt; large integer index into PCM bank (MAX: 1,048,575)
+// -&gt; fractional position: pitch shifting &amp; interpolation (resoluition)
+#define POSITION_FRAC_BITS  12u
+#define POSITION_ONE        (1u &lt;&lt; POSITION_FRAC_BITS)
+
+// Q15 amplitude scaling (unity gain; 2^15)
+#define AMPLITUDE_ONE       32768
+
+// Velocity layer selection (MIDI: 1-127)
+// 1–79	    (0)	Softer playing
+// 80–127	(1)	Harder playing
+#define VELOCITY_THRESHOLD  80
+
+// Release durations (in samples @ 48 kHz)
+// Reduce audible click sound at sample begin/end
+#define RELEASE_SUSTAIN     4800    // 100ms
+#define RELEASE_FINITE      2400    // 50ms
+#define RELEASE_CHOKE       240     // 5ms
+
+#define RELEASE_STACCATO    720     // 15ms
+
+// ========================================
+// === VOICE STATE
+// ========================================
+typedef struct {
+    const sample_region_t *region;
+
+    uint32_t position;          // Current playback position (UQ20.12)
+    uint32_t step;              // Position increment per output sample
+
+    int32_t gain;               // Velocity-dependent amplitude (Q15)
+    int32_t volume;             // Note-specific expression gain (Q15)
+    int32_t envelope;           // Current envelope amplitude (Q15)
+    int32_t release;            // Envelope decrement per sample
+
+    bool staccato;              // Shortened release
+    bool sustain_deferred;      // NOTE_OFF pending pedal release
+} sample_voice_t;
+
+// Shared voice manager &amp; corresponding sample playback state
+static voice_manager_t voice_manager;
+static sample_voice_t voices[VOICE_MANAGER_MAX_VOICES];
+
+// Round-robin counters [MIDI pitch][velocity layer]
+static unsigned round_robin[128][2];
+
+// Instrument-wide sustain pedal state
+static bool sustain_down = false;
+
+// ========================================
+// === INITIALIZATION
+// ========================================
+void synthesis_init(unsigned voice_count) {
+    // Limit polyphony to available storage
+    if (voice_count &gt; VOICE_MANAGER_MAX_VOICES) {
+        voice_count = VOICE_MANAGER_MAX_VOICES;
+    }
+
+    // RESET voice manager &amp; corresponding sample state
+    voice_manager_init(&amp;voice_manager, (uint8_t)voice_count);
+    sustain_down = false;
+
+    memset(voices, 0, sizeof(voices));
+    memset(round_robin, 0, sizeof(round_robin));
+}
+
+// ========================================
+// === RELEASE ENVELOPE
+// ========================================
+// Transition voice to RELEASING &amp; determine envelope decrement
+static void sample_voice_release(
+    unsigned slot,
+    unsigned num_samples
+) {
+    voice_t *voice = &amp;voice_manager.voices[slot];
+    sample_voice_t *sample = &amp;voices[slot];
+
+    // Begin release through shared voice manager
+    if (voice_manager_release(&amp;voice_manager, voice-&gt;note_id)) {
+        // Round upward --&gt; ensure envelope reaches zero
+        sample-&gt;release = (sample-&gt;envelope + (int)num_samples - 1)
+                          / (int)num_samples;
+    }
+}
+
+// ========================================
+// === NOTE ON
+// ========================================
+void synthesis_on(
+    unsigned note_id,
+    unsigned pitch,
+    unsigned velocity
+) {
+    // Validate note ID, MIDI pitch, velocity &amp; polyphony
+    if (note_id &gt; UINT16_MAX || pitch &gt; 127 ||
+        !velocity || !voice_manager.max_voices) {
+        return;
+    }
+
+    // Clamp to max velocity (MIDI)
+    if (velocity &gt; 127) velocity = 127;
+
+    // Reject duplicate active note IDs
+    if (voice_manager_find(&amp;voice_manager, (uint16_t)note_id)) {
+        return;
+    }
+
+    // === SELECT VELOCITY LAYER ===
+    // Samples contain different recordings for softer/harder playing
+    unsigned layer = (velocity &gt;= VELOCITY_THRESHOLD);
+
+    // === FIND NEAREST SAMPLE ===
+    //  &gt; Prioritize pitch proximity, then velocity layer
+    //  &gt; One-shot samples (drums) require exact MIDI pitch
+    unsigned best_score = UINT32_MAX;   // Lowest score encountered
+    unsigned match_count = 0;           // Equally suitable samples
+
+    const sample_region_t *selected = NULL;
+    for (uint32_t i = 0; i &lt; sample_region_count; i++) {
+        const sample_region_t *region = &amp;sample_regions[i];
+
+        // Calculate pitch difference (semitones)
+        unsigned distance = (unsigned)abs((int)pitch - region-&gt;root_midi);
+
+        // One-shot sample (drums) require exact pitch match
+        if ((region-&gt;mode == SAMPLE_ONE_SHOT) &amp;&amp; distance) continue;
+
+        // Score sample suitability
+        //  &gt; lower = better
+        //  &gt; prioritize pitch proximity (2pts/semitone)
+        //  &gt; velocity layer             (1pt mismatch)
+        unsigned score = distance * 2 + (region-&gt;layer != layer);
+
+        // New best match
+        if (score &lt; best_score) {
+            best_score = score;
+            match_count = 0;
+        }
+
+        // Count equally suitable samples for round robin
+        if (score == best_score) {
+            match_count++;
+        }
+    }
+    // No suitable sample
+    if (!match_count) return;
+
+    // === ROUND-ROBIN SELECTION ===
+    // Cycle through equally suitable sample variations...
+    //  (1) Determine which matching sample to select
+    //  (2) Rescan bank for that particular match
+    unsigned selection = round_robin[pitch][layer]++ % match_count;
+
+    for (uint32_t i = 0; i &lt; sample_region_count; i++) {
+        const sample_region_t *region = &amp;sample_regions[i];
+
+        // Recalculate sample suitability
+        unsigned distance = (unsigned)abs((int)pitch - region-&gt;root_midi);
+        if (region-&gt;mode == SAMPLE_ONE_SHOT &amp;&amp; distance) continue;
+        
+        // Count down matching samples until desired variation
+        unsigned score = distance * 2 + (region-&gt;layer != layer);
+        if (score == best_score &amp;&amp; selection-- == 0) {
+            selected = region;
+            break;
+        }
+    }
+
+    // === VALIDATE SAMPLE REGION ===
+    // Ensure selected PCM data within bank bounds
+    // &amp; representable by UQ20.12 playback position
+    if (!selected ||
+        !selected-&gt;length ||
+        (selected-&gt;length &gt;= (1u &lt;&lt; 20)) ||
+        (selected-&gt;offset &gt; sample_pcm_count) ||
+        (selected-&gt;length &gt; (sample_pcm_count - selected-&gt;offset))) {
+        return;
+    }
+
+    // Validate loop bounds for sustained samples
+    if ((selected-&gt;mode == SAMPLE_SUSTAIN) &amp;&amp;
+        !((selected-&gt;loop_start &lt; selected-&gt;loop_end) &amp;&amp;
+          (selected-&gt;loop_end &lt;= selected-&gt;length))) {
+        return;
+    }
+
+    // === HI-HAT CHOKING (DRUMS) ===
+    // New hi-hat event releases existing open hi-hat
+    // MIDI 42: Closed hi-hat
+    // MIDI 44: Pedal hi-hat
+    // MIDI 46: Open hi-hat
+    if ((selected-&gt;mode == SAMPLE_ONE_SHOT) &amp;&amp;
+        (pitch == 42 || pitch == 44 || pitch == 46)) {
+
+        for (unsigned i = 0; i &lt; voice_manager.max_voices; i++) {
+            voice_t *voice = &amp;voice_manager.voices[i];
+
+            if ((voice-&gt;state == VOICE_ACTIVE) &amp;&amp;
+                (voice-&gt;pitch == 46)) {
+                sample_voice_release(i, RELEASE_CHOKE);
+            }
+        }
+    }
+
+    // === ALLOCATE VOICE ===
+    // Shared manager handles allocation &amp; voice stealing
+    voice_t *voice = voice_manager_allocate(
+        &amp;voice_manager,
+        (uint16_t)note_id,
+        (uint8_t)pitch
+    );
+
+    if (!voice) return;
+
+    // Corresponding sample playback state
+    unsigned slot = (unsigned)(voice - voice_manager.voices);
+
+    // === CALCULATE PLAYBACK RATE ===
+    // Determine source samples advanced per output sample
+    // step = 2^12 * (source Fs / output Fs) * 2^(semitones / 12)
+    //
+    // step = 2048 --&gt; half-speed playback
+    // step = 4096 --&gt; original-speed playback
+    // step = 8192 --&gt; double-speed playback
+    uint32_t step = (uint32_t)llround(
+        (double)POSITION_ONE * selected-&gt;rate / SAMPLE_RATE *
+        pow(2.0, ((int)pitch - selected-&gt;root_midi) / 12.0)
+    );
+
+    // Prevent stationary playback position
+    if (!step) step = 1;
+
+    // === INITIALIZE SELECTED VOICE ===
+    voices[slot] = (sample_voice_t) {
+        .region     = selected,
+        .position   = 0,
+        .step       = step,
+
+        // Map MIDI velocity to 45-100% amplitude
+        .gain       = (int32_t)(AMPLITUDE_ONE *
+                      (0.45 + 0.55 * velocity / 127.0)),
+
+        .volume             = AMPLITUDE_ONE,
+        .envelope           = AMPLITUDE_ONE,
+        .release            = 0,
+        .staccato           = false,
+        .sustain_deferred   = false
+    };
+}
+
+// ========================================
+// === NOTE OFF
+// ========================================
+void synthesis_off(unsigned note_id) {
+    if (note_id &gt; UINT16_MAX) return;
+
+    // Find voice associated with requested note
+    voice_t *voice = voice_manager_find(
+        &amp;voice_manager,
+        (uint16_t)note_id
+    );
+
+    if (!voice || (voice-&gt;state != VOICE_ACTIVE)) return;
+
+    // Corresponding sample playback state
+    unsigned slot = (unsigned)(voice - voice_manager.voices);
+    sample_voice_t *sample = &amp;voices[slot];
+
+    // One-shot samples play independent of NOTE_OFF events
+    if (sample-&gt;region-&gt;mode == SAMPLE_ONE_SHOT) return;
+
+    // Sustain pedal down --&gt; defer release
+    if (sustain_down) {
+        sample-&gt;sustain_deferred = true;
+        return;
+    }
+
+    sample-&gt;sustain_deferred = false;
+
+    // Determine release duration
+    unsigned duration = (sample-&gt;region-&gt;mode == SAMPLE_SUSTAIN)
+                        ? RELEASE_SUSTAIN : RELEASE_FINITE;
+
+    // Staccato --&gt; shortened release
+    if (sample-&gt;staccato) duration = RELEASE_STACCATO;
+
+    sample_voice_release(slot, duration);
+}
+
+// ========================================
+// === ARTICULATION
+// ========================================
+// Shorten release of specified note
+void synthesis_staccato(unsigned note_id) {
+    if (note_id &gt; UINT16_MAX) return;
+
+    voice_t *voice = voice_manager_find(
+        &amp;voice_manager,
+        (uint16_t)note_id
+    );
+
+    if (!voice || (voice-&gt;state != VOICE_ACTIVE)) return;
+
+    unsigned slot = (unsigned)(voice - voice_manager.voices);
+    voices[slot].staccato = true;
+}
+
+// ========================================
+// === EXPRESSION CONTROL
+// ========================================
+// Update note-specific volume
+void synthesis_volume(unsigned note_id, int32_t value) {
+    if (note_id &gt; UINT16_MAX) return;
+
+    voice_t *voice = voice_manager_find(
+        &amp;voice_manager,
+        (uint16_t)note_id
+    );
+
+    if (!voice) return;
+
+    // Clamp MIDI expression value
+    if (value &lt; 0)   value = 0;
+    if (value &gt; 127) value = 127;
+
+    // Convert MIDI value (0-127) to Q15 amplitude
+    unsigned slot = (unsigned)(voice - voice_manager.voices);
+    voices[slot].volume = (value * AMPLITUDE_ONE) / 127;
+}
+
+// Instrument-wide sustain pedal control
+void synthesis_sustain(int32_t value) {
+    bool previous_sustain = sustain_down;
+    sustain_down = (value &gt;= 64);
+
+    // Pedal released --&gt; process deferred NOTE_OFF events
+    if (previous_sustain &amp;&amp; !sustain_down) {
+        for (unsigned i = 0; i &lt; voice_manager.max_voices; i++) {
+            voice_t *voice = &amp;voice_manager.voices[i];
+
+            if ((voice-&gt;state == VOICE_ACTIVE) &amp;&amp;
+                voices[i].sustain_deferred) {
+                synthesis_off(voice-&gt;note_id);
+            }
+        }
+    }
+}
+
+// ========================================
+// === GENERATE PCM SAMPLE
+// ========================================
+int16_t synthesis_tick(void) {
+    int32_t sum = 0;
+
+    // Process each occupied voice
+    for (unsigned i = 0; i &lt; voice_manager.max_voices; i++) {
+        voice_t *managed_voice = &amp;voice_manager.voices[i];
+        if (managed_voice-&gt;state == VOICE_FREE) continue;   // Unoccupied voice
+
+        sample_voice_t *voice = &amp;voices[i];
+        const sample_region_t *region = voice-&gt;region;
+
+        // === DECODE PLAYBACK POSITION ===
+        // Upper 20 bits: integer sample index
+        // Lower 12 bits: fractional position
+        uint32_t index      = voice-&gt;position &gt;&gt; POSITION_FRAC_BITS;
+        uint32_t fraction   = voice-&gt;position &amp; (POSITION_ONE - 1);
+        uint32_t next_index = index + 1;
+
+        // End of sample --&gt; free voice
+        if (index &gt;= region-&gt;length) {
+            voice-&gt;region = NULL;
+            voice_manager_free(managed_voice);
+            continue;
+        }
+
+        // === DETERMINE NEXT SAMPLE ===
+        // Interpolate across loop boundary when sustained
+        if ((region-&gt;mode == SAMPLE_SUSTAIN) &amp;&amp;
+            (next_index &gt;= region-&gt;loop_end)) {
+            next_index = region-&gt;loop_start;
+        }
+        // Prevent reading beyond finite sample
+        else if (next_index &gt;= region-&gt;length) {
+            next_index = index;
+        }
+
+        // === LINEAR INTERPOLATION ===
+        // (1) Read adjacent PCM samples from sample bank
+        // (2) using fractional playback position...
+        //     sample = x + (y - x) * fraction / 4096
+        int32_t x = sample_pcm[region-&gt;offset + index];
+        int32_t y = sample_pcm[region-&gt;offset + next_index];
+        int32_t sample = x + (((y - x) * (int32_t)fraction) &gt;&gt; POSITION_FRAC_BITS);
+
+        // === APPLY GAIN &amp; ENVELOPE ===
+        // Q15 multiplication --&gt; signed PCM amplitude
+        //  (1) MIDI velocity gain
+        //  (2) Note-specific expression volume
+        //  (3) Current amplitude envelope
+        sample = (sample * voice-&gt;gain)     &gt;&gt; 15;
+        sample = (sample * voice-&gt;volume)   &gt;&gt; 15;
+        sample = (sample * voice-&gt;envelope) &gt;&gt; 15;
+
+        // Accumulate output of all active voices
+        sum += sample;
+
+        // === ADVANCE PLAYBACK POSITION ===
+        // 64-bit intermediate prevents overflow
+        uint64_t position = (uint64_t)voice-&gt;position + voice-&gt;step;
+
+        // Sustained playback --&gt; wrap within loop
+        if ((region-&gt;mode == SAMPLE_SUSTAIN) &amp;&amp; 
+            (position &gt;= ((uint64_t)region-&gt;loop_end &lt;&lt; POSITION_FRAC_BITS))) {
+
+            uint32_t start = region-&gt;loop_start &lt;&lt; POSITION_FRAC_BITS;
+            uint32_t span = (region-&gt;loop_end - region-&gt;loop_start) 
+                            &lt;&lt; POSITION_FRAC_BITS;
+
+            // Preserve fractional position through loop
+            position = start + (position - start) % span;
+        }
+        // Finite playback complete --&gt; free voice
+        else if (position &gt;= ((uint64_t)region-&gt;length &lt;&lt; POSITION_FRAC_BITS)) {
+            voice-&gt;region = NULL;
+            voice_manager_free(managed_voice);
+            continue;
+        }
+        voice-&gt;position = (uint32_t)position;
+
+        // === UPDATE RELEASE ENVELOPE ===
+        if (voice-&gt;release) {
+            voice-&gt;envelope -= voice-&gt;release;
+
+            // Release complete --&gt; free voice
+            if (voice-&gt;envelope &lt;= 0) {
+                voice-&gt;region = NULL;
+                voice_manager_free(managed_voice);
+            }
+        }
+    }
+
+    // === MIX OUTPUT ===
+    // Fixed headroom for higher-polyphony instruments
+    sum /= (voice_manager.max_voices &gt;= 4) ? 2 : 1;
+
+    // Clip to signed 16-bit PCM range
+    if (sum &gt; INT16_MAX)  sum = INT16_MAX;
+    if (sum &lt; INT16_MIN)  sum = INT16_MIN;
+    return (int16_t)sum;
+}</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

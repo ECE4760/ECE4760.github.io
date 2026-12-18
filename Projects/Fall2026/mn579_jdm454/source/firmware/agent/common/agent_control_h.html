@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent_control.h | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>agent_control.h</h1>
+<p class="source-path"><code>firmware/agent/common/agent_control.h</code></p>
+<pre class="source-pre" tabindex="0" aria-label="agent_control.h source"><code data-lang="c">/*
+ * agent_control.h
+ *
+ * Agent-side musical command processing handles commands 
+ * received through the I2C packet queue from conductor
+ * 
+ */
+
+#ifndef AGENT_CONTROL_H
+#define AGENT_CONTROL_H
+
+#include &lt;stdint.h&gt;
+
+#include &quot;i2c_protocol.h&quot;
+#include &quot;head_types.h&quot;
+#include &quot;head_player.h&quot;
+#include &quot;improvisation.h&quot;
+
+// ========================================
+// === AGENT CONTROL STATE
+// ========================================
+typedef struct {
+    agent_status_t status;
+
+    // Head metadata
+    uint16_t head_id;
+    uint16_t expected_events;
+    uint16_t received_events;
+    uint32_t duration_ticks;
+
+    // Stored musical arrangement
+    head_event_t head_events[HEAD_MAX_EVENTS_PER_TRACK];    // memory w/ recieved events
+    head_track_t head_track;                                // stored instrument track
+    head_player_t head_player;
+    improvisation_t improv;                              // control track playback
+
+    // Performance section state
+    uint8_t start_sequence;
+    agent_mode_t current_mode;
+    agent_mode_t next_mode;
+    bool next_section_pending;
+
+    // Absolute sample timeline
+    uint64_t submitted_samples;
+    uint64_t section_end_sample;
+
+    // Diagnostics
+    uint32_t processed_packets;
+    uint32_t rejected_commands;
+} agent_control_t;
+
+// ========================================
+// === INTERFACE
+// ========================================
+void agent_control_init(agent_control_t *control);
+
+void agent_control_poll(agent_control_t *control);
+
+// Complete pending START_AT command after PCM preparation
+void agent_control_start_prepared(
+    agent_control_t *control,
+    i2c_result_t result
+);
+
+// Schedule the selected track and hand off at absolute sample boundaries.
+bool agent_control_schedule(agent_control_t *control, event_scheduler_t *scheduler,
+    uint64_t lookahead, uint64_t chorus_samples);
+#endif</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>synthesis_interface.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>synthesis_interface.c</h1>
+<p class="source-path"><code>firmware/agent/common/synthesis_interface.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="synthesis_interface.c source"><code data-lang="c">/*
+ * synthesis_interface.c
+ *
+ * Shared sample synthesis callbacks for all instrument agents...
+ *
+ * INITIALIZATION:
+ *  - Configure instrument-specific polyphony
+ *
+ * NOTE CONTROL:
+ *  - Translate NOTE_ON &amp; NOTE_OFF events
+ *
+ * AUDIO GENERATION:
+ *  - Generate samples using shared PCM renderer
+ *  - Write signed 16-bit PCM directly to output buffer
+ *
+ */
+
+#include &quot;synthesis_interface.h&quot;
+#include &quot;synthesis.h&quot;
+
+#include &lt;stddef.h&gt;
+
+// ========================================
+// === SYNTHESIS CONFIGURATION
+// ========================================
+#ifndef SYNTHESIS_MAX_VOICES
+#error &quot;SYNTHESIS_MAX_VOICES must be defined by CMake&quot;
+#endif
+
+// ========================================
+// === INITIALIZATION
+// ========================================
+static void synth_init(void) {
+    synthesis_init(SYNTHESIS_MAX_VOICES);
+}
+
+// ========================================
+// === NOTE ON
+// ========================================
+static void synth_note_on(const note_on_t *note) {
+    if (!note || !note-&gt;velocity || note-&gt;pitch &gt; 127) return;
+
+    unsigned velocity = note-&gt;velocity;
+
+    // Accent --&gt; increase MIDI velocity by 10%
+    if (note-&gt;articulation == ARTICULATION_ACCENT) {
+        velocity = (velocity * 110) / 100;
+        if (velocity &gt; 127) velocity = 127;
+    }
+
+    // Begin sample playback
+    synthesis_on(
+        note-&gt;note_id,
+        note-&gt;pitch,
+        velocity
+    );
+
+    // Staccato --&gt; shortened release envelope
+    if (note-&gt;articulation == ARTICULATION_STACCATO) {
+        synthesis_staccato(note-&gt;note_id);
+    }
+}
+
+// ========================================
+// === NOTE OFF
+// ========================================
+static void synth_note_off(uint16_t note_id) {
+    synthesis_off(note_id);
+}
+
+// ========================================
+// === EXPRESSION CONTROL
+// ========================================
+static void synth_set_expression(
+    const expression_event_t *expression
+) {
+    if (!expression) return;
+
+    switch (expression-&gt;type) {
+        case EXPRESSION_VOLUME:         // Note-specific volume
+            synthesis_volume(
+                expression-&gt;note_id,
+                expression-&gt;value
+            );
+            break;
+
+        case EXPRESSION_SUSTAIN:        // Instrument-wide sustain
+            synthesis_sustain(expression-&gt;value);
+            break;
+
+        default:
+            break;
+    }
+}
+
+// ========================================
+// === REAL-TIME AUDIO GENERATION
+// ========================================
+// Generate signed 16-bit PCM using shared synthesizer...
+//  - Direct output to destination buffer
+//  - synthesis_tick() performs amplitude saturation (INT16 range)
+static void synth_render(
+    int16_t *output,
+    uint32_t num_samples
+) {
+    if (!output) return;
+
+    for (uint32_t i = 0; i &lt; num_samples; i++) {
+        output[i] = synthesis_tick();
+    }
+}
+
+// ========================================
+// === SHARED SYNTHESIS INTERFACE
+// ========================================
+static const synthesis_interface_t synthesis_interface = {
+    .init           = synth_init,
+    .note_on        = synth_note_on,
+    .note_off       = synth_note_off,
+    .set_expression = synth_set_expression,
+    .render         = synth_render
+};
+
+const synthesis_interface_t *synthesis_get_interface(void) {
+    return &amp;synthesis_interface;
+}</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

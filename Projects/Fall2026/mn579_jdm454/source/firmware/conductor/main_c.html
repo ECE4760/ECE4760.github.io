@@ -1,0 +1,622 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>main.c | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>main.c</h1>
+<p class="source-path"><code>firmware/conductor/main.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="main.c source"><code data-lang="c">#include &lt;stdint.h&gt;
+#include &quot;pico/stdlib.h&quot;
+
+// Conductor modules
+#include &quot;digital_mixer.h&quot;
+#include &quot;audio_buffers.h&quot;
+#include &quot;usb_audio.h&quot;
+#include &quot;usb_control.h&quot;
+#include &quot;i2c_master.h&quot;
+#include &quot;pcm_receiver.h&quot;
+#include &quot;pcm_clock.h&quot;
+#include &quot;pcm_serial_rx.h&quot;
+#include &quot;status_leds.h&quot;
+#include &quot;performance_controller.h&quot;
+#include &quot;performance_state.h&quot;
+
+#include &quot;pico/multicore.h&quot;
+#include &lt;string.h&gt;
+
+#include &quot;timing.h&quot;
+#include &quot;performance_rules.h&quot;
+
+// System audio configuration
+#include &quot;audio_config.h&quot;
+#include &quot;audio_types.h&quot;
+
+#define LED_PIN PICO_DEFAULT_LED_PIN
+
+// ========================================
+// === INITIAL PERFORMANCE CONFIGURATION
+// ========================================
+#define PERFORMANCE_HEAD_ID 1
+
+// Optional local-agent improvisation follows the seven-chorus arrangement.
+
+// Owned by Core 1 after accepting generation request
+static performance_config_t performance_config;
+
+// ========================================
+// === CORE 1 STACK
+// ========================================
+// Allocate in main SRAM rather than the 4 KiB
+// dedicated SCRATCH_X bank.
+//
+// Additional capacity for nested musical
+// generation &amp; arrangement functions
+#define CORE1_STACK_BYTES (16u * 1024u)
+
+static uint32_t core1_stack[
+    CORE1_STACK_BYTES / sizeof(uint32_t)
+] __attribute__((aligned(32)));
+
+// ========================================
+// === AUDIO PIPELINE DIAGNOSTICS
+// ========================================
+typedef struct {
+    uint32_t dma_blocks_per_sec;
+    uint32_t dma_overruns_per_sec;
+    uint32_t submission_errors_per_sec;
+
+    uint32_t usb_silence_blocks_per_sec;
+    uint32_t output_drops_per_sec;
+
+    uint32_t fifo_min_blocks;
+    uint32_t fifo_max_blocks;
+} audio_health_stats_t;
+
+// Updated 1x per second
+static volatile audio_health_stats_t audio_health = {0};
+
+// ========================================
+// === PHYSICAL SIX-AGENT STEREO MIXING
+// ========================================
+static void physical_mix_generate(audio_stereo_block_t *output) {
+    // Six independently received mono PCM blocks
+    audio_agent_block_t rx_blocks[AUDIO_NUM_AGENTS];
+    // Mixer input pointers
+    const audio_agent_block_t *inputs[AUDIO_NUM_AGENTS];
+
+    // ===== COLLECT PHYSICAL AGENT PCM =====
+    for (uint32_t agent = 0; agent &lt; AUDIO_NUM_AGENTS; agent++) {
+        // Retrieve latest complete agent PCM block
+        // (missing blocks auto-replaced --&gt; silence)
+        pcm_receiver_take(agent, &amp;rx_blocks[agent]);
+        // Connect received PCM block --&gt; stereo mixer
+        inputs[agent] = &amp;rx_blocks[agent];
+    }
+
+    performance_status_t status;
+    performance_get_status(&amp;status);
+
+    digital_mixer_set_soloist(
+        status.state == SYSTEM_STATE_RUNNING &amp;&amp;
+        status.section == PERFORMANCE_SECTION_SOLO
+            ? status.soloist
+            : INSTRUMENT_NONE
+    );
+
+    digital_mixer_process(inputs, output);
+
+    // ===== DIGITAL STEREO MIXING =====
+    digital_mixer_process(inputs, output);
+}
+
+
+// ========================================
+// === INSTRUMENT DISCOVERY
+// ========================================
+// Verify all six instrument agents respond over I2C.
+// Missing instrument(s) indicated by red LED blink count:
+//  (1) Drums
+//  (2) Bass
+//  (3) Keys
+//  (4) Trumpet
+//  (5) Trombone
+//  (6) Sax
+//
+// Repeat discovery until all agents are available;
+// performance initialization remains suspended.
+static void discover_agents(void) {
+    while (true) {
+        uint8_t mask = 0;
+
+        // Discover all agents before indicating errors
+        for (uint8_t i = 0; i &lt; INSTRUMENT_COUNT; i++) {
+            if (i2c_master_ping(
+                (instrument_id_t)i
+            ) == I2C_MASTER_OK) {
+
+                mask |= (1u &lt;&lt; i);
+            }
+        }
+
+        // Publish discovery results to Core 0
+        performance_set_agent_mask(mask);
+
+        // All instruments present
+        if (mask == ((1u &lt;&lt; INSTRUMENT_COUNT) - 1)) {
+            gpio_put(CONDUCTOR_LED_PIN_ERROR, 0);
+            return;
+        }
+
+        // Indicate missing instruments by blink count
+        for (uint8_t i = 0; i &lt; INSTRUMENT_COUNT; i++) {
+            if (mask &amp; (1u &lt;&lt; i)) continue;
+
+            for (uint8_t blink = 0; blink &lt;= i; blink++) {
+                gpio_put(CONDUCTOR_LED_PIN_ERROR, 1);
+                sleep_ms(200);
+
+                gpio_put(CONDUCTOR_LED_PIN_ERROR, 0);
+                sleep_ms(200);
+            }
+
+            sleep_ms(1500);
+        }
+
+        sleep_ms(2500);
+    }
+}
+
+// Core 1 cooperatively exits scheduling; Core 0 never resets this core
+// while it might own a mutex. Agent reset is hardware-wide instead.
+static void performance_error(void) {
+    system_state_t state = performance_state_get();
+    if (state != SYSTEM_STATE_STOPPING) {
+        performance_state_transition(state, SYSTEM_STATE_ERROR);
+    }
+    gpio_put(CONDUCTOR_LED_PIN_ERROR, 1);
+    gpio_put(CONDUCTOR_LED_PIN_ACTIVITY, 0);
+    gpio_put(CONDUCTOR_LED_PIN_READY, 0);
+}
+
+static bool performance_wait_until(uint64_t target) {
+    while (performance_state_get() == SYSTEM_STATE_RUNNING) {
+        if (performance_get_sample() &gt;= target) return true;
+        sleep_ms(2);
+    }
+    return false;
+}
+
+static void performance_run(uint64_t head_samples) {
+    uint64_t section_start = 0;
+    uint32_t chorus=0;
+    while (performance_wait_until(section_start + AUDIO_SAMPLE_RATE / 10)) {
+        uint64_t next_origin = section_start + head_samples;
+        uint32_t next_chorus=chorus+1;
+        performance_section_t next_section=performance_section_for_chorus(next_chorus,performance_config.improvisation);
+        uint8_t soloist=performance_soloist_for_chorus(next_chorus,performance_config.improvisation);
+        for (uint8_t i = 0; i &lt; INSTRUMENT_COUNT; i++) {
+            if (performance_state_get() != SYSTEM_STATE_RUNNING) return;
+            if (i2c_master_prepare_section((instrument_id_t)i, next_origin,
+                    performance_agent_mode(next_section,soloist,(instrument_id_t)i)) != I2C_MASTER_OK) {
+                performance_error();
+                return;
+            }
+        }
+        if (!performance_wait_until(next_origin)) return;
+        section_start = next_origin;
+        chorus=next_chorus;
+        if (performance_config.improvisation &amp;&amp; chorus&gt;=PERFORMANCE_IMPROV_CHORUSES) {
+            performance_request_complete();
+            return;
+        }
+    }
+}
+
+static bool performance_reset_agents(void) {
+    bool acknowledged[INSTRUMENT_COUNT] = {false};
+    for (uint8_t i = 0; i &lt; INSTRUMENT_COUNT; i++) {
+        i2c_packet_t stop = {
+            .version = I2C_PROTOCOL_VERSION, .command = CMD_STOP,
+            .sequence = 0, .length = 0
+        };
+        acknowledged[i] = i2c_master_command((instrument_id_t)i, &amp;stop) == I2C_MASTER_OK;
+    }
+    // All watchdog delays have expired before accepting IDLE as reboot proof.
+    // Core 0 keeps draining PCM and servicing UAC2/CDC throughout this wait.
+    sleep_ms(200);
+    uint8_t idle_mask = 0;
+    uint64_t deadline = time_us_64() + 3000000;
+    do {
+        for (uint8_t i = 0; i &lt; INSTRUMENT_COUNT; i++) {
+            if (!acknowledged[i] || (idle_mask &amp; (1u &lt;&lt; i))) continue;
+            i2c_agent_status_t status;
+            if (i2c_master_get_status((instrument_id_t)i, &amp;status) == I2C_MASTER_OK &amp;&amp;
+                status.status == AGENT_STATUS_IDLE &amp;&amp; status.head_id == 0 &amp;&amp;
+                status.received_events == 0) {
+                idle_mask |= 1u &lt;&lt; i;
+            }
+        }
+        if (idle_mask == ((1u &lt;&lt; INSTRUMENT_COUNT) - 1)) break;
+        sleep_ms(10);
+    } while (time_us_64() &lt; deadline);
+    performance_set_agent_mask(idle_mask);
+    return idle_mask == ((1u &lt;&lt; INSTRUMENT_COUNT) - 1);
+}
+
+static void performance_core1(void) {
+    performance_state_set(SYSTEM_STATE_DISCOVERY);
+    sleep_ms(1000);
+    discover_agents();
+    performance_state_set(SYSTEM_STATE_WAIT_HOST);
+
+    while (true) {
+        system_state_t state = performance_state_get();
+        if (state == SYSTEM_STATE_STOPPING) {
+            bool reset = performance_reset_agents();
+            gpio_put(CONDUCTOR_LED_PIN_READY, 0);
+            gpio_put(CONDUCTOR_LED_PIN_ACTIVITY, 0);
+            gpio_put(CONDUCTOR_LED_PIN_ERROR, !reset);
+            // Only after every agent has rebooted may Core 0 stop clocks.
+            performance_state_transition(SYSTEM_STATE_STOPPING,
+                reset ? SYSTEM_STATE_DRAINED : SYSTEM_STATE_ERROR);
+        } else if (state == SYSTEM_STATE_PREPARING &amp;&amp; performance_generate_requested()) {
+            performance_get_config(&amp;performance_config);
+            uint64_t head_samples = 0;
+            bool prepared = music_ticks_to_samples(HEAD_TOTAL_TICKS,
+                performance_config.tempo_bpm, &amp;head_samples) &amp;&amp; head_samples &gt; 0;
+            if (prepared) {
+                performance_set_section_samples(head_samples);
+                prepared = performance_initialize_head(&amp;performance_config, PERFORMANCE_HEAD_ID);
+            }
+            for (uint8_t i = 0; prepared &amp;&amp; i &lt; INSTRUMENT_COUNT; i++) {
+                if (performance_state_get() != SYSTEM_STATE_PREPARING) {
+                    prepared = false;
+                    break;
+                }
+                prepared = i2c_master_start_at((instrument_id_t)i, 0,
+                    performance_config.tempo_bpm) == I2C_MASTER_OK;
+            }
+            if (performance_state_get() == SYSTEM_STATE_STOPPING) continue;
+            if (!prepared) {
+                performance_error();
+                continue;
+            }
+            if (!performance_state_transition(SYSTEM_STATE_PREPARING, SYSTEM_STATE_READY)) continue;
+            gpio_put(CONDUCTOR_LED_PIN_READY, 1);
+            while (performance_state_get() == SYSTEM_STATE_READY) sleep_ms(2);
+            if (performance_state_get() == SYSTEM_STATE_RUNNING) performance_run(head_samples);
+        } else {
+            sleep_ms(2);
+        }
+    }
+}
+
+
+// ========================================
+// === MAIN
+// ========================================
+int main(void) {
+    // === SYSTEM INITIALIZATION ===
+    gpio_init(LED_PIN);                     // LEDs (onboard + external)
+    gpio_set_dir(LED_PIN, GPIO_OUT);        // ...
+    status_leds_init(true);                 // ...
+
+    performance_state_init();               // ...
+
+    audio_buffers_init();                   // USB &amp; Audio
+    usb_audio_init();                       // ...
+    digital_mixer_init();                   // ...
+    pcm_receiver_init();                    // ...
+
+    i2c_master_init();                      // Hardware Communication
+
+    // Configure but don't start
+    // (PCM clock &amp; DMA reception)
+    bool pcm_clock_ready = pcm_clock_init();
+    bool pcm_rx_ready = pcm_clock_ready &amp;&amp; pcm_serial_rx_init();
+    bool hardware_ready = pcm_clock_ready &amp;&amp; pcm_rx_ready;
+
+    // ========================================
+    // === CALIBRATED INSTRUMENT LEVELS
+    // ========================================
+    // Compensate for amplitude differences between
+    // instrument sample libraries.
+    //
+    // These values represent the nominal midpoint
+    // of each instrument's host-side volume control.
+
+    static const uint16_t default_gain[AUDIO_NUM_AGENTS] = {
+        4096,   // Drums:     16.00x
+        384,    // Bass:       1.50x
+        2048,   // Keys:       8.00x
+        197,    // Trumpet:    0.77x
+        425,    // Trombone:   1.66x
+        287     // Saxophone:  1.12x
+    };
+
+    // Distribute instruments across stereo field
+    static const int8_t default_pan[AUDIO_NUM_AGENTS] = {
+        0,//-100,   // Drums: hard left
+        0,//-60,    // Bass: left
+        0,//-20,    // Keys: left-center
+        0,// 20,    // Trumpet: right-center
+        0,// 60,    // Trombone: right
+        0// 100    // Saxophone: hard right
+    };
+
+    // Enable all six instruments for ensemble playback.
+    // Maintain unity gain initially; balance individual
+    // instrument amplitudes after hardware validation.
+    for (uint32_t agent = 0; agent &lt; AUDIO_NUM_AGENTS; agent++) {
+        mixer_agent_config_t config = {
+            .gain   = default_gain[agent],
+            .pan    = default_pan[agent],
+            .muted  = false
+        };
+
+        digital_mixer_set_agent_config(agent, &amp;config);
+    }
+
+    
+    // === LAUNCH MUSICAL COORDINATION ===
+    if (hardware_ready) {
+        // Core 1 handles discovery, preparation
+        // &amp; subsequent performance scheduling
+        multicore_launch_core1_with_stack(
+            performance_core1,
+            core1_stack,
+            sizeof(core1_stack)
+        );
+    } else {
+        performance_state_set(SYSTEM_STATE_ERROR);
+        gpio_put(CONDUCTOR_LED_PIN_ERROR, 1);
+    }
+
+    // PCM reception &amp; clocks remain stopped
+    // until all agents acknowledge readiness
+    bool pcm_started = false;
+
+    // ===== AUDIO &amp; DIAGNOSTIC STATE =====
+    audio_stereo_block_t stereo_block;
+
+    pcm_serial_rx_stats_t pcm_stats = {0};
+    pcm_serial_rx_stats_t previous_pcm_stats = {0};
+
+    uint64_t last_diagnostic_us = time_us_64();
+
+    bool pcm_test_passed = false;
+    bool pcm_test_failed = false;
+
+    // ========================================
+    // === OUTPUT FIFO DIAGNOSTICS
+    // ========================================
+    // PCM blocks dropped because output FIFO full
+    uint32_t output_drop_count = 0;
+    uint32_t previous_output_drop_count = 0;
+
+    // USB blocks replaced with silence
+    uint32_t previous_usb_silence_count = usb_audio_silence_blocks();
+
+    // Track minimum &amp; maximum FIFO occupancy
+    uint32_t fifo_min_blocks = AUDIO_BUFFER_BLOCKS;
+    uint32_t fifo_max_blocks = 0;
+
+    // Track startup grace period for each USB session
+    uint32_t last_stream_generation = usb_audio_stream_generation();
+    uint64_t stream_start_us = time_us_64();
+
+    // ===== MAIN CONTROL LOOP =====
+    while (true) {
+        // Service TinyUSB on Core 0
+        usb_audio_task();
+        usb_control_task();
+
+        // === SYNCHRONIZED PERFORMANCE START
+        system_state_t state = performance_state_get();
+        if (!hardware_ready &amp;&amp; state == SYSTEM_STATE_STOPPING) {
+            // There is no control core to complete reset if initial PCM
+            // hardware allocation failed. Report Error instead of hanging.
+            performance_state_transition(SYSTEM_STATE_STOPPING, SYSTEM_STATE_ERROR);
+            state = performance_state_get();
+        }
+        if (state == SYSTEM_STATE_DRAINED) {
+            // Agents have rebooted; no transmitter can be stranded by this.
+            pcm_clock_stop();
+            pcm_serial_rx_stop();
+            pcm_receiver_clear();
+            audio_buffers_clear();
+            pcm_started = false;
+            memset(&amp;pcm_stats, 0, sizeof(pcm_stats));
+            memset(&amp;previous_pcm_stats, 0, sizeof(previous_pcm_stats));
+            output_drop_count = previous_output_drop_count = 0;
+            fifo_min_blocks = AUDIO_BUFFER_BLOCKS;
+            fifo_max_blocks = 0;
+            pcm_test_passed = pcm_test_failed = false;
+            gpio_put(LED_PIN, 0);
+            performance_finish_stop();
+            state = performance_state_get();
+        }
+        if (!pcm_started &amp;&amp; state == SYSTEM_STATE_READY) {
+            // Explicit host command releases synchronized PCM
+            if (performance_start_requested()) {
+                // Discard queued pre-performance silence
+                audio_buffers_clear();
+
+                // Arm reception before releasing clock
+                pcm_serial_rx_start();
+                pcm_clock_start();
+                pcm_started = true;
+
+                // Reset diagnostic measurement windows
+                last_diagnostic_us = time_us_64();
+                stream_start_us = last_diagnostic_us;
+                previous_usb_silence_count =usb_audio_silence_blocks();
+
+                gpio_put(CONDUCTOR_LED_PIN_ACTIVITY, 1);
+
+                performance_state_set(
+                    SYSTEM_STATE_RUNNING
+                );
+            }
+        }
+
+        // === PRE-PERFORMANCE USB SERVICING
+        // Stream silence while discovering / preparing;
+        // intentional silence must not be treated as
+        // a PCM reception failure.
+        if (!pcm_started) {
+            usb_audio_stream_task();
+            tight_loop_contents();
+            continue;
+        }
+
+
+        // === USB STREAM SESSION TRACKING ===
+        // Detect newly activated USB audio stream
+        uint32_t generation = usb_audio_stream_generation();
+        if (generation != last_stream_generation) {
+            // Restart stability grace period
+            stream_start_us = time_us_64();
+            last_stream_generation = generation;
+
+            // Establish new diagnostic baseline
+            previous_usb_silence_count = usb_audio_silence_blocks();
+        }
+
+        // Process one complete DMA-backed PCM block
+        bool block_ready = pcm_serial_rx_process();
+
+        // Publish current PCM timeline to Core 1
+        if (block_ready) {
+            // retrieve statistics
+            pcm_serial_rx_stats_t live_stats;
+            pcm_serial_rx_get_stats(&amp;live_stats);
+
+            performance_set_sample(
+                (uint64_t)live_stats.completed_blocks * AUDIO_BLOCK_FRAMES);
+        }
+
+        // ========================================
+        // === PHYSICAL PCM OUTPUT &amp; DIAGNOSTICS
+        //      &gt; Conductor produce faster than USB consume?  (full FIFO)
+        //      &gt; USB consume faster than conductor supplies? (silence sub)
+        // ========================================
+        if (block_ready &amp;&amp; usb_audio_streaming() &amp;&amp;
+            performance_state_get() == SYSTEM_STATE_RUNNING) {
+            if (audio_buffers_free() &gt; 0) {
+                // Mix six physical PCM inputs into stereo
+                physical_mix_generate(&amp;stereo_block);
+
+                // Submit stereo block to USB application FIFO
+                if (!audio_buffers_push(&amp;stereo_block)) {
+                    output_drop_count++;
+                }
+            } else {
+                // FIFO full: drop this received PCM block
+                // rather than delay time-critical processing
+                output_drop_count++;
+            }
+
+            // === OUTPUT FIFO OCCUPANCY ===
+            // Measure remaining buffered audio after submission
+            uint32_t occupancy = audio_buffers_count();
+            if (occupancy &lt; fifo_min_blocks) {
+                fifo_min_blocks = occupancy;
+            }
+            if (occupancy &gt; fifo_max_blocks) {
+                fifo_max_blocks = occupancy;
+            }
+        }
+
+        // === AUDIO PIPELINE HEALTH MONITOR ===
+        uint64_t diagnostic_now = time_us_64();
+        if (diagnostic_now - last_diagnostic_us &gt;= 1000000) {
+            // Retrieve cumulative conductor PCM diagnostics
+            pcm_serial_rx_get_stats(&amp;pcm_stats);
+
+             // === RECEPTION STATISTICS ===
+             uint32_t received_blocks        = pcm_stats.completed_blocks -
+                                              previous_pcm_stats.completed_blocks;
+            uint32_t new_overruns           = pcm_stats.dma_overruns -
+                                              previous_pcm_stats.dma_overruns;
+            uint32_t new_submission_errors  = pcm_stats.submission_errors -
+                                              previous_pcm_stats.submission_errors;
+
+            // === OUTPUT STATISTICS ===
+            uint32_t usb_silence_count = usb_audio_silence_blocks();
+            uint32_t new_usb_silence = usb_silence_count - previous_usb_silence_count;
+            uint32_t new_output_drops = output_drop_count - previous_output_drop_count;
+
+            // === UPDATE DIAGNOSTIC SNAPSHOT ===
+            audio_health.dma_blocks_per_sec = received_blocks;
+            audio_health.dma_overruns_per_sec = new_overruns;
+            audio_health.submission_errors_per_sec = new_submission_errors;
+            audio_health.usb_silence_blocks_per_sec = new_usb_silence;
+            audio_health.output_drops_per_sec = new_output_drops;
+
+            audio_health.fifo_min_blocks =
+                (fifo_min_blocks == AUDIO_BUFFER_BLOCKS) &amp;&amp;
+                (fifo_max_blocks == 0) ? 0 : fifo_min_blocks;
+
+            audio_health.fifo_max_blocks = fifo_max_blocks;
+
+            // === DETERMINE PIPELINE HEALTH ===
+            // Ignore startup-only USB underruns for first
+            // three seconds of each new streaming session
+            bool stable_streaming = usb_audio_streaming() &amp;&amp;
+                                    (diagnostic_now - stream_start_us &gt;= 3000000);
+
+            bool reception_ok   = (received_blocks &gt;= 900) &amp;&amp; (new_overruns == 0) &amp;&amp;
+                                  (new_submission_errors == 0);
+            bool output_ok      = (!stable_streaming) || 
+                                  (new_usb_silence == 0 &amp;&amp; new_output_drops == 0);
+            
+            pcm_test_passed = reception_ok &amp;&amp; output_ok;
+            pcm_test_failed = (new_overruns &gt; 0) || (new_submission_errors &gt; 0) ||
+                              (stable_streaming &amp;&amp; 
+                              (new_usb_silence &gt; 0 || new_output_drops &gt; 0));
+
+            // === RESET MEASUREMENT WINDOW ===
+            previous_pcm_stats = pcm_stats;
+            
+            previous_usb_silence_count = usb_silence_count;
+            previous_output_drop_count = output_drop_count;
+
+            fifo_min_blocks = AUDIO_BUFFER_BLOCKS;
+            fifo_max_blocks = 0;
+
+            last_diagnostic_us = diagnostic_now;
+        }
+
+        // PCM Diagnostic --&gt; LED
+        if (pcm_test_failed) {
+            // Rapid blinking indicates reception errors
+            gpio_put(
+                LED_PIN,
+                (time_us_64() / 125000) % 2
+            );
+        } else if (pcm_test_passed) {
+            // Solid ON indicates continuous DMA reception
+            gpio_put(LED_PIN, 1);
+        } else {
+            // OFF before reception is verified
+            gpio_put(LED_PIN, 0);
+        }
+
+        // Move mixed PCM from application FIFO to TinyUSB
+        usb_audio_stream_task();
+    }
+
+    return 0;
+}</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

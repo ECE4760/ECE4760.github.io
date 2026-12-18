@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>audio_engine.c | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>audio_engine.c</h1>
+<p class="source-path"><code>firmware/agent/common/audio_engine.c</code></p>
+<pre class="source-pre" tabindex="0" aria-label="audio_engine.c source"><code data-lang="c">/*
+ * audio_engine.c
+ *
+ * Shared musical event processing &amp; PCM audio generation...
+ * (essentially drives the modular audio systems of each instrument)
+ *  - Dispatch note &amp; expression events at scheduled samples
+ *  - Render signed 16-bit mono PCM directly into TX block
+ *  - Advance sample timeline in sync with musical events
+ * 
+ */
+
+#include &quot;audio_engine.h&quot;
+
+#include &lt;stddef.h&gt;
+
+// ========================================
+// === DISPATCH MUSICAL EVENT
+// ========================================
+// Translate scheduled event to instrument-specific synth callback
+static void audio_engine_dispatch(
+    audio_engine_t *engine,
+    const musical_event_t *event
+) {
+    switch (event-&gt;type) {
+        // Begin new note
+        case MUSICAL_EVENT_NOTE_ON:
+            engine-&gt;synth-&gt;note_on(&amp;event-&gt;data.note_on);
+            break;
+
+        // Release existing note
+        case MUSICAL_EVENT_NOTE_OFF:
+            engine-&gt;synth-&gt;note_off(event-&gt;data.note_off.note_id);
+            break;
+
+        // Update expression of existing note
+        case MUSICAL_EVENT_EXPRESSION:
+            engine-&gt;synth-&gt;set_expression(&amp;event-&gt;data.expression);
+            break;
+
+        default:
+            // Ignore unsupported event categories
+            return;
+    }
+
+    // Count successfully dispatched events (diagnostics)
+    engine-&gt;dispatched_events++;
+}
+
+// ========================================
+// === AUDIO ENGINE INITIALIZATION
+// ========================================
+bool audio_engine_init(
+    audio_engine_t *engine,                 // Engine instance
+    event_scheduler_t *scheduler,           // Corresponding scheduler
+    const synthesis_interface_t *synth,     // Instrument's synthesizer
+    uint64_t start_sample                   // Start timestamp
+) {
+    // Validate input pointers (and required synthesizer callbacks)
+    if ((engine == NULL) || (scheduler == NULL) || (synth == NULL) ||
+        (synth-&gt;init == NULL) ||
+        (synth-&gt;note_on == NULL) ||
+        (synth-&gt;note_off == NULL) ||
+        (synth-&gt;set_expression == NULL) ||
+        (synth-&gt;render == NULL)) {
+        return false;
+    }
+
+    // Initialize engine components
+    engine-&gt;scheduler           = scheduler;    // enginer scheduler
+    engine-&gt;synth               = synth;        // instrument synthesizer
+    engine-&gt;sample_position     = start_sample; // audio timeline
+    engine-&gt;dispatched_events   = 0;            // diagnostic data
+
+    // Initialize instrument polyphony &amp; sample playback state
+    engine-&gt;synth-&gt;init();
+
+    return true;
+}
+
+// ========================================
+// === GENERATE PCM AUDIO BLOCK
+// ========================================
+// Generate 48 consecutive mono samples; 
+// process musical events scheduled within block
+bool audio_engine_render_block(
+    audio_engine_t *engine,
+    audio_agent_block_t *block
+) {
+    // Validate engine, output buffer, &amp; initialized callbacks
+    if ((engine == NULL) || (block == NULL) ||
+        (engine-&gt;scheduler == NULL) || (engine-&gt;synth == NULL)) {
+        return false;
+    }
+
+    musical_event_t event;
+
+    // === PROCESS EACH AUDIO SAMPLE ===
+    //  (1) Process due events
+    //  (2) Synthesize audio
+    for (uint32_t i = 0; i &lt; AUDIO_BLOCK_FRAMES; i++) {
+        // Position of currently generated sample
+        uint64_t current_sample = engine-&gt;sample_position;
+
+        // Multiple events may share one timestamp (e.g., a chord)...
+        // Therefore, must dispatch all due events before generating this sample
+        while(event_scheduler_pop_due(engine-&gt;scheduler, current_sample, &amp;event)) {
+            audio_engine_dispatch(engine, &amp;event);
+        }
+
+        // === RENDER PCM SAMPLE ===
+        // - Combine active voices,
+        // - write into current position of 48-sample TX block,
+        // - advance audio timeline by one sample
+        engine-&gt;synth-&gt;render(&amp;block-&gt;samples[i], 1);
+        engine-&gt;sample_position++;
+    }
+
+    return true;
+}</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

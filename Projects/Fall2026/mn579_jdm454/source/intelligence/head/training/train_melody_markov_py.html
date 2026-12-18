@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>train_melody_markov.py | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>train_melody_markov.py</h1>
+<p class="source-path"><code>intelligence/head/training/train_melody_markov.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="train_melody_markov.py source"><code data-lang="python">
+import json
+from pathlib import Path
+from collections import Counter, defaultdict
+import argparse
+
+
+BASE_DIR = Path(__file__).resolve().parent
+
+DEFAULT_INPUT = BASE_DIR / &quot;combined_training.json&quot;
+DEFAULT_OUTPUT = BASE_DIR.parent / &quot;models&quot; / &quot;melody_markov_model.json&quot;
+
+
+def make_chord_context(active_chord):
+    &quot;&quot;&quot;
+    Convert the active chord into a pitch-class set.
+
+    Using pitch classes rather than absolute pitches means that
+    the model recognizes the same chord structure in any octave.
+    &quot;&quot;&quot;
+    if not active_chord:
+        return &quot;NO_CHORD&quot;
+
+    pitches = active_chord.get(&quot;pitches&quot;, [])
+
+    if not pitches:
+        return &quot;NO_CHORD&quot;
+
+    pitch_classes = sorted(set(int(p) % 12 for p in pitches))
+
+    return &quot;,&quot;.join(map(str, pitch_classes))
+
+
+def make_context_key(prev_two, prev_one, chord_context):
+    &quot;&quot;&quot;Create a consistent JSON key for a Markov context.&quot;&quot;&quot;
+    return json.dumps(
+        {
+            &quot;prev_two&quot;: prev_two,
+            &quot;prev_one&quot;: prev_one,
+            &quot;chord&quot;: chord_context
+        },
+        sort_keys=True
+    )
+
+
+def increment(counter, key, value=1):
+    &quot;&quot;&quot;Increment a Counter using a dictionary key.&quot;&quot;&quot;
+    counter[key] += value
+
+
+def train_model(input_file, output_file):
+    print(&quot;\nLoading combined training dataset...&quot;)
+
+    with open(input_file, &quot;r&quot;) as f:
+        dataset = json.load(f)
+
+    choruses = dataset[&quot;choruses&quot;]
+
+    # ---------------------------------------------------------
+    # TRAINING COUNTS
+    # ---------------------------------------------------------
+
+    # Interval transition counts
+    global_interval_counts = Counter()
+
+    first_order_counts = defaultdict(Counter)
+    second_order_counts = defaultdict(Counter)
+
+    chord_first_order_counts = defaultdict(Counter)
+    chord_second_order_counts = defaultdict(Counter)
+
+    # Initial pitch distribution
+    initial_pitch_counts = Counter()
+
+    # Event type counts: note vs rest
+    global_event_type_counts = Counter()
+    event_type_by_chord = defaultdict(Counter)
+    event_type_by_context = defaultdict(Counter)
+
+    # Additional statistics
+    chord_context_counts = Counter()
+
+    total_notes = 0
+    total_rests = 0
+    total_interval_transitions = 0
+    total_event_transitions = 0
+
+    # ---------------------------------------------------------
+    # PROCESS EACH SONG INDEPENDENTLY
+    # ---------------------------------------------------------
+
+    for song_name, events in choruses.items():
+
+        print(f&quot;Processing: {song_name}&quot;)
+
+        # Last two melodic intervals, skipping rests
+        interval_history = []
+
+        # Last sounding pitch, used to calculate intervals
+        previous_pitch = None
+
+        first_note_found = False
+
+        # Previous event type, used for event transition statistics
+        previous_event_type = None
+
+        for event in events:
+
+            event_type = event.get(&quot;type&quot;)
+
+            chord_context = make_chord_context(
+                event.get(&quot;active_chord&quot;)
+            )
+
+            chord_context_counts[chord_context] += 1
+
+            # -------------------------------------------------
+            # REST EVENTS
+            # -------------------------------------------------
+
+            if event_type == &quot;rest&quot;:
+
+                total_rests += 1
+
+                global_event_type_counts[&quot;rest&quot;] += 1
+                event_type_by_chord[chord_context][&quot;rest&quot;] += 1
+
+                # Record the probability of a rest given the
+                # recent melodic context and active harmony.
+                prev_two = (
+                    interval_history[-2]
+                    if len(interval_history) &gt;= 2
+                    else None
+                )
+
+                prev_one = (
+                    interval_history[-1]
+                    if len(interval_history) &gt;= 1
+                    else None
+                )
+
+                context_key = make_context_key(
+                    prev_two,
+                    prev_one,
+                    chord_context
+                )
+
+                event_type_by_context[context_key][&quot;rest&quot;] += 1
+
+                if previous_event_type is not None:
+                    total_event_transitions += 1
+
+                previous_event_type = &quot;rest&quot;
+
+                # Important:
+                # A rest does not reset the last sounding pitch.
+                # The next interval is still measured from the
+                # previous actual note.
+                continue
+
+            # -------------------------------------------------
+            # NOTE EVENTS
+            # -------------------------------------------------
+
+            if event_type != &quot;note&quot;:
+                continue
+
+            pitch = event.get(&quot;pitch&quot;)
+
+            if pitch is None:
+                continue
+
+            pitch = int(pitch)
+
+            total_notes += 1
+
+            global_event_type_counts[&quot;note&quot;] += 1
+            event_type_by_chord[chord_context][&quot;note&quot;] += 1
+
+            if previous_event_type is not None:
+                total_event_transitions += 1
+
+            previous_event_type = &quot;note&quot;
+
+            # -------------------------------------------------
+            # INITIAL PITCH
+            # -------------------------------------------------
+
+            if not first_note_found:
+
+                initial_pitch_counts[str(pitch)] += 1
+                first_note_found = True
+
+            # -------------------------------------------------
+            # CALCULATE MELODIC INTERVAL
+            # -------------------------------------------------
+
+            if previous_pitch is None:
+
+                previous_pitch = pitch
+                continue
+
+            interval = pitch - previous_pitch
+
+            # Update global interval distribution
+            global_interval_counts[str(interval)] += 1
+
+            # Previous interval context
+            prev_one = (
+                interval_history[-1]
+                if len(interval_history) &gt;= 1
+                else None
+            )
+
+            prev_two = (
+                interval_history[-2]
+                if len(interval_history) &gt;= 2
+                else None
+            )
+
+            # -------------------------------------------------
+            # FIRST-ORDER MODEL
+            # P(I_t | I_t-1)
+            # -------------------------------------------------
+
+            if prev_one is not None:
+
+                first_order_counts[str(prev_one)][str(interval)] += 1
+
+                chord_first_order_counts[
+                    make_context_key(
+                        None,
+                        prev_one,
+                        chord_context
+                    )
+                ][str(interval)] += 1
+
+            # -------------------------------------------------
+            # SECOND-ORDER MODEL
+            # P(I_t | I_t-1, I_t-2)
+            # -------------------------------------------------
+
+            if prev_two is not None and prev_one is not None:
+
+                second_order_key = json.dumps(
+                    [prev_two, prev_one]
+                )
+
+                second_order_counts[
+                    second_order_key
+                ][str(interval)] += 1
+
+                # Chord-conditioned second-order model
+                chord_second_order_key = make_context_key(
+                    prev_two,
+                    prev_one,
+                    chord_context
+                )
+
+                chord_second_order_counts[
+                    chord_second_order_key
+                ][str(interval)] += 1
+
+            total_interval_transitions += 1
+
+            # Update interval history
+            interval_history.append(interval)
+
+            # Keep only the last two intervals
+            interval_history = interval_history[-2:]
+
+            previous_pitch = pitch
+
+    # ---------------------------------------------------------
+    # CONVERT COUNTERS TO REGULAR DICTIONARIES
+    # ---------------------------------------------------------
+
+    def convert_nested_counter(data):
+        return {
+            key: dict(counter)
+            for key, counter in data.items()
+        }
+
+    model = {
+
+        &quot;description&quot;: (
+            &quot;Chord-conditioned second-order Markov melody model. &quot;
+            &quot;Melodic pitch movement is represented using semitone &quot;
+            &quot;intervals. Rests are modeled separately. Note durations &quot;
+            &quot;are intentionally excluded.&quot;
+        ),
+
+        &quot;training_summary&quot;: {
+
+            &quot;songs&quot;: len(choruses),
+
+            &quot;total_notes&quot;: total_notes,
+
+            &quot;total_rests&quot;: total_rests,
+
+            &quot;total_events&quot;: total_notes + total_rests,
+
+            &quot;interval_transitions&quot;: total_interval_transitions,
+
+            &quot;event_transitions&quot;: total_event_transitions,
+
+            &quot;unique_intervals&quot;: len(global_interval_counts),
+
+            &quot;unique_chord_contexts&quot;: len(chord_context_counts),
+
+            &quot;unique_second_order_contexts&quot;: len(second_order_counts),
+
+            &quot;unique_chord_second_order_contexts&quot;: len(
+                chord_second_order_counts
+            )
+        },
+
+        # Starting pitch distribution
+        &quot;initial_pitch_counts&quot;: dict(initial_pitch_counts),
+
+        # Global interval distribution
+        &quot;global_interval_counts&quot;: dict(global_interval_counts),
+
+        # First-order interval transitions
+        &quot;first_order_counts&quot;: convert_nested_counter(
+            first_order_counts
+        ),
+
+        # Second-order interval transitions
+        &quot;second_order_counts&quot;: convert_nested_counter(
+            second_order_counts
+        ),
+
+        # Chord-conditioned first-order transitions
+        &quot;chord_first_order_counts&quot;: convert_nested_counter(
+            chord_first_order_counts
+        ),
+
+        # Chord-conditioned second-order transitions
+        &quot;chord_second_order_counts&quot;: convert_nested_counter(
+            chord_second_order_counts
+        ),
+
+        # Rest/note event distributions
+        &quot;global_event_type_counts&quot;: dict(global_event_type_counts),
+
+        &quot;event_type_by_chord&quot;: convert_nested_counter(
+            event_type_by_chord
+        ),
+
+        &quot;event_type_by_context&quot;: convert_nested_counter(
+            event_type_by_context
+        ),
+
+        # Frequency of each harmonic context in the dataset
+        &quot;chord_context_counts&quot;: dict(chord_context_counts)
+    }
+
+    # ---------------------------------------------------------
+    # SAVE MODEL
+    # ---------------------------------------------------------
+
+    with open(output_file, &quot;w&quot;) as f:
+        json.dump(model, f, indent=4)
+
+    # ---------------------------------------------------------
+    # PRINT TRAINING SUMMARY
+    # ---------------------------------------------------------
+
+    print(&quot;\n========== MELODY MODEL TRAINING SUMMARY ==========&quot;)
+
+    for key, value in model[&quot;training_summary&quot;].items():
+        print(f&quot;{key}: {value}&quot;)
+
+    print(&quot;\n========== EVENT TYPES ==========&quot;)
+
+    for event_type, count in global_event_type_counts.items():
+        print(f&quot;{event_type}: {count}&quot;)
+
+    print(&quot;\n========== MOST COMMON INTERVALS ==========&quot;)
+
+    for interval, count in global_interval_counts.most_common(15):
+        print(f&quot;{interval:}: {count}&quot;)
+
+    print(&quot;\n========== MOST COMMON INITIAL PITCHES ==========&quot;)
+
+    for pitch, count in initial_pitch_counts.most_common(10):
+        print(f&quot;MIDI {pitch}: {count}&quot;)
+
+    print(&quot;\n========== MODEL SAVED ==========&quot;)
+    print(output_file)
+
+
+# -------------------------------------------------------------
+# MAIN
+# -------------------------------------------------------------
+
+if __name__ == &quot;__main__&quot;:
+
+    parser = argparse.ArgumentParser(
+        description=&quot;Train the chord-conditioned melody Markov model.&quot;
+    )
+
+    parser.add_argument(
+        &quot;input&quot;,
+        nargs=&quot;?&quot;,
+        default=str(DEFAULT_INPUT),
+        help=&quot;Path to combined_training.json&quot;
+    )
+
+    parser.add_argument(
+        &quot;--output&quot;,
+        default=str(DEFAULT_OUTPUT),
+        help=&quot;Path for the trained melody model&quot;
+    )
+
+    args = parser.parse_args()
+
+    train_model(
+        Path(args.input),
+        Path(args.output)
+    )
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>

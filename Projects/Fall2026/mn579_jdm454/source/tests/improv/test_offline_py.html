@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>test_offline.py | pAI</title>
+<link rel="stylesheet" href="../../../style.css">
+<link rel="stylesheet" href="../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>test_offline.py</h1>
+<p class="source-path"><code>tests/improv/test_offline.py</code></p>
+<pre class="source-pre" tabindex="0" aria-label="test_offline.py source"><code data-lang="python">&quot;&quot;&quot;Python layout, register, randomness and full-pipeline regressions.&quot;&quot;&quot;
+import sys, unittest, random, tempfile, contextlib, io, json
+from pathlib import Path
+from unittest.mock import patch
+r=Path(__file__).resolve().parents[2]/'intelligence'
+sys.path[:0]=[str(r),str(r/'head/generation'),str(r/'head/tests')]
+import generate_combined_melody as g
+import generate_chord_progression as c
+import test_jazz_pipeline as fixtures
+from common.music import pitch_in_range
+from improv.generation.solo_generator import generate_solo_events
+
+class OfflineImprovTests(unittest.TestCase):
+ def test_register_preserves_in_range_steps_and_pitch_classes(self):
+    for low,high in ((60,82),(43,67),(55,79)):
+        for pitch in range(low,high+1): self.assertEqual(pitch_in_range(pitch,(low,high)),pitch)
+        for pitch in range(24,100):
+            adjusted=pitch_in_range(pitch,(low,high))
+            self.assertTrue(low&lt;=adjusted&lt;=high)
+            self.assertEqual((adjusted-pitch)%12,0)
+    self.assertEqual([pitch_in_range(p,(60,82)) for p in (64,65)],[64,65])
+
+ def test_solo_rng_is_independent_and_exception_safe(self):
+    f=fixtures.SoloGenerationTests()
+    melody,progression,order=f.make_32_bar_melody()
+    def generate(): return generate_solo_events(melody,progression,order,8,
+        f.make_rhythm_generator(),f.make_pitch_generator(),seed=42)
+    random.seed(5730); state=random.getstate(); first=generate()
+    self.assertEqual(state,random.getstate())
+    random.seed(999); second=generate()
+    self.assertEqual(first,second)
+    state=random.getstate()
+    with self.assertRaises(ValueError): generate_solo_events([],progression,order,8,
+        f.make_rhythm_generator(),f.make_pitch_generator(),seed=3)
+    self.assertEqual(state,random.getstate())
+
+ def test_optional_solos_do_not_change_head_backing(self):
+    with tempfile.TemporaryDirectory() as tmp:
+        outputs=[]
+        for index,extra in enumerate(([],['--no-solos'])):
+            directory=Path(tmp)/str(index); directory.mkdir()
+            with contextlib.ExitStack() as stack:
+                for module in (g,c):
+                    for name,value in list(vars(module).items()):
+                        if not name.startswith('OUTPUT_'): continue
+                        replacement={k:directory/v.name for k,v in value.items()} if isinstance(value,dict) else directory/value.name
+                        stack.enter_context(patch.object(module,name,replacement))
+                for name in ('export_midi','export_solo_midi','export_individual_solo_midis','export_alternating_performance_midi'):
+                    stack.enter_context(patch.object(g,name))
+                stack.enter_context(patch.object(c,'export_midi'))
+                with contextlib.redirect_stdout(io.StringIO()): g.main(['--seed','42','--form','AABA','--feel','swing',*extra])
+            outputs.append({name:json.loads((directory/name).read_text()) for name in
+                ('generated_melody.json','generated_bassline.json','generated_comping.json','generated_chord_progression.json')})
+        self.assertEqual(outputs[0],outputs[1])
+
+if __name__=='__main__': unittest.main()
+</code></pre>
+</main>
+<script src="../../source_view.js"></script>
+</body>
+</html>

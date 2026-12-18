@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>timing.h | pAI</title>
+<link rel="stylesheet" href="../../../../style.css">
+<link rel="stylesheet" href="../../../source.css">
+</head>
+<body>
+<main class="content source-page">
+<p class="source-back"><a href="../../../../index.html#source-code">← Appendix D: Source Code</a></p>
+<h1>timing.h</h1>
+<p class="source-path"><code>firmware/system/music/timing.h</code></p>
+<pre class="source-pre" tabindex="0" aria-label="timing.h source"><code data-lang="c">/*
+ * timing.h
+ *
+ * Musical tick / PCM sample timing conversions...
+ *  - Musical res:      480 ticks per quarter note
+ *  - Audio Sample res: 48,000 samples per second
+ * 
+ * (MUST USE INTEGER ARITHMATIC, meaning absolute positions 
+ * calculated independently to prevent cumulative rounding drift)
+ * 
+ */
+
+#ifndef MUSIC_TIMING_H
+#define MUSIC_TIMING_H
+
+#include &lt;stdbool.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;limits.h&gt;
+
+#include &quot;music_types.h&quot;
+#include &quot;audio_config.h&quot;
+
+// ========================================
+// === TIMING CONSTANTS
+// ========================================
+#define MUSIC_SECONDS_PER_MINUTE 60
+
+// ========================================
+// === TIME SIGNATURE
+// ========================================
+// Calculate musical ticks within one measure
+// Eg. 4/4 -&gt; 1920 ticks,
+//     3/4 -&gt; 1440 ticks,
+//     6/8 -&gt; 1440 ticks
+static inline bool music_ticks_per_measure(
+    time_signature_t meter,
+    uint32_t *ticks
+) {
+    // Check for invalid inputs
+    if ((ticks == NULL) || (meter.numerator == 0) ||
+        (meter.denominator == 0)) {
+        return false;
+    }
+
+    // Support powers of two, up to 1/64 time signature
+    uint32_t denominator = meter.denominator;
+    if ((denominator &amp; (denominator - 1U)) != 0 ||
+        (denominator &gt; 64U)) {
+        return false;
+    }
+
+    // Setup measures
+    uint32_t quarter_ticks = MUSIC_TICKS_PER_QUARTER;
+    uint32_t measure_ticks =
+        ((uint32_t)meter.numerator * quarter_ticks * 4U)
+        / denominator;
+
+    if (measure_ticks == 0) { return false; }
+    *ticks = measure_ticks;
+    return true;
+}
+
+// ========================================
+// === MUSICAL TICKS TO AUDIO SAMPLES
+// ========================================
+// Convert a __musical__ tick offset --&gt; 48 kHz __sample__ offset
+//  &gt; nearest-integer rounding
+//  &gt; tempo &gt; 0 (assumes constant over interval)
+static inline bool music_ticks_to_samples(
+    uint64_t ticks,
+    uint16_t tempo_bpm,
+    uint64_t *samples
+) {
+    // Check invalid inputs
+    if ((samples == NULL) || (tempo_bpm == 0)) {
+        return false;
+    }
+
+    const uint64_t numerator = 
+        (uint64_t)AUDIO_SAMPLE_RATE * MUSIC_SECONDS_PER_MINUTE;
+    const uint64_t denominator = 
+        (uint64_t)tempo_bpm * MUSIC_TICKS_PER_QUARTER;
+
+    uint64_t whole = ticks / denominator;
+    uint64_t remainder = ticks % denominator;
+    
+    if (whole &gt; (UINT64_MAX / numerator)) { return false; }
+
+    // Round fractional sample position to nearest integer
+    uint64_t whole_samples = whole * numerator;
+    uint64_t fractional_samples =
+        (remainder * numerator + denominator / 2U) / denominator;
+
+    if (whole_samples &gt; (UINT64_MAX - fractional_samples)) {
+        return false;
+    }
+
+    *samples = whole_samples + fractional_samples;
+    return true;
+}
+
+// ========================================
+// === ABSOLUTE SAMPLE POSITION
+// ========================================
+// Convert tick offset relative to section __musical__ origin
+// --&gt; absolute audio __sample__ timestamp (synchronized playback)
+static inline bool music_tick_to_sample_time(
+    uint64_t origin_sample,
+    uint64_t tick_offset,
+    uint16_t tempo_bpm,
+    uint64_t *sample_time
+) {
+    // Sample time undefined
+    if (sample_time == NULL) {
+        return false;
+    }
+
+    uint64_t offset_samples;
+    if (!music_ticks_to_samples(
+        tick_offset, tempo_bpm, &amp;offset_samples)) {
+        return false;
+    }
+
+    if (origin_sample &gt; (UINT64_MAX - offset_samples)) {
+        return false;
+    }
+
+    *sample_time = origin_sample + offset_samples;
+    return true;
+}
+
+// ========================================
+// === NOTE START / END SAMPLE POSITIONS
+// ========================================
+// Convert __musical__ note start + duration 
+// --&gt; absolute __sample__ timestamps
+static inline bool music_note_sample_range(
+    uint64_t origin_sample, // section start on audio timeline
+    uint32_t start_tick,
+    uint32_t duration_ticks,
+    uint16_t tempo_bpm,
+    uint64_t *start_sample,
+    uint64_t *end_sample
+) {
+    // Check for invalid inputs
+    if ((start_sample == NULL) || (end_sample == NULL) ||
+        (duration_ticks == 0)) {
+        return false;
+    }
+
+    // Calculate &amp; check bounds
+    uint64_t start;
+    uint64_t end;
+    uint64_t end_tick = (uint64_t)start_tick + duration_ticks;
+
+    if (!music_tick_to_sample_time(
+        origin_sample, start_tick, tempo_bpm, &amp;start)) {
+        return false;
+    }
+
+    if (!music_tick_to_sample_time(
+        origin_sample, end_tick, tempo_bpm, &amp;end)) {
+        return false;
+    }
+
+    // Verify valid-length audio notes
+    if (end &lt;= start) { return false; }
+
+    *start_sample = start;
+    *end_sample = end;
+    return true;
+}
+
+#endif
+</code></pre>
+</main>
+<script src="../../../source_view.js"></script>
+</body>
+</html>
