@@ -1,0 +1,841 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ECE 5730 Final Lab Report: Offline Airspace Monitor</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #18242d;
+      --muted: #4b5c69;
+      --accent: #245375;
+      --line: #d6e0e7;
+      --tint: #f2f6f9;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1rem; }
+    body {
+      margin: 0;
+      background: #fff;
+      color: var(--ink);
+      font: 1rem/1.65 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+
+    main { max-width: 52rem; margin: 0 auto; padding: 3rem 1.5rem 4rem; }
+    h1, h2, h3, h4, h5 { line-height: 1.22; text-wrap: balance; }
+    h1 { max-width: 27ch; margin: .45rem 0 .85rem; font-size: clamp(2.25rem, 7vw, 3.5rem); letter-spacing: -.04em; }
+    h2 { margin: 0 0 1rem; font-size: clamp(1.55rem, 4vw, 2rem); letter-spacing: -.025em; }
+    h3 { margin: 1.65rem 0 .45rem; font-size: 1.15rem; }
+    h4 { margin: 1.3rem 0 .35rem; font-size: 1rem; }
+    h5 { margin: 1.15rem 0 .35rem; font-size: .95rem; }
+    h3 + p, h4 + p, h5 + p { margin-top: .45rem; }
+    header h2 { margin: 1.25rem 0 .35rem; font-size: 1.15rem; }
+    p, ul, ol { margin: .85rem 0; }
+    li + li { margin-top: .35rem; }
+    dt { margin-top: .55rem; }
+    dd { margin-left: 1rem; }
+    a { color: var(--accent); text-underline-offset: .17em; }
+    a:focus-visible, summary:focus-visible, .code-listing pre:focus-visible { outline: .15rem solid var(--accent); outline-offset: .2rem; }
+    .byline, figcaption { color: var(--muted); font-size: .9rem; }
+    .lede { max-width: 57ch; font-size: 1.2rem; line-height: 1.5; }
+    section { margin-top: 2.6rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+
+    .report-nav { margin: 1rem 1.5rem 0; font-size: .9rem; line-height: 1.4; }
+    .report-nav details { padding: .8rem; background: var(--tint); border: 1px solid var(--line); }
+    .report-nav summary { cursor: pointer; font-size: 1rem; font-weight: 650; }
+    .report-nav ul { list-style: none; margin: .65rem 0 0; padding: 0; }
+    .report-nav ul ul { margin: .1rem 0 .35rem .3rem; padding-inline-start: .55rem; border-inline-start: 1px solid var(--line); }
+    .report-nav li + li { margin-top: .1rem; }
+    .report-nav a { display: block; padding: .15rem .3rem; text-decoration: none; }
+    .report-nav a:hover { text-decoration: underline; }
+    .report-nav details > ul > li > a { font-weight: 650; }
+
+    figure { margin: 1.4rem 0; }
+    figure img { display: block; max-width: 100%; height: auto; margin-inline: auto; }
+    figcaption { margin-top: .5rem; }
+
+    .table-frame { overflow-x: auto; margin: 1.15rem 0; }
+    table { width: 100%; border-collapse: collapse; font-size: .93rem; line-height: 1.5; }
+    caption { text-align: left; font-weight: 650; padding-bottom: .4rem; }
+    th, td { padding: .55rem .65rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    thead { background: var(--tint); }
+    tbody th { font-weight: 650; }
+    code { font: .89em ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
+    code.filename { font-family: "Courier New", Courier, monospace; font-weight: inherit; }
+    pre { padding: .7rem .85rem; background: var(--tint); border: 1px solid var(--line); white-space: pre-wrap; }
+    .code-listing pre { margin: 0; overflow-x: auto; white-space: pre; }
+    .code-listing .tok-keyword { color: #63318f; font-weight: 650; }
+    .code-listing .tok-string { color: #91411f; }
+    .code-listing .tok-number { color: #1f50a0; }
+    .code-listing .tok-function { color: #175d77; }
+    .equations {
+      margin: 1.15rem 0;
+      padding: .9rem .6rem;
+      overflow-x: auto;
+      background: var(--tint);
+      border: 1px solid var(--line);
+      font-size: clamp(1rem, 2.6vw, 1.2rem);
+    }
+    .equations math + math { margin-top: .65rem; }
+
+    @media screen and (min-width: 68rem) {
+      .report-layout { display: grid; grid-template-columns: minmax(0, 1fr) 15rem; gap: 1rem; max-width: 69.5rem; margin: 0 auto; padding-inline-end: 1.5rem; }
+      .report-layout main { grid-area: 1 / 1; min-width: 0; margin: 0; }
+      .report-nav { grid-area: 1 / 2; position: sticky; top: 1rem; align-self: start; max-height: calc(100vh - 4rem); overflow-y: auto; margin: 3rem 0 0; }
+    }
+
+    @media (max-width: 35rem) {
+      main { padding: 1.75rem 1rem 3rem; }
+      .report-nav { margin-inline: 1rem; }
+      th, td { padding: .45rem; }
+    }
+
+    @media print {
+      main { max-width: none; padding: 0; }
+      .report-nav { display: none; }
+      a { color: inherit; }
+      figure, tr { break-inside: avoid; }
+      .code-listing pre { white-space: pre-wrap; }
+      h2, h3, h4, h5 { break-after: avoid; }
+    }
+  </style>
+</head>
+<body>
+<div class="report-layout">
+<nav class="report-nav" aria-label="Table of contents">
+  <details id="report-contents" open>
+    <summary>Table of contents</summary>
+    <ul>
+      <li><a href="#sound-bite">Project sound bite</a></li>
+      <li><a href="#summary">Introduction</a></li>
+      <li>
+        <a href="#high-level-design">High level design</a>
+        <ul>
+          <li><a href="#adsb-background">How ADS-B works</a></li>
+          <li><a href="#system-structure">System structure</a></li>
+          <li><a href="#background-math">Background math</a></li>
+        </ul>
+      </li>
+      <li>
+        <a href="#program-hardware">Program and hardware design</a>
+        <ul>
+          <li><a href="#software-architecture">Software architecture</a></li>
+          <li><a href="#tcp-handoff">TCP handoff</a></li>
+          <li><a href="#udp-communication">UDP communication</a></li>
+          <li><a href="#df17-format">DF17 frame decoding</a></li>
+          <li><a href="#cpr-decoding">Position reconstruction</a></li>
+          <li><a href="#offline-map">Offline map and trails</a></li>
+          <li><a href="#aircraft-audio">Aircraft announcements</a></li>
+          <li><a href="#hardware-components">Hardware components</a></li>
+          <li><a href="#mechanical-assembly">Mechanical assembly</a></li>
+          <li><a href="#ai-usage">AI usage</a></li>
+        </ul>
+      </li>
+      <li>
+        <a href="#results">Results</a>
+        <ul>
+          <li><a href="#design-challenges">Things that didn’t work</a></li>
+          <li><a href="#testing-methodology">Testing methodology</a></li>
+          <li><a href="#accuracy">Accuracy</a></li>
+          <li><a href="#user-experience">User experience</a></li>
+          <li><a href="#concurrency">Concurrency</a></li>
+        </ul>
+      </li>
+      <li><a href="#conclusions">Conclusion</a></li>
+      <li><a href="#permissions">Appendix A · Permissions</a></li>
+      <li><a href="#listings">Appendix B · Code listings</a></li>
+      <li><a href="#contributions">Appendix C · Contributions</a></li>
+      <li><a href="#references">Appendix D · References</a></li>
+    </ul>
+  </details>
+</nav>
+<main id="top">
+  <header>
+    <h1>ECE 5730 Final Lab Report: Offline Airspace Monitor</h1>
+    <p class="byline">Rachel Bethke (rkb76) and Alex Ilacqua (ai259)</p>
+    <h2 id="sound-bite">Project Sound Bite</h2>
+    <p class="lede">An offline flight tracker that displays and announces nearby aircraft and their characteristics received via ADS-B on a USB SDR.</p>
+    <figure>
+      <img src="images/cover_image.png" width="2022" height="1312" alt="Completed flight tracker set up outdoors with a VGA monitor showing nearby aircraft, a laptop, and the receiver hardware">
+      <figcaption>Figure 1. The completed flight tracker displaying nearby aircraft during outdoor operation.</figcaption>
+    </figure>
+  </header>
+
+  <section aria-labelledby="summary">
+    <h2 id="summary">Introduction</h2>
+    <p>For our final project, we built a flight tracker that displays nearby aircrafts on a VGA monitor and announces new aircrafts as they come into range using a USB software defined radio (SDR) and 1090 MHz antenna to work without the use of an internet connection. We leveraged a computer to recover Automatic Dependent Surveillance–Broadcast (ADS-B) messages from the SDR signal and forward them to a Pico 2 W over Wi-Fi via the microcontroller’s Wireless Access Point (WAP) mode. The Pico combines position reports, plots nearby aircraft on a VGA display, and plays spoken announcements as aircraft are discovered. The display can show range rings, a regional map, and recent aircraft trails. We used a rotary encoder to select aircraft and open settings, while we incorporated a slide potentiometer to adjust the announcement volume directly. The receiver location is configurable, with Ithaca, New York as the default center given that is where we developed the project.</p>
+    <figure>
+      <img src="images/adsb_broadcast.png" width="1754" height="897" loading="lazy" alt="Solid arrows show GNSS signals from satellites to the broadcasting aircraft. Dashed arrows show its ADS-B broadcast reaching a nearby aircraft and a station on the ground.">
+      <figcaption>Figure 2. The aircraft determines its position using signals from Global Navigation Satellite System (GNSS) satellites. It broadcasts that position and other flight data over ADS-B, so compatible receivers on the ground and in nearby aircraft can pick up the same transmission.</figcaption>
+    </figure>
+    <p>Our involvement on CUAir got us interested in how much we could gather from aircraft flying overhead and what we could display by listening on the plane's frequency via an antenna. Both of us had also watched YouTube videos of people building similar projects that ran on a computer, so given the microcontroller-oriented scope of the class, we wanted to see if the same could be replicated on the Pico 2 W using a VGA display.</p>
+  </section>
+
+  <section aria-labelledby="high-level-design">
+    <h2 id="high-level-design">High Level Design</h2>
+    <h3 id="adsb-background">What ADS-B is and how it works</h3>
+    <p>An aircraft equipped with ADS-B Out broadcasts its own position. Its avionics use an onboard navigation source, typically GPS, to determine where it is, then encode that position and other flight information into short reports sent at regular intervals. Ground stations use these reports for air traffic control, while aircraft equipped with ADS-B In can use them to display nearby traffic. Primary radar calculates range and direction from an echo. Our tracker reads the coordinates carried in the aircraft’s message in order to determine its position. The thesis of an ADS-B system is based around 4 key tenets for which its name stands:</p>
+    <ol>
+    <li>Automatic: transmission happens periodically as the avionics operate, without a pilot initiating each report</li>
+    <li>Dependent: a report depends on the aircraft’s own navigation and sensor inputs</li>
+    <li>Surveillance receivers can use the reports to identify and track aircraft</li>
+    <li>Broadcast a single transmission can reach many compatible receivers in range without a request from any of them</li>
+    </ol>
+    <h4>Transmission specifics</h4>
+    <p>In the United States, ADS-B messages can be received on two primary frequencies. We receive 1090 MHz Extended Squitter (1090ES), while the other, Universal Access Transceiver (UAT), uses 978 MHz and a different message format. In our setup, the carrier frequency tells us where to tune the radio, and the burst itself carries a 112-bit Mode S message known as an extended squitter. Within those 112 bits are fields such as the aircraft address and message type. In Mode S, downlink refers to a transmission from the aircraft, and the first five bits tell the receiver how that message is laid out. When those bits are 10001, or 17 in decimal, the message uses Downlink Format 17 (DF17), the format a Mode S transponder uses to broadcast ADS-B. We check for that value first, and once we know the frame is a DF17 message, we read a separate type code inside the payload to tell whether it carries identification, position, velocity, or other aircraft data.</p>
+    <p>Position, identification, and velocity arrive in separate messages, with position updates on the order of once a second. We group the DF17 reports by their 24-bit aircraft address, which lets us attach a callsign from an identification message to a track established by earlier position messages. The airborne position messages we use carry horizontal coordinates and barometric altitude in feet. Because the altitude has a standard pressure reference, determining clearance above local terrain would require additional elevation data.</p>
+    <h4>How a local receiver builds a track</h4>
+    <p>A single Compact Position Reporting (CPR) message gives a fraction within a repeating geographic grid cell, and that same fraction can appear in multiple cells. The aircraft sends even and odd versions with different grid spacing. Once we have a recent pair from the same address, we use the two fractions to resolve the coordinates and draw the marker. If identification arrives later, the marker can take on the callsign while keeping the same position. Since the aircraft supplies its own position, one SDR is enough to collect the data for our display, while our configured receiver coordinates establish the origin for the distance and bearing calculations. As we will expand on below, our reception capabilities depend on line of sight to the aircraft, aircraft altitude, obstructions, and the antenna and receiver setup. The display radius determines which of the decoded positions we show, however, independent of what our reception radius is</p>
+    <h3>Project rationale and sources</h3>
+    <p>We wanted the tracker to work without internet access, so to make that possible, we divided the system between a computer that acquires SDR samples and demodulates Mode S messages and a Pico that tracks aircraft, draws the display, and generates speech. The Pico provides its own Wi-Fi network, and the map and recorded vocabulary are stored in flash. Once the software is installed, the live setup uses the local SDR and Wi-Fi connection. Our team explored purchasing ADS-B receiver modules that would be directly compatible with the Pico 2 W, but these were frequently cost prohibitive to acquire (costing &gt;$100) so we opted for our current option of using a computer as an intermediary instead.</p>
+    <p>We wanted to make the flight tracker as realistic, interactive, and user-friendly as possible, hence why we proposed and implemented the rotary encoder as the user’s primary interface with the system. While we didn’t propose the audio announcements in our initial proposal, we felt as though this could provide a unique angle and approach to the problem and enhance usability for users, particularly those that may be visually impaired. Our decision to implement the slide potentiometer for direct volume control was largely inspired by our work on Lab 1, and also our presumption that people may want to rapidly reduce volume without navigating to the settings page. Likewise, the decision to implement a viewing mode that featured a map was something we didn’t initially prescribe in our proposal, but an addition we felt would add an additional dimension of reality to the project and enable people to get a better sense of where aircraft were located relative to their current location</p>
+    <p>To familiarize ourselves with Mode S decoding, we used Junzi Sun’s <em>The 1090 Megahertz Riddle: A Guide to Decoding Mode S and ADS-B Signals</em> reference to understand the fields involved in DF17 and position calculations. We also drew on the course VGA examples, DAC sound examples, and the Pico SDK networking examples (particularly those focusing on UDP) in order to craft the code. On the computer, we leverage the open source software readsb running as a separate process to receive and demodulate the radio signal from the SDR over TCP.</p>
+    <h3 id="system-structure">System structure</h3>
+    <p>We divided the system where a radio signal becomes a Mode S message. The computer handles the continuous stream of samples, recovering frames that it sends to the Pico one datagram at a time. Once the frames reach the Pico, we reconstruct positions and update the aircraft table shared by the display and audio, and the computer’s diagnostic viewer keeps a separate table so we can see what the host is receiving even when we are working on the Pico.</p>
+    <figure>
+      <img src="images/flight_tracker_system.jpeg" width="2880" height="2556" loading="lazy" alt="The antenna feeds an SDR connected by USB to the host computer. The host sends frames to the Pico over Wi-Fi on UDP port 5005. Core 0 handles tracking, controls, and the VGA display, while core 1 plays audio through the DAC.">
+      <figcaption>Figure 3. Flight tracker system architecture, from ADS-B reception through aircraft tracking, VGA display, and spoken announcements.</figcaption>
+    </figure>
+    <h3 id="background-math">Background math</h3>
+    <p>Once we have the aircraft’s latitude and longitude, we need to calculate where it belongs on a north-up plot centered on our receiver.</p>
+    <p>To calculate the great-circle distance, we use the latitude of the receiver <math><msub><mi>φ</mi><mi>r</mi></msub></math>, the latitude of the aircraft <math><msub><mi>φ</mi><mi>a</mi></msub></math>, and the differences in latitude <math><mi>Δ</mi><mi>φ</mi></math> and longitude <math><mi>Δ</mi><mi>λ</mi></math>. We use radians for these angles and approximate Earth as a sphere with radius <math><mi>R</mi></math> of 3,958.76 statute miles.</p>
+    <div class="equations">
+      <math display="block">
+        <mi>h</mi><mo>=</mo>
+        <msup><mi>sin</mi><mn>2</mn></msup>
+        <mo>(</mo><mfrac><mrow><mi>Δ</mi><mi>φ</mi></mrow><mn>2</mn></mfrac><mo>)</mo>
+        <mo>+</mo>
+        <mi>cos</mi><mo stretchy="false">(</mo><msub><mi>φ</mi><mi>r</mi></msub><mo stretchy="false">)</mo>
+        <mspace width="0.15em"></mspace>
+        <mi>cos</mi><mo stretchy="false">(</mo><msub><mi>φ</mi><mi>a</mi></msub><mo stretchy="false">)</mo>
+        <mspace width="0.15em"></mspace>
+        <msup><mi>sin</mi><mn>2</mn></msup>
+        <mo>(</mo><mfrac><mrow><mi>Δ</mi><mi>λ</mi></mrow><mn>2</mn></mfrac><mo>)</mo>
+      </math>
+      <math display="block">
+        <mi>d</mi><mo>=</mo><mn>2</mn><mi>R</mi><mo>⋅</mo>
+        <mi>atan2</mi>
+        <mo>(</mo><msqrt><mi>h</mi></msqrt><mo>,</mo>
+        <msqrt><mrow><mn>1</mn><mo>−</mo><mi>h</mi></mrow></msqrt><mo>)</mo>
+      </math>
+    </div>
+    <p>We measure the initial bearing <math><mi>θ</mi></math> clockwise from north, then use <math><mi>d</mi><mi>sin</mi><mo>(</mo><mi>θ</mi><mo>)</mo></math> for the east offset and <math><mi>d</mi><mi>cos</mi><mo>(</mo><mi>θ</mi><mo>)</mo></math> for the north offset. After scaling both offsets to the selected range, we subtract the north offset from the screen’s vertical coordinate, which increases downward. North stays at the top. The distance from the center represents the calculated distance from the receiver at the selected scale.</p>
+    <h3>Hardware and software tradeoffs</h3>
+    <p>We kept acquisition and demodulation on the computer because it already handles the continuous SDR sample stream. That choice makes the computer part of the live setup, while sending the raw frames gives the Pico control over which messages it accepts, how it calculates a position, and how long it keeps a track. This allowed us to maximize learning on the course’s microcontroller based content, maximizing the amount of code in C as well. As mentioned previously, we had originally wanted the entire system to be self-contained within the microcontroller space, but found this to be infeasible due to cost limitations as it pertained to the SDR.</p>
+    <p>Additionally, our team preferred to use the Pico’s WAP mode as opposed to an existing network to forward UDP packets to the Pico to enable full offline use, which we leveraged during our demo in the middle of the quad, where no internet connection was required in order to allow the system to work. Our team also debated between using UDP or TCP for the communication between the computer and the Pico. Ultimately, we determined UDP to be more appropriate given the perceived high cadence of messages we would be receiving from aircraft in the vicinity.</p>
+    <p>Our team also considered a few hardware tradeoffs in our development process. Initially, we determined we would use a keypad for flight selection to view flight details. Ultimately, we decided a rotary encoder moving through a scroll pane would be more appropriate and allow faster access to plane details than having to enter the flight’s entire callsign which would take far longer.</p>
+    <h3>Prior designs and intellectual property</h3>
+    <p>We leveraged the demo code’s VGA logic, and example Pico networking logic for the UDP implementation, as well as public descriptions of the Mode S format. To generate the map, we combined U.S. Census boundaries with public domain Natural Earth shoreline and lake data.</p>
+  </section>
+
+  <section aria-labelledby="program-hardware">
+    <h2 id="program-hardware">Program and Hardware design</h2>
+    <p>The core of our project’s signal path starts at the antenna. When the SDR tunes to 1090 MHz, it shifts the signal to baseband and sends in-phase and quadrature samples over USB, giving the host the data it needs to calculate signal magnitude and detect pulses. The RTL-SDR path in readsb normally produces 2.4 million I/Q pairs per second. With one byte per component, that amounts to about 4.8 MB/s before USB overhead. The Pico receives the individual frames recovered from that stream.</p>
+    <p>A long Mode S transmission starts with an 8 µs preamble, whose four 0.5 µs pulses begin at 0, 1, 3.5, and 4.5 µs from the first edge. The pattern gives the decoder a candidate start for the data window. Over the next 112 µs, the decoder reads 112 bits by checking where the pulse falls in each 1 µs interval. A pulse in the first half represents one. A pulse in the second half represents a zero. Including the preamble, the transmission takes 120 µs. At 2.4 MS/s, a 1 µs bit spans 2.4 samples, which means the bit boundary shifts relative to the sample grid from one bit to the next. After finding a possible preamble, readsb tries nearby alignments and uses weighted comparisons of the magnitude samples to decide which half of each bit interval contains the pulse. It assembles and scores a candidate frame from those decisions. Noise or overlapping transmissions can obscure the pulse pattern even when the receiver detects radio energy.</p>
+    <p>We wrote <code class="filename">adsb_sdr_live.py</code> to connect the demodulator to our tracker, and the launcher can use an existing local decoder or start readsb with the selected device and gain. It accepts newline-delimited AVR records in the form *HEX; or @TIMESTAMPHEX;, skipping the first 12 characters after @ in the timestamped form. Before forwarding a frame, we check its final semicolon, 28 hexadecimal digits, DF17, and Mode S CRC, then accepted records get a sequence number and a timestamp in milliseconds from the host’s monotonic clock. Since we assign the time after reading the record, it reflects any buffering that occurred on the host.</p>
+    <h3 id="software-architecture">Software architecture</h3>
+    <div class="table-frame" tabindex="0" role="region" aria-label="Software architecture">
+      <table>
+      <thead>
+      <tr>
+      <th scope="col">File</th>
+      <th scope="col">Functionality</th>
+      </tr>
+      </thead>
+      <tbody>
+      <tr>
+      <th scope="row"><a href="source/dummy_server/adsb_sdr_live.py"><code class="filename">adsb_sdr_live.py</code></a></th>
+      <td style="text-align:left">Reads raw ADS-B frames from readsb over a local TCP connection, validates and timestamps them, and sends them to the UDP relay on the computer.</td>
+      </tr>
+      <tr>
+      <th scope="row"><a href="source/WiFi/UDP/adsb_vga/adsb_vga_main.c"><code class="filename">adsb_vga_main.c</code></a></th>
+      <td style="text-align:left">Initializes our peripherals, creates the wireless access point, receives the UDP packets, and coordinates the main execution loop.</td>
+      </tr>
+      <tr>
+      <th scope="row"><a href="source/WiFi/UDP/adsb_vga/adsb_decoder.c"><code class="filename">adsb_decoder.c</code></a></th>
+      <td style="text-align:left">Decodes the ADS-B messages and keeps the info about each aircraft and the previous positions or the aircrafts.</td>
+      </tr>
+      <tr>
+      <th scope="row"><a href="source/WiFi/UDP/adsb_vga/adsb_map.c"><code class="filename">adsb_map.c</code></a></th>
+      <td style="text-align:left">Deals with the VGA display details of the aircrafts, their flight data, and trajectories.</td>
+      </tr>
+      <tr>
+      <th scope="row"><a href="source/WiFi/UDP/adsb_vga/adsb_basemap.c"><code class="filename">adsb_basemap.c</code></a></th>
+      <td style="text-align:left">Handles rendering of the VGA display of the background map.</td>
+      </tr>
+      <tr>
+      <th scope="row"><a href="source/WiFi/UDP/adsb_vga/adsb_controls.c"><code class="filename">adsb_controls.c</code></a></th>
+      <td style="text-align:left">Deals with the user inputs and selections of aircraft viewing, as well as moving around on the menus and changing the settings.</td>
+      </tr>
+      <tr>
+      <th scope="row"><a href="source/WiFi/UDP/adsb_vga/adsb_announcer.c"><code class="filename">adsb_announcer.c</code></a></th>
+      <td style="text-align:left">Determines when an aircraft should be announced and what to say.</td>
+      </tr>
+      <tr>
+      <th scope="row"><a href="source/WiFi/UDP/adsb_vga/adsb_voice.c"><code class="filename">adsb_voice.c</code></a></th>
+      <td style="text-align:left">Deals with the audio playback, volume adjusting, and communication with the DAC.</td>
+      </tr>
+      <tr>
+      <th scope="row"><a href="source/WiFi/UDP/adsb_vga/voice_phrase.c"><code class="filename">voice_phrase.c</code></a></th>
+      <td style="text-align:left">Create the announcements of the audio segments and deal with the sample processing through the DAC.</td>
+      </tr>
+      <tr>
+      <th scope="row"><a href="source/VGA/vga16_graphics_v3.c"><code class="filename">vga16_graphics_v3.c</code></a></th>
+      <td style="text-align:left">Deals with the VGA drawing functions and the framebuffer management.</td>
+      </tr>
+      </tbody>
+      </table>
+    </div>
+    <h3 id="tcp-handoff">TCP handoff</h3>
+    <p>The readsb output is a TCP byte stream on the computer’s loopback interface, where a single call to recv() can return part of a line or several lines together. We append each chunk to a pending buffer, process the complete newline delimited records, and carry any leftover bytes into the next read. We also discard an unfinished line once it exceeds 4,096 bytes. Below is an overview of the system’s communication framework:</p>
+    <div class="table-frame" tabindex="0" role="region" aria-label="TCP handoff">
+      <table>
+      <thead>
+      <tr>
+      <th scope="col">Path</th>
+      <th scope="col">Destination</th>
+      <th scope="col">Data</th>
+      </tr>
+      </thead>
+      <tbody>
+      <tr>
+      <th scope="row">readsb → SDR launcher</th>
+      <td style="text-align:left">TCP 127.0.0.1:30002</td>
+      <td style="text-align:left">AVR records separated by newlines inside the byte stream.</td>
+      </tr>
+      <tr>
+      <th scope="row">SDR launcher → viewer process</th>
+      <td style="text-align:left">UDP 127.0.0.1:5005</td>
+      <td style="text-align:left">One JSON envelope for each accepted frame.</td>
+      </tr>
+      <tr>
+      <th scope="row">Viewer relay or raw simulator → Pico</th>
+      <td style="text-align:left">UDP 192.168.4.1:5005</td>
+      <td style="text-align:left">One envelope per datagram over the Pico’s Wi-Fi network.</td>
+      </tr>
+      <tr>
+      <th scope="row">Browser ↔ viewer process</th>
+      <td style="text-align:left">HTTP 127.0.0.1:8080</td>
+      <td style="text-align:left">The viewer serves a page and a snapshot of its own aircraft state at /api/state.</td>
+      </tr>
+      </tbody>
+      </table>
+    </div>
+    <figure class="code-listing">
+      <pre tabindex="0" role="region" aria-labelledby="figure-4-caption"><code class="language-python">        <span class="tok-keyword">if</span> block:
+            pending += block
+            lines = pending.split(<span class="tok-string">b"\n"</span>)
+            pending = lines.pop()
+            <span class="tok-keyword">if</span> <span class="tok-keyword">len</span>(pending) &gt; <span class="tok-number">4096</span>:
+                pending = <span class="tok-string">b""</span>
+            <span class="tok-keyword">for</span> line in lines:
+                frame = avr_frame(line)
+                <span class="tok-keyword">if</span> frame is <span class="tok-keyword">None</span>:
+                    <span class="tok-keyword">continue</span>
+                received += <span class="tok-number">1</span>
+                packet = {
+                    <span class="tok-string">"seq"</span>: received,
+                    <span class="tok-string">"rx_ms"</span>: <span class="tok-keyword">round</span>((time.monotonic() - start) * <span class="tok-number">1000</span>),
+                    <span class="tok-string">"frame"</span>: frame,
+                    <span class="tok-string">"source"</span>: <span class="tok-string">"sdr"</span>,
+                }
+                sender.sendto(json.dumps(packet, separators=(<span class="tok-string">","</span>, <span class="tok-string">":"</span>)).encode(<span class="tok-string">"ascii"</span>), destination)</code></pre>
+      <figcaption id="figure-4-caption">Figure 4. Reassembling the SDR feed and packaging frames for UDP.</figcaption>
+    </figure>
+    <p>When forwarding is enabled, the viewer’s UDP thread uses recvfrom() to read a datagram, relays its bytes to the Pico through a separate nonblocking socket, and then updates the computer’s aircraft state. The browser reads that state over HTTP, so the relay keeps running when the page closes. A successful sendto() counts as a forwarded datagram because the host accepted the send.</p>
+    <h3 id="udp-communication">UDP Communication</h3>
+    <p>The first big microcontroller hurdle of implementing our system was getting to a point where we were able to communicate across all of our components. This meant setting our wireless communication between our computer and the Pico via that microcontroller's on-board WiFi capabilities. To use it, we configured that capability to act as a wireless access point and ultimately allow the computer to connect directly to the Pico.</p>
+    <p>We started with the UDP example code, then modified it to use an access point mode with a function called cyw43_arch_enable_ap_mode(). We then used the DHCP server example to give the computer an IP address. Once that is all connected, the computer can take an ADS-B message and forward it to the Pico via UDP on port 5005. We decided to use UDP to send packets because it is more lightweight, we had an example to work off of, and to deal with the time-sensitive nature of the data. We decided that dropping some pockets was better than adding latency to the system with repeated attempts to transmit data.</p>
+    <p>Once we receive a packet, the UDP callback copies the contents of the packet, as well as the timestamp of arriving and the information involved into a queue. The queue can store up to 64 packets of 512 bytes, which we determined sufficient given the range and density of aircrafts in Ithaca and the surrounding area. For a packet we keep, we copy the payload, length, and source endpoint into the ring and release the lwIP buffer. The payload arrays take 32 KiB before queue metadata. We protect the shared indices with a critical section because both the callback and the main loop access them. This way, we can keep the receiving of the messages as a separate process from the decoding that occurs and ensure there isn’t too much time wasted on the callback. Our main look then removes each packet from the queue and hands off the content to our ADS-B to decode.</p>
+    <p>The access point uses WPA2, and the firmware attaches an IPv4 lwIP callback to the UDP listener. The host operating system and lwIP handle the UDP ports, length, and checksum. UDP preserves each datagram boundary without setting up a connection, so our callback gets one JSON payload per datagram. If we lose one half of a CPR pair, the display may retain the previous position while it waits for another usable pair, and the timestamps tell the Pico whether that pair is newer. The simulator uses the same interface, sending scheduled raw frames directly from Python to the board.</p>
+    <figure class="code-listing">
+      <pre tabindex="0" role="region" aria-labelledby="figure-5-caption"><code class="language-c"><span class="tok-keyword">static</span> <span class="tok-keyword">void</span> <span class="tok-function">receive_udp</span>(<span class="tok-keyword">void</span> *arg, <span class="tok-keyword">struct</span> udp_pcb *pcb, <span class="tok-keyword">struct</span> pbuf *p,
+                        <span class="tok-keyword">const</span> ip_addr_t *address, u16_t port) {
+    (<span class="tok-keyword">void</span>)arg; (<span class="tok-keyword">void</span>)pcb;
+    <span class="tok-keyword">if</span> (!p) <span class="tok-keyword">return</span>;
+    <span class="tok-keyword">uint64_t</span> now = time_us_64()/<span class="tok-number">1000</span>;
+    critical_section_enter_blocking(&amp;rx_lock);
+    ++rx_received;
+    rx_last_ms = now;
+    <span class="tok-keyword">if</span> (p-&gt;tot_len == <span class="tok-number">0</span> || p-&gt;tot_len &gt; MAX_DATAGRAM || rx_head-rx_tail &gt;= RX_CAPACITY) {
+        ++rx_dropped;
+    } <span class="tok-keyword">else</span> {
+        received_packet_t *slot = &amp;rx_queue[rx_head % RX_CAPACITY];
+        slot-&gt;size = pbuf_copy_partial(p, slot-&gt;data, p-&gt;tot_len, <span class="tok-number">0</span>);
+        slot-&gt;arrival_ms = now;
+        slot-&gt;source_id = ((<span class="tok-keyword">uint64_t</span>)ip4_addr_get_u32(ip_2_ip4(address)) &lt;&lt; <span class="tok-number">16</span>) | port;
+        ++rx_head;
+    }
+    critical_section_exit(&amp;rx_lock);
+    pbuf_free(p);
+}</code></pre>
+      <figcaption id="figure-5-caption">Figure 5. Queuing UDP datagrams for decoding on the Pico.</figcaption>
+    </figure>
+    <h3 id="df17-format">DF17 frame decoding</h3>
+    <p>Each DF17 message is 112 bits long and the encoding is shown below in the first table. We use the aircraft address to group reports from the same aircraft and the type code inside the payload to decide which fields to read. Identification reports, whose decoding is shown in the second table, give us the callsign for the display and the category for spoken announcements. The aircraft address stays the key we use to match these details to a position. For an airborne position report, the tracker uses the fields seen in the bottom table to read pressure altitude and reconstruct latitude and longitude.</p>
+    <div class="table-frame" tabindex="0" role="region" aria-label="DF17 Format">
+      <table>
+      <caption>DF17 Format</caption>
+      <thead>
+      <tr>
+      <th scope="col">Bits</th>
+      <th scope="col">Field</th>
+      <th scope="col">Purpose</th>
+      </tr>
+      </thead>
+      <tbody>
+      <tr>
+      <th scope="row">1–5</th>
+      <td style="text-align:left">Downlink format</td>
+      <td style="text-align:left">Value 17 identifies this ADS-B message format</td>
+      </tr>
+      <tr>
+      <th scope="row">6–8</th>
+      <td style="text-align:left">Transponder capability</td>
+      <td style="text-align:left">Describes the transmitting equipment or its status</td>
+      </tr>
+      <tr>
+      <th scope="row">9–32</th>
+      <td style="text-align:left">ICAO aircraft address</td>
+      <td style="text-align:left">Identifies the aircraft whose track we update</td>
+      </tr>
+      <tr>
+      <th scope="row">33–88</th>
+      <td style="text-align:left">Payload</td>
+      <td style="text-align:left">Contains the type code and the report data</td>
+      </tr>
+      <tr>
+      <th scope="row">89–112</th>
+      <td style="text-align:left">Parity</td>
+      <td style="text-align:left">Lets us check for errors in the received frame</td>
+      </tr>
+      </tbody>
+      </table>
+    </div>
+    <div class="table-frame" tabindex="0" role="region" aria-label="Identification payload">
+      <table>
+      <caption>Identification payload</caption>
+      <thead>
+      <tr>
+      <th scope="col">Bits</th>
+      <th scope="col">Field</th>
+      <th scope="col">Purpose</th>
+      </tr>
+      </thead>
+      <tbody>
+      <tr>
+      <th scope="row">33–37</th>
+      <td style="text-align:left">Type code</td>
+      <td style="text-align:left">Values 1–4 identify these reports</td>
+      </tr>
+      <tr>
+      <th scope="row">38–40</th>
+      <td style="text-align:left">Category</td>
+      <td style="text-align:left">Works with the type code to describe the aircraft category</td>
+      </tr>
+      <tr>
+      <th scope="row">41–88</th>
+      <td style="text-align:left">Callsign</td>
+      <td style="text-align:left">Stores up to eight characters for the aircraft label</td>
+      </tr>
+      </tbody>
+      </table>
+    </div>
+    <div class="table-frame" tabindex="0" role="region" aria-label="Position payload">
+      <table>
+      <caption>Position payload</caption>
+      <thead>
+      <tr>
+      <th scope="col">Bits</th>
+      <th scope="col">Field</th>
+      <th scope="col">Purpose</th>
+      </tr>
+      </thead>
+      <tbody>
+      <tr>
+      <th scope="row">33–37</th>
+      <td style="text-align:left">Type code</td>
+      <td style="text-align:left">Values 9–18 identify position reports with pressure altitude</td>
+      </tr>
+      <tr>
+      <th scope="row">41–52</th>
+      <td style="text-align:left">Altitude</td>
+      <td style="text-align:left">Stores encoded pressure altitude</td>
+      </tr>
+      <tr>
+      <th scope="row">54</th>
+      <td style="text-align:left">Grid flag</td>
+      <td style="text-align:left">Zero means even, one means odd</td>
+      </tr>
+      <tr>
+      <th scope="row">55–71</th>
+      <td style="text-align:left">Latitude</td>
+      <td style="text-align:left">Encodes the offset within a latitude band</td>
+      </tr>
+      <tr>
+      <th scope="row">72–88</th>
+      <td style="text-align:left">Longitude</td>
+      <td style="text-align:left">Encodes the offset within a longitude zone</td>
+      </tr>
+      </tbody>
+      </table>
+    </div>
+    <figure class="code-listing">
+      <pre tabindex="0" role="region" aria-labelledby="figure-6-caption"><code class="language-c"><span class="tok-keyword">bool</span> <span class="tok-function">adsb_tracker_receive_from</span>(adsb_tracker_t *t, <span class="tok-keyword">const</span> <span class="tok-keyword">char</span> *json, <span class="tok-keyword">size_t</span> size,
+                              <span class="tok-keyword">uint64_t</span> arrival_ms, <span class="tok-keyword">uint64_t</span> source_id) {
+    adsb_packet_t p;
+    <span class="tok-keyword">if</span> (!adsb_parse_packet(json, size, &amp;p)) { ++t-&gt;bad_packets; <span class="tok-keyword">return</span> <span class="tok-keyword">false</span>; }
+    <span class="tok-keyword">if</span> (!crc_valid(p.bytes)) { ++t-&gt;bad_crc; <span class="tok-keyword">return</span> <span class="tok-keyword">false</span>; }
+    <span class="tok-keyword">unsigned</span> type = p.bytes[<span class="tok-number">4</span>] &gt;&gt; <span class="tok-number">3</span>;
+    <span class="tok-keyword">if</span> (p.bytes[<span class="tok-number">0</span>] &gt;&gt; <span class="tok-number">3</span> != <span class="tok-number">17</span> || !((type &gt;= <span class="tok-number">1</span> &amp;&amp; type &lt;= <span class="tok-number">4</span>) || (type &gt;= <span class="tok-number">9</span> &amp;&amp; type &lt;= <span class="tok-number">18</span>))) {
+        ++t-&gt;unsupported;
+        <span class="tok-keyword">return</span> <span class="tok-keyword">false</span>;
+    }
+    <span class="tok-keyword">uint32_t</span> icao = ((<span class="tok-keyword">uint32_t</span>)p.bytes[<span class="tok-number">1</span>]&lt;&lt;<span class="tok-number">16</span>) | ((<span class="tok-keyword">uint32_t</span>)p.bytes[<span class="tok-number">2</span>]&lt;&lt;<span class="tok-number">8</span>) | p.bytes[<span class="tok-number">3</span>];
+    <span class="tok-keyword">if</span> (!icao) { ++t-&gt;bad_packets; <span class="tok-keyword">return</span> <span class="tok-keyword">false</span>; }</code></pre>
+      <figcaption id="figure-6-caption">Figure 6. Validating DF17 frames and extracting the aircraft address.</figcaption>
+    </figure>
+    <h3 id="cpr-decoding">Reconstructing position with CPR</h3>
+    <p>Each position message carries two 17-bit values, one for latitude and one for longitude. We divide each value by <math><msup><mn>2</mn><mn>17</mn></msup></math> to get a fraction within a geographic grid cell. Those fractions repeat from cell to cell. The even and odd grids have different spacing, so combining a report from each grid lets us identify the cell and recover the coordinates. We pair reports from the same aircraft when their sender timestamps are within 10 seconds of each other and their arrival times at the Pico meet the same limit. The newer report supplies the position within the resolved cell. We then use the receiver’s own coordinates to calculate the aircraft’s distance and bearing for the display.</p>
+    <h3>Track updates and freshness</h3>
+    <p>As mentioned previously, we keep information about up to 64 aircraft at once, which we didn’t expect to be exceeded in relatively low traffic Upstate New York. If the table fills, we reuse the entry whose last report was received earliest. A valid, supported report from a new sender endpoint clears the previous tracks so a pair cannot span two sources. We also recognize a replay restart when the sequence returns to 1 after advancing and the sender clock has gone back or stayed the same. Those rules let us switch between live traffic and a replay while keeping each source’s timing separate.</p>
+    <p>An aircraft record can contain a callsign and category before it has a position we can plot. Once we have a fix, we draw it only if it was received within 30 seconds and lies inside the selected radius. This allows us to account for poor antenna conditions that might not allow us to receive packets consistently from a given aircraft. We retain the record for up to 120 seconds after the last accepted report, giving a later position update time to reuse the identification already in the table. We take this to mean that an aircraft has exited our detectable area.</p>
+    <p>We use the counters to decide which part of the path to examine first. The forwarded count comes from the computer’s send calls. On the Pico, receive and drop counts describe what reached the callback and queue, and the CRC and unsupported counts describe what the decoder rejected. If the valid frame count rises while the plot stays empty, we can check whether we are still waiting for a CPR pair or whether the resulting position is outside the selected range.</p>
+    <h3 id="offline-map">Offline map and aircraft trails</h3>
+    <p>We wanted aircraft markers to stay aligned with recognizable landmarks as users changed the range or receiver location. To make that work, we wrote a tool that stores vector geometry in flash and a renderer that projects the map and aircraft onto the same plot. While the VGA demo already gave us a platform to draw the map, our work was choosing what geometry belongs in each view and fitting it within the Pico’s memory budget.</p>
+    <h4>Building the map assets</h4>
+    <p>Our base map comes from the 2025 U.S. Census state boundaries and Natural Earth’s coastlines, lakes, and North American lake supplement. The resulting outlines include features such as the Great Lakes and the shorelines of Cayuga and Seneca, at the level of detail available from those datasets.</p>
+    <p>We express each vertex in miles east and north of Ithaca, using 42.4439° N, 76.5031° W as the origin. This is the same azimuthal equidistant projection we use for aircraft with distance and initial bearing on a sphere giving us the two offsets. Where a shoreline leaves and reenters that square, we keep the pieces as separate paths to preserve the true shoreline segments inside the crop.</p>
+    <p>To simplify a path, we keep both endpoints and look for the intermediate point farthest from the line between them. If that point exceeds the tolerance, we save it and repeat the check on both sides. Five tolerances from 0.03 to 4 miles give us versions ranging from 36,607 vertices down to 2,351. Each vertex uses two signed 16 bit values in units of 1/64 mile, so ±500 miles fits within ±32,000 units on each axis. We store the bounds, point count, and layer with each path. The firmware keeps these arrays in flash, where radar and map modes can share the same offline image.</p>
+    <h4>Projecting the map onto the screen</h4>
+    <p>The plot radius we have established is 192 pixels to ensure everything fits on the screen. With a range of 100 miles, dividing 192 pixels by 100 miles gives 1.92 pixels per mile, so an aircraft 25 miles due east appears 48 pixels right of center. We add the scaled east offset to the center’s x-coordinate and subtract the scaled north offset from its y-coordinate because screen y increases downward.</p>
+    <h4>Detail selection, clipping, and redraws</h4>
+    <p>We compare the simplification tolerance with half a pixel in the current view. At 100 miles, half a pixel spans about 0.26 miles, so we start with the 0.15 mile version. At the default receiver location, we skip paths whose bounds miss the view and omit water features smaller than a pixel. We clip the remaining segments at their intersections with the plot circle, then check the drawn pixels against the circle again to account for rounding.</p>
+    <p>The cache can hold 2,048 segments, each stored as four 16 bit endpoint coordinates, for a total of 16 KiB. Our default 100-mile Ithaca view uses 353 segments. If a view would overflow the cache, we try the next coarser level. Once we have a cache that fits, ordinary redraws reuse the green state outlines and blue water outlines while the aircraft and trails move above them. We rebuild the cache when the receiver coordinates or range change.</p>
+    <figure class="code-listing">
+      <pre tabindex="0" role="region" aria-labelledby="figure-7-caption"><code class="language-c">    <span class="tok-keyword">for</span> (<span class="tok-keyword">unsigned</span> level = first; level &lt; BASEMAP_LOD_COUNT; ++level) {
+        segment_count = state_count = <span class="tok-number">0</span>;
+        <span class="tok-keyword">bool</span> fits = <span class="tok-keyword">true</span>;
+        <span class="tok-keyword">const</span> basemap_lod_t *lod = &amp;basemap_lods[level];
+        <span class="tok-keyword">double</span> scale = ADSB_PLOT_RADIUS/range;
+        <span class="tok-keyword">bool</span> at_origin = latitude == BASEMAP_ORIGIN_LAT &amp;&amp; longitude == BASEMAP_ORIGIN_LON;
+        <span class="tok-keyword">for</span> (<span class="tok-keyword">unsigned</span> i = <span class="tok-number">0</span>; i &lt; lod-&gt;count; ++i) {
+            <span class="tok-keyword">const</span> basemap_path_t *path = &amp;lod-&gt;paths[i];
+            <span class="tok-keyword">double</span> min_x = (<span class="tok-keyword">double</span>)path-&gt;min_x/BASEMAP_UNITS_PER_MI;
+            <span class="tok-keyword">double</span> max_x = (<span class="tok-keyword">double</span>)path-&gt;max_x/BASEMAP_UNITS_PER_MI;
+            <span class="tok-keyword">double</span> min_y = (<span class="tok-keyword">double</span>)path-&gt;min_y/BASEMAP_UNITS_PER_MI;
+            <span class="tok-keyword">double</span> max_y = (<span class="tok-keyword">double</span>)path-&gt;max_y/BASEMAP_UNITS_PER_MI;
+            <span class="tok-keyword">if</span> (at_origin &amp;&amp; (min_x &gt; range || max_x &lt; -range || min_y &gt; range || max_y &lt; -range)) <span class="tok-keyword">continue</span>;
+            <span class="tok-keyword">if</span> (path-&gt;layer &amp;&amp; fmax(max_x-min_x, max_y-min_y)*scale &lt; <span class="tok-number">1</span>) <span class="tok-keyword">continue</span>;
+            <span class="tok-keyword">const</span> basemap_point_t *points = lod-&gt;points+path-&gt;offset;
+            <span class="tok-keyword">double</span> x0, y0;
+            project(points, latitude, longitude, scale, &amp;x0, &amp;y0);
+            <span class="tok-keyword">for</span> (<span class="tok-keyword">unsigned</span> j = <span class="tok-number">1</span>; j &lt; path-&gt;count; ++j) {
+                <span class="tok-keyword">double</span> x1, y1;
+                project(points+j, latitude, longitude, scale, &amp;x1, &amp;y1);
+                <span class="tok-keyword">if</span> (!add_segment(x0, y0, x1, y1)) { fits = <span class="tok-keyword">false</span>; <span class="tok-keyword">break</span>; }
+                x0 = x1; y0 = y1;
+            }
+            <span class="tok-keyword">if</span> (!fits) <span class="tok-keyword">break</span>;
+            <span class="tok-keyword">if</span> (!path-&gt;layer) state_count = segment_count;
+        }
+        <span class="tok-keyword">if</span> (fits) { available = <span class="tok-keyword">true</span>; <span class="tok-keyword">return</span> <span class="tok-keyword">true</span>; }
+    }</code></pre>
+      <figcaption id="figure-7-caption">Figure 7. Building the map cache and retrying at a coarser level of detail.</figcaption>
+    </figure>
+    <p>For each aircraft, we sample at most one geographic point every two seconds of sender time and keep up to 32 points. The plot shows up to 60 seconds of history, linking the last saved point to the newest fix and clipping each segment to the circle. A gap or implausible jump starts a new trail. Because we keep geographic coordinates in the history, the same points can be projected again after a change in range or center.</p>
+    <figure>
+      <img src="images/map_view.jpg" width="5712" height="4284" loading="lazy" alt="VGA map mode with green state boundaries and blue water outlines inside a circular plot">
+      <figcaption>Figure 8. Offline map centered on Ithaca at the 200-mile range setting.</figcaption>
+    </figure>
+    <h3 id="aircraft-audio">Spoken aircraft announcements</h3>
+    <p>We wanted a user who had stepped away from the display to hear when a new aircraft came into range and for visually impaired users to still be able to hear announcements of newly tracker aircraft. We built logic on the Pico to recognize a new track and assemble an announcement from our recordings. The DAC plays that phrase while the map keeps updating and the computer continues sending the same raw ADS-B datagrams.</p>
+    <h4>Choosing When to speak</h4>
+    <p>Every 50 ms, we check for aircraft with a fresh position inside the selected range. Because the position and identification messages can arrive separately, we give a new track up to six seconds to acquire a callsign, category, and valid altitude. If we get all three sooner, we queue the announcement immediately. At the end of the interval we use the hexadecimal address for a missing callsign and say “unknown” for unavailable values.</p>
+    <p>We identify an announcement by the aircraft’s address and the time we first saw its current track, allowing it to speak again if the aircraft returns after that entry expires or is evicted. Each of the 16 queue entries holds a copy of the details needed by the audio core, which lets us continue updating the live track during playback. If the queue fills, we retry while the aircraft is still fresh and in range. Clearing the tracker, changing sources, or turning announcements off invalidates pending playback. We count discoveries made while muted as handled so that when speech resumes, users hear new arrivals.</p>
+    <h4>Recording and composing speech</h4>
+    <p>For the bundled vocabulary we used 82 recordings, which cover phonetic letters, digits, category names, connecting phrases, and number components such as “hundred” and “thousand.” We import them as mono 16-bit WAV files at 8 kHz. To prepare each clip, we trim silence with a short margin, adjust the level, apply 5 ms fades at each end, and convert the result to unsigned 8-bit PCM.</p>
+    <p>We combine the recordings into an 804,760-byte bank, then generate a table that identifies each clip by its offset and length. The assembly .incbin directive places the bank in flash. When an announcement is due, <code class="filename">voice_phrase.c</code> builds a list of clip IDs that spells callsigns with phonetic letters and individual digits, selects a category from the ADS-B type code and category bits, and builds the altitude as a number in feet.</p>
+    <figure class="code-listing">
+      <pre tabindex="0" role="region" aria-labelledby="figure-9-caption"><code class="language-c"><span class="tok-keyword">void</span> <span class="tok-function">voice_phrase_build</span>(voice_phrase_t *p, <span class="tok-keyword">const</span> adsb_announcement_t *m) {
+    memset(p, <span class="tok-number">0</span>, <span class="tok-keyword">sizeof</span>(*p));
+    append(p, VOICE_NOW_TRACKING);
+    <span class="tok-keyword">char</span> identity[<span class="tok-number">9</span>];
+    <span class="tok-keyword">if</span> (m-&gt;callsign[<span class="tok-number">0</span>]) {
+        append(p, VOICE_CALLSIGN);
+        memcpy(identity, m-&gt;callsign, <span class="tok-number">8</span>);
+        identity[<span class="tok-number">8</span>] = <span class="tok-number">0</span>;
+    } <span class="tok-keyword">else</span> {
+        append(p, VOICE_ICAO);
+        snprintf(identity, <span class="tok-keyword">sizeof</span>(identity), <span class="tok-string">"%06lX"</span>, (<span class="tok-keyword">unsigned</span> <span class="tok-keyword">long</span>)(m-&gt;icao &amp; <span class="tok-number">0xffffffu</span>));
+    }
+    <span class="tok-keyword">for</span> (<span class="tok-keyword">const</span> <span class="tok-keyword">char</span> *c = identity; *c; ++c) {
+        <span class="tok-keyword">if</span> (*c &gt;= <span class="tok-string">'A'</span> &amp;&amp; *c &lt;= <span class="tok-string">'Z'</span>) append(p, (voice_token_t)(VOICE_LETTER_A+*c-<span class="tok-string">'A'</span>));
+        <span class="tok-keyword">else</span> <span class="tok-keyword">if</span> (*c &gt;= <span class="tok-string">'0'</span> &amp;&amp; *c &lt;= <span class="tok-string">'9'</span>) append(p, (voice_token_t)(VOICE_NUMBER_0+*c-<span class="tok-string">'0'</span>));
+    }
+    append(p, m-&gt;category_type == <span class="tok-number">4</span> ? VOICE_WAKE_CATEGORY : VOICE_CATEGORY);
+    append(p, voice_category_token(m-&gt;category_type, m-&gt;category));
+    <span class="tok-keyword">if</span> (m-&gt;altitude_valid &amp;&amp; m-&gt;altitude_ft &gt;= <span class="tok-number">-10000</span> &amp;&amp; m-&gt;altitude_ft &lt;= <span class="tok-number">200000</span>) {
+        append(p, VOICE_AT_ALTITUDE);
+        <span class="tok-keyword">int</span> altitude = m-&gt;altitude_ft;
+        <span class="tok-keyword">if</span> (altitude &lt; <span class="tok-number">0</span>) { append(p, VOICE_MINUS); altitude = -altitude; }
+        number(p, (<span class="tok-keyword">unsigned</span>)altitude);
+        append(p, VOICE_FEET);
+    } <span class="tok-keyword">else</span> append(p, VOICE_ALTITUDE_UNKNOWN);
+}</code></pre>
+      <figcaption id="figure-9-caption">Figure 9. Assembling an aircraft announcement from recorded clips.</figcaption>
+    </figure>
+    <p>During playback, we follow the clip table and insert 35 ms of silence between clips. Together with the fades, that gap makes the recorded words and phrases easier to distinguish. Since we stream the samples from flash, we can represent the phrase in RAM as a list of clip IDs and track playback with a cursor.</p>
+    <h4>Keeping time and driving the speaker</h4>
+    <p>Core 0 discovers aircraft and queues announcement jobs. Core 1 assembles each phrase and initializes its playback state before the audio interrupt reads it. We need one sample every 125 µs at 8 kHz, so a hardware alarm on core 1 sets that interval independently of packet decoding and map redraws on core 0. If a mute or reset invalidates the phrase, the interrupt returns the DAC to idle and core 1 discards jobs from the previous playback generation.</p>
+    <p>We convert each unsigned 8-bit sample to a signed value by subtracting 128 and multiplying by 16, then scale it by the volume percentage and add 2,048 to form the unsigned 12-bit DAC code. A PCM value of 128 therefore maps to the DAC midpoint at any volume. We XOR the code with 0x3000 to select active channel A at unity gain. While chip-select is low, SPI0 sends the 16-bit word most significant bit first. Raising chip-select latches the word, and LDAC held low lets the new value reach the output. With the requested 10 MHz SPI clock, shifting the word takes about 1.6 µs before software overhead.</p>
+    <p>At unity gain, the DAC’s 2.048 V reference gives us a nominal midpoint of 1.024 V, and the coupling stage removes that DC offset before the signal reaches the powered speaker or amplifier. We moved chip-select, clock, and data to GP1, GP2, and GP3 and switched to SPI0, leaving GP4–GP9 available for VGA. Core 0 averages eight ADC readings from the GP26 volume slider every 20 ms. After smoothing the result, we update volume when the slider moves by at least two percentage points away from the endpoints. Because core 1 reads the current volume for each sample, an adjustment takes effect while the announcement is playing.</p>
+    <h4>Audio bring-up</h4>
+    <p>For bring-up, we added two serial commands that isolate the audio path from the radio input. The audio tone plays a one-second 440 Hz triangle wave, exercising the timer, SPI, DAC, and speaker. A replay or live stream then adds discovery, the range check, and the queue. The serial status output shows whether audio started, how many jobs are queued, and counts for completed announcements, cancellations, and retries when the queue is full.</p>
+    <h3 id="hardware-components">Hardware components</h3>
+    <div class="table-frame" tabindex="0" role="region" aria-label="Hardware components">
+      <table>
+      <tbody>
+      <tr>
+      <th scope="row">Raspberry Pi Pico 2 W - RP2350</th>
+      <td>Board and associated microcontroller to which all of our wiring was connected and code flashed. This served as the central point of the system handling critical logic and communication with peripherals and other system components.</td>
+      </tr>
+      <tr>
+      <th scope="row">VGA PCB</th>
+      <td style="text-align:left">Easily connects relevant Pico 2 W GPIO to the VGA display to visualize flight data.</td>
+      </tr>
+      <tr>
+      <th scope="row">Serial debugger</th>
+      <td style="text-align:left">Used to open a serial monitoring connection and debug.</td>
+      </tr>
+      <tr>
+      <th scope="row">MCP 4822 Digital to Analog Converter</th>
+      <td style="text-align:left">12-bit DAC that receives a digital signal via SPI and converts into an analog value to enable a speaker connected to the audio jack to play the generated sound.</td>
+      </tr>
+      <tr>
+      <th scope="row">Audio jack</th>
+      <td style="text-align:left">Used to plug in an external speaker to play audio recordings in a way that could be heard by the user. Input is received via output channel A of the DAC.</td>
+      </tr>
+      <tr>
+      <th scope="row">External speaker</th>
+      <td style="text-align:left">Connected to the audio jack enabling users to hear thunk sounds when a ball hits a peg.</td>
+      </tr>
+      <tr>
+      <th scope="row">Nooelec RTL-SDR v5 SDR</th>
+      <td style="text-align:left">Software defined radio used to receive ADS-B transmission from nearby aircraft at a frequency of 1090 MHz.</td>
+      </tr>
+      <tr>
+      <th scope="row">ADS-B Antenna 978MHz-1090MHz</th>
+      <td style="text-align:left">Connected to the SDR to receive radio frequency transmission from surrounding aircraft.</td>
+      </tr>
+      <tr>
+      <th scope="row">Computer</th>
+      <td style="text-align:left">Used to interface with the SDR and forward received aircraft messages to the Pico over UDP.</td>
+      </tr>
+      <tr>
+      <th scope="row">Rotary encoder</th>
+      <td style="text-align:left">Wired to the Raspberry Pi Pico 2 W to interface with the VGA display to scroll through, select planes to get more details on as well as enter the settings mode.</td>
+      </tr>
+      <tr>
+      <th scope="row">Slide potentiometer</th>
+      <td style="text-align:left">Allows for an analog voltage to correspond to the associated location volume for our audio announcements.</td>
+      </tr>
+      <tr>
+      <th scope="row">VGA cable and compatible monitor</th>
+      <td style="text-align:left">End users use this to connect to the VGA PCB and visualize the radar and information.</td>
+      </tr>
+      <tr>
+      <th scope="row">Portable power supply</th>
+      <td style="text-align:left">The way we were able to power our system during outdoor usage for live data.</td>
+      </tr>
+      </tbody>
+      </table>
+    </div>
+    <h3 id="mechanical-assembly">Mechanical assembly</h3>
+    <figure>
+      <img src="images/hardware_setup.png" width="624" height="468" alt="Assembled flight tracker and VGA display">
+      <figcaption>Figure 10. Photo of completed hardware setup showing full assembly with display.</figcaption>
+    </figure>
+    <p>Figure 10 shows the mechanical assembly of our system, including all components. Our physical setup consists of many components, including our SDR and antenna connected to a computer, with the Pico attached and flashed using the same port. As to be able to get a signal on our antenna, we were outside and utilized a portable power supply that we were able to access through Cornell Engineering (specifically our project team, CUAir). This allowed us to operate our system independently of both an internet connection and also an outlet.</p>
+    <figure>
+      <img src="images/wiring_diagram.png" width="464" height="480" alt="Close-up of the Pico and its connections on the breadboard">
+      <figcaption>Figure 11. Diagram of the hardware wiring.</figcaption>
+    </figure>
+    <p>Above we have included a diagram of how our system is wired and all the components are connected. We used GPIO pins 4 through 9, as the usual pins from demos that we’ve used for other projects were no longer usable with the breadboard on the Pico 2 W since it was suggested to us to have the WiFi access point hanging off of the breadboard. We also wired for the DAC to be colocated with the audio jack to limit wire length. A mapping of specific GPIO pin numbers to components can be found below:</p>
+    <div class="table-frame" tabindex="0" role="region" aria-label="GPIO connections">
+      <table>
+      <thead>
+      <tr>
+      <th scope="col">GPIO</th>
+      <th scope="col">Pico Pin</th>
+      <th scope="col">Connection</th>
+      </tr>
+      </thead>
+      <tbody>
+      <tr>
+      <th scope="row">GP0</th>
+      <td style="text-align:left">1</td>
+      <td style="text-align:left">Rotary encoder push</td>
+      </tr>
+      <tr>
+      <th scope="row">GP1</th>
+      <td style="text-align:left">2</td>
+      <td style="text-align:left">DAC chip select</td>
+      </tr>
+      <tr>
+      <th scope="row">GP2</th>
+      <td style="text-align:left">4</td>
+      <td style="text-align:left">DAC SPI clock</td>
+      </tr>
+      <tr>
+      <th scope="row">GP3</th>
+      <td style="text-align:left">5</td>
+      <td style="text-align:left">DAC SPI Input</td>
+      </tr>
+      <tr>
+      <th scope="row">GP4</th>
+      <td style="text-align:left">6</td>
+      <td style="text-align:left">VGA HSYNC</td>
+      </tr>
+      <tr>
+      <th scope="row">GP5</th>
+      <td style="text-align:left">7</td>
+      <td style="text-align:left">VGA VSYNC</td>
+      </tr>
+      <tr>
+      <th scope="row">GND</th>
+      <td style="text-align:left">8</td>
+      <td style="text-align:left">VGA Ground</td>
+      </tr>
+      <tr>
+      <th scope="row">GP6</th>
+      <td style="text-align:left">9</td>
+      <td style="text-align:left">VGA Low Green</td>
+      </tr>
+      <tr>
+      <th scope="row">GP7</th>
+      <td style="text-align:left">10</td>
+      <td style="text-align:left">VGA High Green</td>
+      </tr>
+      <tr>
+      <th scope="row">GP8</th>
+      <td style="text-align:left">11</td>
+      <td style="text-align:left">VGA Blue</td>
+      </tr>
+      <tr>
+      <th scope="row">GP9</th>
+      <td style="text-align:left">12</td>
+      <td style="text-align:left">VGA Red</td>
+      </tr>
+      <tr>
+      <th scope="row">GP26/ADC0</th>
+      <td style="text-align:left">31</td>
+      <td style="text-align:left">Slide Potentiometer</td>
+      </tr>
+      <tr>
+      <th scope="row">GP27</th>
+      <td style="text-align:left">32</td>
+      <td style="text-align:left">Rotary encoder channel A</td>
+      </tr>
+      <tr>
+      <th scope="row">GP28</th>
+      <td style="text-align:left">34</td>
+      <td style="text-align:left">Rotary encoder channel B</td>
+      </tr>
+      <tr>
+      <th scope="row">3V3 OUT</th>
+      <td style="text-align:left">36</td>
+      <td style="text-align:left">3.3 V supply</td>
+      </tr>
+      </tbody>
+      </table>
+    </div>
+    <h3 id="ai-usage">Discussion of AI usage</h3>
+    <p>Our team leveraged AI primarily to develop logic associated with our simulator local computer simulator to ensure we could accurately receive data from the SDR, and design the computer server that forwarded UDP packets to the computer, since we felt as though this would not detract from our learning experience in the course given its primary focus on coding in C. For the execution of the Pico code, our team relied on AI in order to be able to design the system at a high level and structure it in a logical way, including providing debugging and coding support when necessary. We found this allowed us to accelerate and move further with our project than we otherwise may have been able to in the time we had, as well as quickly being up testing systems. This is particularly true for some of the more advanced functionality we chose to include such as map mode. We also used AI to generate visualizations for the final report relative to our code, and convert an Markdown file containing our written content into HTML.</p>
+    <figure>
+      <img src="images/simulated_viewer.png" width="3024" height="1538" loading="lazy" alt="Local ADS-B UDP viewer plotting seven simulated aircraft around Ithaca and listing their altitudes and ranges">
+      <figcaption>Figure 12. The local UDP viewer displaying aircraft from the simulated Ithaca traffic feed.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="results">
+    <h2 id="results">Results</h2>
+    <h3 id="design-challenges">Things That Didn’t Work</h3>
+    <p>One of the difficulties that we dealt with was the practical issue of testing live flight data on a system that uses a VGA monitor and speakers that need a power supply with an antenna that is not particularly powerful. Initially, we tried leaving the monitor and Pico plugged in inside of a building where there were glass window doors along the wall. One persian stayed inside with the system plugged into the wall while the other went outside with a laptop that the SDR+Antenna were connected to. Given that communication between the computer and Pico is wireless via WiFi, we were hoping that we might be able to connect to the WiFi while also being far enough outside and away from the building to both receive data and take advantage of power outlets in the building.</p>
+    <p>Unfortunately, we were not able to actually get a good connection with the Pico while also getting reliable flight data. When far enough from the building to get consistent packets, WiFi dropped and vice versa. As a result, we resorted to a power supply so that the entire system could be brought outside together. This resulted in being able to maintain the closeness between our computer and Pico while also getting consistent flight data.</p>
+    <h3 id="testing-methodology">Testing Methodology</h3>
+    <p>Before we developed our software, we did a test to better understand and check the functionality of our SDR and antenna combo. We connected our system to our computer directly and used the preexisting compatible SDR software outside to ensure that we were receiving usable aircraft data and to get a better idea of the range we were capable of reaching. This let us get a better idea of our reception capabilities so that we could understand what kind and how much traffic we could expect.</p>
+    <p>While a lot of development relied on using our simulated data, which we established through a successful preliminary attempt to use live data, most of our system development was done using the simulated data. This was because development of our systems outside of our lab space was a logistical challenge, and as a result it made the most sense to spend a majority of our time inside developing and iterating on implementation features.</p>
+    <p>However, we made sure to incrementally test our system on live data. To accommodate the power requirements of our VGA monitor and speakers, we used a portable power supply. We would then connect our computer to the wireless access point established by the Pico and forwarded live ADS-B messages to the microcontroller, which lets us ensure the functionality of our system end to end.</p>
+    <figure>
+      <img src="images/display_live_data.jpg" width="5712" height="4284" loading="lazy" alt="Outdoor test setup with laptops, a breadboard, portable power, and live aircraft data on the VGA monitor">
+      <figcaption>Figure 13. Outdoor test with live ADS-B data displayed on the VGA monitor.</figcaption>
+    </figure>
+    <h3 id="accuracy">Accuracy</h3>
+    <p>Our team was able to detect aircraft fairly reliably that were flying at over 10,000 ft and were equipped with Mode S transceivers as our system did not target UAT transceivers. The plotted location of all the aircraft we captured was fairly accurate, as our team used FlightRadar24 to compare aircraft flying overhead at the same time with that which was being displayed on our monitor. Additionally, we were able to detect aircraft up to around 75 miles away, which were flying at cruise altitude, which was expected given our antenna position near buildings that could obstruct signals from low flying aircraft from reaching our antenna.</p>
+    <h3 id="user-experience">User experience</h3>
+    <p>Initially, our team set a timeout of 15 seconds for the aircraft to no longer be displayed on the screen, which we found to be too low. We theorize that we may have received and been able to successfully parse packets on an inconsistent basis given our poor antenna conditions, so we increased this timeout to 30 seconds over the course of the project, which proved to be far better for the user experience. The slide potentiometer, speakers, and rotary encoder all worked well as a human interface with the system.</p>
+    <figure>
+      <img src="images/settings_menu_display.jpg" width="5712" height="4284" loading="lazy" alt="VGA settings menu beside the radar plot with the 100-mile range setting highlighted">
+      <figcaption>Figure 14. The settings menu gives users control over range, volume, announcements, trails, and display mode.</figcaption>
+    </figure>
+    <h3 id="concurrency">Concurrency</h3>
+    <p>In order to make our system as performant as possible, we separated our software logic across both cores as described above, with core 0 taking charge on most of the display logic, while core 1 primarily handled audio playback to streamline user experience.</p>
+  </section>
+
+  <section aria-labelledby="conclusions">
+    <h2 id="conclusions">Conclusion</h2>
+    <h3>Overall summary</h3>
+    <p>Overall, we were able to go beyond our original goal of developing an interactive flight tracker that could receive and display live aircraft information using our Pico. We were very happy with the final product we were able to produce, which went beyond the basic flight data display we had originally imaged. Being able to bring our setup out into the center of the engineering quad and receive and display flight data with voice announcements and a volume control option via slide potentiometer, multiple map views, and separate data screens with the details of each aircraft in range made us feel like we had created a finished product.</p>
+    <h3>What went poorly</h3>
+    <p>One of the limitations of our implementation was our need for a computer so that we could interface with the SDR– we would have preferred to create a fully self-contained system where the flight data could be received directly from the microcontroller for processes. Unfortunately, the cost of available ADS-B receiver modules that were actually capable of this was outside of our limited budget, and so the use of a less expensive USB SDR that interfaced with a computer as an intermediary was necessary. While the system is still fully self-reliant and can be used with no internet connection, it added another layer of complexity outside of our microcontroller.</p>
+    <h3>What went well</h3>
+    <p>One aspect of the project that we felt good about was how much we were able to do on the microcontroller. We were able to get the receiving and decoding of data, VGA updating, and audio generation all happening at once. Given the timing that we needed for the audio playback and VGA generation, especially after working on our previous galton board project, we wondered about possible issues we might run into trying to integrate everything smoothly. However, with the using of both of the cores on the RP2350, the PIO state machines, and the DMA channels, everything was able to work seamlessly with an interactive VGA system.</p>
+    <p>We were also pleasantly surprised at how little trouble we faced when moving between simulated and live flight data. While we had to debug some issues involving ensuring our connection we maintained and noticing limitations on the computers end in ensuring packers reached the Pico, we spent relatively little time debugging issues related to the move from simulated data to live data. We feel that, because we tested our system outside on live data at each major milestone, it prevents bigger issues from compounding over time.</p>
+    <h3>Suggestions for future</h3>
+    <p>If we had the ability to do this project again, we would invest in a microcontroller-capable SDR that enables us to eliminate the computer as an intermediary to forward information from the SDR to the Pico. This would increase the simplicity of the system. We would also recommend future groups with a possibly larger budget to purchase a higher quality antenna and possible mast to maximize the number of aircraft that can be detected.</p>
+    <h3>Adherence Design Conform To the Applicable Standards</h3>
+    <p>Our implementation is in line with the documentation of 1090 MHz Extended Squitter ADS- message format, specifically utilizing DF17 messages containing aircraft id and the position information. We used compact position reporting to decode the ADS-B location information, as outlined in documentation for these message formats. We also used SPI to communicate with our DAC and the UDP packets over WiFi for communication between the computer and Pico, as well as the VGA for display purposes, as this is the type of display we learned to interface with in class.</p>
+    <p>Our system is not transmitting anything out into the world, we only need to take transmission in. Our design is seemingly in line with communication protocols and formatting to the best of our ability, although it is not thoroughly tested to meet any precision specifications. Hence, we identified no major security or safety concerns with our project's development.</p>
+    <h3>Intellectual Property Considerations</h3>
+    <p>At the start of development, we pulled in many libraries from the course as a starting point for implementation, as well as pulling from our previous lab projects. These included code for our VGA display, DAC audio, and UDP base logic. We also used open source code from readsb for our SDR interfacing so we could actually use data transmissions.</p>
+    <p>It’s also worth noting that the website <em>The 1090 Megahertz Riddle</em> was used as a reference point heavily for our base development of software that touched the ADS-B. The geographic map was made using publicly available U.S. Census Bureau boundary data as well as from Natural Earth.</p>
+    <p>There was no reserve engineering or patent/trademark issues. We did not have to sign a non-disclosure agreement. There are no patent opportunities for the project.</p>
+  </section>
+
+  <section aria-labelledby="permissions">
+    <h2 id="permissions">Appendix A: Permissions</h2>
+    <p>The group approves this report for inclusion on the course website.</p>
+    <p>The group approves the video for inclusion on the course youtube channel.</p>
+  </section>
+
+  <section aria-labelledby="listings">
+    <h2 id="listings"><a href="#software-architecture">Appendix B: Heavily commented listing of code</a></h2>
+  </section>
+
+  <section aria-labelledby="contributions">
+    <h2 id="contributions">Appendix C: Participation breakdown</h2>
+    <p>Given that we were working in a team of two, all of our work happened collaboratively at the same time in the same place. This allowed us to both have a good understanding of the system.</p>
+  </section>
+
+  <section aria-labelledby="references">
+    <h2 id="references">Appendix D: References</h2>
+    <ul>
+      <li>Sun, Junzi. <cite>The 1090 Megahertz Riddle: A Guide to Decoding Mode S and ADS-B Signals</cite>. 2nd ed., TU Delft OPEN Publishing, 2021. <a href="https://mode-s.org/1090mhz/">Online edition</a>.</li>
+    </ul>
+  </section>
+</main>
+</div>
+<script>
+  const reportContents = document.getElementById("report-contents");
+  const wideReport = window.matchMedia("(min-width: 68rem)");
+  function setContentsVisibility() {
+    reportContents.open = wideReport.matches;
+  }
+  setContentsVisibility();
+  wideReport.addEventListener("change", setContentsVisibility);
+</script>
+</body>
+</html>

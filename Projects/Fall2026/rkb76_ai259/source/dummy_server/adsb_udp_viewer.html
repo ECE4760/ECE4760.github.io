@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ADS-B UDP Viewer</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --page: #0c1219;
+      --panel: #131d28;
+      --line: #2b3b4b;
+      --text: #edf3f8;
+      --muted: #a7b9c9;
+      --green: #67e1af;
+      --blue: #83c7ff;
+      --gold: #ffc782;
+      --mono: "IBM Plex Mono", ui-monospace, monospace;
+      font-family: Inter, system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--page); color: var(--text); }
+    main { max-width: 1140px; margin: auto; padding: 28px 22px 40px; }
+    header, .panel-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; }
+    h1, h2, p, dl, dd { margin: 0; }
+    h1 { font-size: clamp(1.6rem, 4vw, 2.25rem); letter-spacing: -.035em; }
+    h2, summary { font-size: 1rem; font-weight: 650; }
+    .connection, .secondary { color: var(--muted); font-size: .82rem; }
+    .connection { margin-top: 7px; font-family: var(--mono); overflow-wrap: anywhere; }
+    .status { border: 1px solid var(--line); border-radius: 100px; padding: 6px 10px; font-size: .82rem; color: var(--muted); }
+    .status[data-state="receiving"] { color: var(--green); }
+    .status[data-state="stale"], .status[data-state="error"] { color: var(--gold); }
+    .metrics { display: grid; grid-template-columns: repeat(4, 1fr); margin: 23px 0 14px; }
+    .metrics > div { padding: 12px 16px; }
+    .metrics > div + div { border-left: 1px solid var(--line); }
+    dt { color: var(--muted); font-size: .78rem; }
+    dd { margin-top: 4px; font: 1.15rem var(--mono); overflow-wrap: anywhere; }
+    .panels { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+    .panel { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); min-width: 0; }
+    .panel-heading { padding: 15px 16px 12px; }
+    canvas { display: block; width: min(100%, 435px); aspect-ratio: 1; margin: 0 auto; }
+    .legend { padding: 6px 12px 16px; display: flex; justify-content: center; flex-wrap: wrap; gap: 7px 14px; color: var(--muted); font-size: .75rem; }
+    .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; background: currentColor; }
+    .low { color: var(--green); }
+    .mid { color: var(--blue); }
+    .high { color: var(--gold); }
+    .unknown { color: var(--muted); }
+    .table-scroll { overflow: auto; max-height: 400px; }
+    table { width: 100%; border-collapse: collapse; font-size: .84rem; }
+    th, td { padding: 9px 15px; text-align: left; border-top: 1px solid var(--line); }
+    th { font-size: .76rem; color: var(--muted); font-weight: 550; background: var(--panel); position: sticky; top: 0; }
+    th:not(:first-child), td:not(:first-child) { text-align: right; white-space: nowrap; }
+    td { font-family: var(--mono); }
+    td:first-child { overflow-wrap: anywhere; }
+    .empty { padding: 16px; color: var(--muted); border-top: 1px solid var(--line); font-size: .86rem; }
+    details { margin-top: 14px; }
+    summary { cursor: pointer; padding: 14px 16px; }
+    #packet-source { margin: 0 16px 10px; }
+    pre { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); max-height: 340px; overflow: auto; font: .83rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+    @media (max-width: 730px) { .panels { grid-template-columns: 1fr; } }
+    @media (max-width: 400px) { main { padding-inline: 12px; } .metrics > div, th, td { padding-inline: 8px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>ADS-B UDP Viewer</h1>
+        <p class="connection" id="listener">Connecting to local viewer…</p>
+        <p class="connection" id="forward" hidden></p>
+      </div>
+      <p class="status" id="status" role="status">Connecting</p>
+    </header>
+
+    <dl class="metrics panel">
+      <div><dt>Packets received</dt><dd id="packet-count">0</dd></div>
+      <div><dt>Sequence</dt><dd id="sequence">—</dd></div>
+      <div><dt>Payload</dt><dd id="size">—</dd></div>
+      <div><dt>Aircraft</dt><dd id="aircraft-count">—</dd></div>
+    </dl>
+
+    <div class="panels">
+      <section class="panel" aria-labelledby="radar-title">
+        <div class="panel-heading">
+          <h2 id="radar-title">Ithaca radar</h2>
+          <p class="secondary" id="range-label"></p>
+        </div>
+        <canvas id="radar" role="img" aria-label="Aircraft positions around Ithaca. Altitudes and ranges are listed in the aircraft table."></canvas>
+        <div class="legend" aria-label="Altitude legend">
+          <span><i class="dot low"></i>Below 10,000 ft</span>
+          <span><i class="dot mid"></i>10,000–24,999 ft</span>
+          <span><i class="dot high"></i>25,000 ft and above</span>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="table-title">
+        <div class="panel-heading"><h2 id="table-title">Aircraft</h2></div>
+        <div class="table-scroll" id="aircraft-table" hidden>
+          <table>
+            <thead><tr><th scope="col">Aircraft</th><th scope="col">Altitude</th><th scope="col">Range</th></tr></thead>
+            <tbody id="aircraft-rows"></tbody>
+          </table>
+        </div>
+        <p class="empty" id="empty">Waiting for aircraft data.</p>
+      </section>
+    </div>
+
+    <details class="panel">
+      <summary>Latest UDP payload</summary>
+      <p class="secondary" id="packet-source" hidden></p>
+      <pre id="payload">Waiting for a packet.</pre>
+    </details>
+  </main>
+
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const canvas = byId("radar");
+    const ctx = canvas.getContext("2d");
+    const colors = { low: "#67e1af", mid: "#83c7ff", high: "#ffc782", unknown: "#a7b9c9" };
+    const number = new Intl.NumberFormat();
+    const radians = (degrees) => degrees * Math.PI / 180;
+    let radar = null;
+    let aircraft = [];
+    let lastPacketTime;
+    let snapshotAircraft = null;
+    let rawFrame = false;
+    let liveFrame = false;
+
+    function altitudeBand(altitude) {
+      if (!Number.isFinite(altitude)) return "unknown";
+      if (altitude < 10000) return "low";
+      return altitude < 25000 ? "mid" : "high";
+    }
+
+    function aircraftPosition(record) {
+      if (!record || !Number.isFinite(record.lat) || !Number.isFinite(record.lon) ||
+          Math.abs(record.lat) > 90 || Math.abs(record.lon) > 180) return null;
+      const lat = radians(record.lat);
+      const centerLat = radians(radar.lat);
+      const deltaLon = radians(record.lon - radar.lon);
+      const haversine = Math.sin((lat - centerLat) / 2) ** 2 +
+        Math.cos(centerLat) * Math.cos(lat) * Math.sin(deltaLon / 2) ** 2;
+      const distance = 2 * radar.earth_radius_mi * Math.asin(Math.sqrt(Math.min(1, haversine)));
+      const bearing = Math.atan2(Math.sin(deltaLon) * Math.cos(lat),
+        Math.cos(centerLat) * Math.sin(lat) - Math.sin(centerLat) * Math.cos(lat) * Math.cos(deltaLon));
+      return { distance, east: distance * Math.sin(bearing), north: distance * Math.cos(bearing) };
+    }
+
+    function drawRadar() {
+      const size = canvas.getBoundingClientRect().width;
+      if (!radar || !size) return;
+      const scale = window.devicePixelRatio || 1;
+      canvas.width = canvas.height = Math.round(size * scale);
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      const center = size / 2;
+      const radius = center - 29;
+      if (radius <= 0) return;
+
+      ctx.fillStyle = "#0e1922";
+      ctx.beginPath();
+      ctx.arc(center, center, radius, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.strokeStyle = "#2c4254";
+      ctx.lineWidth = 1;
+      ctx.font = "11px ui-monospace, monospace";
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#a7b9c9";
+      for (const fraction of [.25, .5, .75, 1]) {
+        ctx.beginPath();
+        ctx.arc(center, center, radius * fraction, 0, 2 * Math.PI);
+        ctx.stroke();
+        const diagonal = radius * fraction / Math.SQRT2;
+        ctx.fillText(`${radar.radius_mi * fraction} mi`, center + diagonal + 5, center + diagonal);
+      }
+      ctx.beginPath();
+      ctx.moveTo(center - radius, center);
+      ctx.lineTo(center + radius, center);
+      ctx.moveTo(center, center - radius);
+      ctx.lineTo(center, center + radius);
+      ctx.stroke();
+      ctx.textAlign = "center";
+      ctx.fillText("N", center, 14);
+      ctx.fillText("S", center, size - 14);
+      ctx.fillText("W", 14, center);
+      ctx.fillText("E", size - 14, center);
+      ctx.fillStyle = "#edf3f8";
+      ctx.beginPath();
+      ctx.arc(center, center, 3, 0, 2 * Math.PI);
+      ctx.fill();
+
+      const pixelsPerMile = radius / radar.radius_mi;
+      const labels = [];
+      for (const plane of aircraft) {
+        const point = plane.position;
+        if (!point || point.distance > radar.radius_mi + .001) continue;
+        const x = center + point.east * pixelsPerMile;
+        const y = center - point.north * pixelsPerMile;
+        ctx.fillStyle = colors[plane.band];
+        ctx.beginPath();
+        ctx.arc(x, y, 4, 0, 2 * Math.PI);
+        ctx.fill();
+        const rightAligned = x > center;
+        const labelX = x + (rightAligned ? -7 : 7);
+        const width = Math.min(ctx.measureText(plane.label).width, radius * .45);
+        const left = rightAligned ? labelX - width : labelX;
+        const right = left + width;
+        const labelY = [y - 8, y + 10, y - 20].find((candidate) =>
+          candidate >= 8 && candidate <= size - 8 && !labels.some((label) =>
+            Math.abs(label.y - candidate) < 13 && left < label.right + 4 && right + 4 > label.left));
+        if (labelY !== undefined) {
+          ctx.textAlign = rightAligned ? "right" : "left";
+          ctx.fillText(plane.label, labelX, labelY, width);
+          labels.push({ left, right, y: labelY });
+        }
+      }
+    }
+
+    function showAircraft(records, emptyMessage) {
+      byId("aircraft-count").textContent = records === null ? "—" : number.format(records.length);
+      aircraft = (records ?? []).map((record) => {
+        const label = [record.flight, record.hex].find((value) => typeof value === "string" && value.trim()) || "Unknown";
+        return { label, altitude: record.alt_ft, band: altitudeBand(record.alt_ft), position: aircraftPosition(record) };
+      });
+      const rows = document.createDocumentFragment();
+      for (const plane of aircraft) {
+        const row = document.createElement("tr");
+        const label = row.insertCell();
+        const marker = document.createElement("span");
+        marker.className = `dot ${plane.band}`;
+        marker.setAttribute("aria-hidden", "true");
+        label.append(marker, plane.label);
+        row.insertCell().textContent = Number.isFinite(plane.altitude) ? `${number.format(plane.altitude)} ft` : "—";
+        row.insertCell().textContent = plane.position ? `${plane.position.distance.toFixed(1)} mi` : "—";
+        rows.append(row);
+      }
+      byId("aircraft-rows").replaceChildren(rows);
+      byId("aircraft-table").hidden = !aircraft.length;
+      byId("empty").hidden = Boolean(aircraft.length);
+      byId("empty").textContent = emptyMessage;
+      drawRadar();
+    }
+
+    function showPacket(packet) {
+      let data = null;
+      let display = packet ? packet.text : "Waiting for a packet.";
+      if (packet) {
+        try {
+          data = JSON.parse(packet.text);
+          display = JSON.stringify(data, null, 2);
+        } catch {
+          // Keep the received text visible for packets that cannot be parsed as JSON.
+        }
+      }
+      snapshotAircraft = Array.isArray(data?.aircraft)
+        ? data.aircraft.filter((item) => item && typeof item === "object" && !Array.isArray(item))
+        : null;
+      rawFrame = snapshotAircraft === null && typeof data?.frame === "string" && /^[0-9a-f]{28}$/i.test(data.frame);
+      liveFrame = rawFrame && data.source === "sdr";
+      byId("sequence").textContent = Number.isSafeInteger(data?.seq) ? number.format(data.seq) : "—";
+      byId("size").textContent = packet ? `${number.format(packet.bytes)} B` : "—";
+      byId("packet-source").hidden = !packet;
+      byId("packet-source").textContent = packet ? `Source ${packet.source}` : "";
+      byId("payload").textContent = display;
+    }
+
+    function setStatus(text, state) {
+      const status = byId("status");
+      if (status.textContent !== text) status.textContent = text;
+      status.dataset.state = state;
+    }
+
+    function showState(state) {
+      radar = state.radar;
+      byId("radar-title").textContent = radar.title || "Ithaca radar";
+      byId("range-label").textContent = `${radar.radius_mi} mi radius`;
+      byId("listener").textContent = `UDP ${state.listener}`;
+      byId("packet-count").textContent = number.format(state.received_count);
+      byId("forward").hidden = !state.forward_to;
+      if (state.forward_to) {
+        const result = state.forward_error || `${number.format(state.forwarded_count)} packets sent`;
+        byId("forward").textContent = `Relay ${state.forward_to} · ${result}`;
+      }
+      const packetChanged = state.received_at !== lastPacketTime;
+      if (packetChanged) {
+        lastPacketTime = state.received_at;
+        showPacket(state.latest);
+      }
+      if (packetChanged || state.raw_aircraft !== null) {
+        let emptyMessage = "Waiting for aircraft data.";
+        if (snapshotAircraft !== null) emptyMessage = "No aircraft in this snapshot.";
+        if (state.raw_aircraft !== null || rawFrame) emptyMessage = "Waiting for matching even and odd position frames.";
+        showAircraft(snapshotAircraft ?? state.raw_aircraft, emptyMessage);
+      }
+      if (!state.latest) setStatus("Waiting for packets", "waiting");
+      else if (state.age_seconds >= 5) setStatus("Feed stale", "stale");
+      else if (snapshotAircraft !== null) setStatus("Receiving", "receiving");
+      else if (liveFrame) setStatus("Receiving live ADS-B", "receiving");
+      else if (rawFrame) setStatus("Receiving raw ADS-B frames", "receiving");
+      else setStatus("Unrecognized packet", "error");
+    }
+
+    async function poll() {
+      try {
+        const response = await fetch("/api/state", { signal: AbortSignal.timeout(2500) });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        showState(await response.json());
+      } catch {
+        setStatus("Viewer disconnected", "error");
+      } finally {
+        setTimeout(poll, 350);
+      }
+    }
+
+    new ResizeObserver(drawRadar).observe(canvas);
+    poll();
+  </script>
+</body>
+</html>

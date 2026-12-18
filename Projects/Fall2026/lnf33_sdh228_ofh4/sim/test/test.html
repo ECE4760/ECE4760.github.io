@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>moe_sim golden test</title></head>
+<body>
+<!-- Checks moe_sim.js against ml/c/moe_golden.h (converted by export_weights.py --golden).
+     Open in a browser, or headless: msedge --headless --dump-dom file:///.../test.html -->
+<pre id="out">running</pre>
+<script src="../moe_weights.js"></script>
+<script src="moe_golden.js"></script>
+<script src="../moe_sim.js"></script>
+<script>
+(function () {
+  var out = [], Gd = MOE_GOLDEN, S = MoESim;
+  var GAMES = Gd.consts.GOLD_GAMES, FR = Gd.consts.GOLD_FRAMES;
+  function A(name) { return Gd[name].data; }
+  var obsA = A('gold_obs'), padA = A('gold_pad'), expA = A('gold_expert'), prA = A('gold_probs'),
+      scA = A('gold_scores'), mvA = A('gold_move'), stA = A('gold_state'), inA = A('gold_init');
+  var m = new S.Model(MOE_WEIGHTS);
+
+  /* Parts 1 and 2: the model, like ml/c/test_moe.c */
+  function run(build) {
+    var badE = 0, badM = 0, n = 0, maxDp = 0, maxDs = 0, maxDo = 0, notes = [];
+    for (var g = 0; g < GAMES; g++) {
+      var cur = -1, inp = new S.Input(m);
+      inp.push(inA[g*4], inA[g*4+1], inA[g*4+2], inA[g*4+3], 1);
+      for (var t = 0; t < FR; t++, n++) {
+        var i = g * FR + t, obs, pad;
+        if (build) {
+          var s = stA.slice(i * 7, i * 7 + 7);
+          inp.push(s[0], s[1], s[2], s[3], s[6]);
+          obs = inp.obs(s[4]); pad = inp.paddle(s[5]);
+          for (var k = 0; k < 17; k++) maxDo = Math.max(maxDo, Math.abs(obs[k] - obsA[i*17+k]));
+          maxDo = Math.max(maxDo, Math.abs(pad - padA[i]));
+        } else {
+          obs = new Float32Array(obsA.slice(i * 17, i * 17 + 17)); pad = Math.fround(padA[i]);
+        }
+        var r = m.step(obs, pad, cur);
+        cur = r.expert;
+        for (k = 0; k < 3; k++) maxDp = Math.max(maxDp, Math.abs(r.probs[k] - prA[i*3+k]));
+        for (k = 0; k < 5; k++) maxDs = Math.max(maxDs, Math.abs(r.scores[k] - scA[i*5+k]));
+        if (cur !== expA[i]) { if (badE++ < 5) notes.push('game ' + g + ' frame ' + t + ': expert js=' + cur + ' torch=' + expA[i]); cur = expA[i]; }
+        if (r.move !== mvA[i]) { if (badM++ < 5) notes.push('game ' + g + ' frame ' + t + ': move js=' + r.move + ' torch=' + mvA[i]); }
+      }
+    }
+    out.push((build ? 'inputs built in JS' : 'recorded inputs   ') + ': frames ' + n +
+      ', expert mismatches ' + badE + ', move mismatches ' + badM +
+      ', max|dobs| ' + maxDo.toExponential(2) + ', max|dprob| ' + maxDp.toExponential(2) +
+      ', max|dscore| ' + maxDs.toExponential(2));
+    notes.forEach(function (s) { out.push('  ' + s); });
+  }
+
+  /* Part 3: physics. The golden games were played by env.py (Python physics).
+   * Advance the recorded ball one frame with the recorded paddles and compare.
+   * Serves are random (sign of vx, vy), so on a serve frame only the position,
+   * |vx|, |vy| and the side are checked. Also replays the AI paddle from the
+   * recorded moves (move at frame t is applied at t+1). */
+  function physics() {
+    var n = 0, badBall = 0, badServe = 0, badPad = 0, serves = 0, hits = 0, walls = 0, notes = [];
+    for (var g = 0; g < GAMES; g++) {
+      var b = { x: inA[g*4], y: inA[g*4+1], vx: inA[g*4+2], vy: inA[g*4+3] };
+      var aiQ = ((480 - 80) / 2) << 5, pend = 2;
+      for (var t = 0; t < FR; t++, n++) {
+        var i = g * FR + t, s = stA.slice(i * 7, i * 7 + 7);
+        aiQ = Math.min(Math.max(aiQ + S.MOVE_DELTA[pend], 32), (480 - 1 - 80) << 5);
+        if ((aiQ >> 5) !== s[5]) { if (badPad++ < 3) notes.push('paddle g' + g + ' t' + t + ': js=' + (aiQ >> 5) + ' gold=' + s[5]); aiQ = s[5] << 5; }
+        pend = mvA[i];
+        var ev = S.advance(b, s[4], s[5], 'paddle', 'paddle');
+        if (ev.wall) walls++;
+        if (ev.leftHit || ev.rightHit) hits++;
+        var served = ev.leftOut || ev.rightOut;
+        if (served !== !!s[6]) { if (badServe++ < 3) notes.push('serve flag g' + g + ' t' + t); }
+        if (s[6]) {
+          serves++;
+          var side = ev.rightOut ? 1 : 0;
+          var ok = s[0] === S.G.serveX[side] && s[1] === S.G.serveY &&
+                   Math.abs(s[2]) === S.P.SERVE_VX && Math.abs(s[3]) === S.P.SERVE_VY;
+          if (!ok && badServe++ < 3) notes.push('serve state g' + g + ' t' + t);
+        } else if (b.x !== s[0] || b.y !== s[1] || b.vx !== s[2] || b.vy !== s[3]) {
+          if (badBall++ < 3) notes.push('ball g' + g + ' t' + t + ': js=' + [b.x, b.y, b.vx, b.vy] + ' gold=' + s.slice(0, 4));
+        }
+        b = { x: s[0], y: s[1], vx: s[2], vy: s[3] };   /* resync each frame */
+      }
+    }
+    out.push('physics: frames ' + n + ' (serves ' + serves + ', paddle hits ' + hits + ', wall bounces ' + walls +
+      '), ball mismatches ' + badBall + ', serve mismatches ' + badServe + ', AI paddle mismatches ' + badPad);
+    notes.forEach(function (s) { out.push('  ' + s); });
+  }
+
+  /* Part 4: free-running game in the browser (no golden), for stats */
+  function selfplay() {
+    var g = new S.Game(m, 12345), use = [0, 0, 0], hits = 0, N = 60 * 60 * 10;
+    for (var t = 0; t < N; t++) { var ev = g.step(); use[g.cur]++; if (ev.rightHit) hits++; }
+    out.push('self-play 10 min (36000 frames): score human ' + g.score.human + ' / AI ' + g.score.ai +
+      ', AI hits ' + hits + ', expert share ' + use.map(function (u) { return (100 * u / N).toFixed(1) + '%'; }).join('/'));
+  }
+
+  try { run(false); run(true); physics(); selfplay(); }
+  catch (e) { out.push('ERROR ' + e + '\n' + e.stack); }
+  document.getElementById('out').textContent = out.join('\n');
+})();
+</script>
+</body></html>

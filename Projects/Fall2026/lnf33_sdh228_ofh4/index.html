@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Four-Pico MoE Pong · ECE 5730</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=PT+Sans:ital,wght@0,400;0,700;1,400&family=PT+Serif:ital,wght@0,400;0,700;1,400&display=swap">
+<style>
+/* ---- Lanyon palette and type, Technical-Doc layout ---- */
+:root{
+  --text:#515151; --head:#313131; --muted:#9a9a9a; --rule:#eee;
+  --link:#268bd2; --code-bg:#f9f9f9; --code:#bf616a;
+  --side:#202020; --side-text:rgba(255,255,255,.6); --side-hi:#fff;
+  --accent:#ac4142;            /* Lanyon theme-base-08 */
+  --side-w:18rem;
+}
+*{box-sizing:border-box}
+html{font-family:"PT Serif",Georgia,"Times New Roman",serif;font-size:16px;line-height:1.5;scroll-behavior:smooth}
+@media (min-width:38em){html{font-size:20px}}
+body{margin:0;color:var(--text);background:#fff;-webkit-text-size-adjust:100%}
+a{color:var(--link);text-decoration:none}
+a:hover,a:focus{text-decoration:underline}
+h1,h2,h3,h4{font-family:"PT Sans",Helvetica,Arial,sans-serif;color:var(--head);font-weight:700;line-height:1.25;margin:0 0 .5rem;letter-spacing:-.025rem;text-rendering:optimizeLegibility}
+h2{font-size:1.5rem;margin-top:0}
+h3{font-size:1.15rem;margin-top:2rem}
+p{margin:0 0 1rem}
+strong{color:#303030}
+hr{border:0;border-top:1px solid var(--rule);border-bottom:1px solid #fff;margin:1.5rem 0}
+code{font-family:Menlo,Monaco,Consolas,monospace;font-size:85%;padding:.2em .25em;color:var(--code);background:var(--code-bg);border-radius:3px}
+pre{display:block;margin:0 0 1rem;padding:1rem;font-family:Menlo,Monaco,Consolas,monospace;font-size:.75rem;line-height:1.4;white-space:pre;overflow:auto;background:var(--code-bg);border-radius:3px}
+pre code{padding:0;color:inherit;background:none;font-size:100%}
+blockquote{margin:.8rem 0;padding:.5rem 1rem;color:#7a7a7a;border-left:.25rem solid #e5e5e5}
+table{width:100%;margin:0 0 1rem;border:1px solid #e5e5e5;border-collapse:collapse;font-size:.85rem}
+th,td{padding:.25rem .5rem;border:1px solid #e5e5e5;text-align:left;vertical-align:top}
+tbody tr:nth-child(odd) td{background:#f9f9f9}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.message{margin:0 0 1rem;padding:1rem;color:#717171;background:#f9f9f9;font-size:.9rem}
+
+/* ---- Full-screen frame: fixed sidebar left, scrolling document right ---- */
+.sidebar{
+  position:fixed;inset:0 auto 0 0;width:var(--side-w);
+  background:var(--side);color:var(--side-text);
+  font-family:"PT Sans",Helvetica,Arial,sans-serif;font-size:.85rem;
+  overflow-y:auto;z-index:10;
+  display:flex;flex-direction:column;
+}
+.sidebar-head{padding:1.5rem 1.25rem 1rem;border-bottom:1px solid rgba(255,255,255,.08)}
+.sidebar-head .title{display:block;color:var(--side-hi);font-size:1.3rem;font-weight:700;line-height:1.2;letter-spacing:-.02rem}
+.sidebar-head .title:hover{text-decoration:none}
+.sidebar-head p{margin:.4rem 0 0;font-size:.8rem}
+.sidebar-head .repo a{display:inline-flex;align-items:center;gap:.45rem;color:rgba(255,255,255,.8)}
+.sidebar-head .repo a:hover{color:#fff;text-decoration:none}
+.sidebar-head .repo{margin-top:.8rem}
+.sidebar-head .authors{margin-top:.8rem;color:rgba(255,255,255,.8);line-height:1.6}
+.sidebar nav{flex:1;padding:.5rem 0}
+.sidebar nav a{
+  display:block;padding:.45rem 1.25rem;color:var(--side-text);
+  border-left:3px solid transparent;border-top:1px solid rgba(255,255,255,.04);
+}
+.sidebar nav a:hover,.sidebar nav a:focus{color:var(--side-hi);background:rgba(255,255,255,.05);text-decoration:none}
+.sidebar nav a.active{color:var(--side-hi);background:rgba(255,255,255,.08);border-left-color:var(--accent)}
+.sidebar nav a .num{display:inline-block;width:1.6rem;color:rgba(255,255,255,.3)}
+.sidebar-foot{padding:1rem 1.25rem;font-size:.7rem;color:rgba(255,255,255,.35)}
+
+.sidebar{transition:transform .3s ease-in-out}
+main{margin-left:var(--side-w);min-height:100vh;transition:margin-left .3s ease-in-out,transform .3s ease-in-out}
+.doc{padding:0 3rem 4rem;max-width:50rem;margin:0 auto}
+figure.big{position:relative;left:50%;transform:translateX(-50%)}
+.doc section{padding-top:2rem}
+.doc section > h2 .num{color:#c0c0c0;font-weight:400;margin-right:.4rem}
+.post-date{display:block;margin:-.4rem 0 1rem;color:var(--muted);font-family:"PT Sans",sans-serif;font-size:.8rem}
+figure{margin:1.5rem 0;}
+figure img{display:block;width:100%;height:auto;border:1px solid var(--rule);border-radius:3px}
+figcaption{margin-top:.5rem;font-size:.8rem;color:#7a7a7a;font-family:"PT Sans",sans-serif}
+.wide{max-width:none}
+.moe-canvas{display:block;width:100%;max-width:44rem;margin:0 auto;border-radius:4px}
+.placeholder.video{padding:6rem 1rem}
+.video{position:relative;aspect-ratio:16/9;width:100%}
+.video iframe{position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:3px}
+.refs{font-size:.85rem;padding-left:1.4rem}
+.refs li{margin-bottom:.4rem}
+.placeholder{margin:1.5rem 0;padding:2.5rem 1rem;border:2px dashed #ddd;border-radius:4px;text-align:center;color:#9a9a9a;font-family:"PT Sans",sans-serif;font-size:.85rem}
+figure.diagram svg{display:block;width:100%;height:auto}
+figure.big{width:min(64rem, calc(100vw - var(--side-w) - 6rem))}
+body.collapsed figure.big{width:min(64rem, calc(100vw - 6rem))}
+@media (max-width:56em){figure.big,body.collapsed figure.big{width:100%}}
+.balls span{display:inline-block;width:.7em;height:.7em;border-radius:2px;margin-right:.25em;vertical-align:-.05em}
+
+/* ---- Collapse tab: a small handle on the sidebar's edge ---- */
+.toggle{position:fixed;top:1.4rem;left:var(--side-w);z-index:20;width:1.1rem;height:2.4rem;padding:0;
+  border:0;border-radius:0 4px 4px 0;background:var(--side);color:rgba(255,255,255,.45);cursor:pointer;
+  font-family:"PT Sans",sans-serif;font-size:1rem;line-height:2.4rem;
+  transition:left .3s ease-in-out,color .2s}
+.toggle:hover,.toggle:focus-visible{color:#fff}
+.toggle::before{content:"\2039"}
+body.collapsed .sidebar{transform:translateX(-100%)}
+body.collapsed main{margin-left:0}
+body.collapsed .toggle{left:0}
+body.collapsed .toggle::before{content:"\203A"}
+@media (max-width:56em){
+  :root{--side-w:15rem}
+  .sidebar{transform:translateX(-100%)}
+  body.open .sidebar{transform:none}
+  main{margin-left:0}
+  body.open main{transform:translateX(var(--side-w))}
+  .toggle{left:0}
+  .toggle::before{content:"\203A"}
+  body.open .toggle{left:var(--side-w)}
+  body.open .toggle::before{content:"\2039"}
+  .doc{padding:0 1.5rem 3rem 2rem}
+}
+</style>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous" onload="renderMathInElement(document.getElementById('model'))"></script>
+<style>.katex-display{overflow-x:auto;overflow-y:hidden}</style>
+</head>
+<body>
+<button class="toggle" aria-label="Show or hide the sidebar" aria-controls="sidebar" aria-expanded="true"></button>
+
+<aside class="sidebar" id="sidebar">
+  <div class="sidebar-head">
+    <a class="title" href="#intro">MoE Pong</a>
+    <p>Distributed Pong over Ethernet.<br>ECE 5730, Fall 2026</p>
+    <p class="authors">Ludvig Fellstrom (lnf33)<br>Spencer Hadlock (sdh228)<br>Otto Halbhuber (ofh4)</p>
+    <p class="repo"><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT" aria-label="Code on GitHub"><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" fill="currentColor"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg><span>GitHub</span></a></p>
+  </div>
+  <nav>
+    <a href="#intro"><span class="num">01</span>Introduction</a>
+    <a href="#system"><span class="num">02</span>System</a>
+    <a href="#journey"><span class="num">03</span>Development</a>
+    <a href="#team"><span class="num">04</span>Team</a>
+    <a href="#results"><span class="num">05</span>Results</a>
+    <a href="#conclusion"><span class="num">06</span>Conclusion</a>
+    <a href="#model"><span class="num">07</span>Post-demo add-on</a>
+    <a href="#references"><span class="num">08</span>References</a>
+    <a href="#appendix-a"><span class="num">09</span>Appendix A</a>
+    <a href="#appendix-b"><span class="num">10</span>Appendix B</a>
+    <a href="#appendix-c"><span class="num">11</span>Appendix C</a>
+  </nav>
+</aside>
+
+<main>
+
+  <div class="doc">
+
+  <section id="intro">
+    <figure>
+      <div class="video"><iframe src="https://www.youtube-nocookie.com/embed/6Z2_qWzopzU" title="Four-Pico MoE Pong demo video" loading="lazy" allow="accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe></div>
+    </figure>
+    <h2>Introduction</h2>
+    <p>Our project is a proof of concept for Ethernet communication between microcontrollers in real-time applications. We developed <a href="https://en.wikipedia.org/wiki/Pong">Pong</a> across two VGA screens using Raspberry Pi Pico 2 boards communicating over UDP. After the demo, we extended the game with an AI-controlled paddle and two additional boards, as described in the post-demo add-on section.</p>
+  </section>
+
+  <section id="system">
+    <h2>System</h2>
+    <p>The diagram below shows the expanded four-board configuration, including the post-demo AI add-on.</p>
+    <figure class="big diagram">
+      <svg viewBox="0 45 960 350" role="img" aria-labelledby="sysT sysD" font-family="'PT Sans', Helvetica, Arial, sans-serif">
+        <title id="sysT">System diagram</title>
+        <desc id="sysD">Four Pico 2 boards on one Ethernet switch. The Human Pico drives the left VGA screen and reads a slide pot. The AI Pico drives the right VGA screen. Expert-1 and Expert-2 have no screens.</desc>
+        <g fill="none" stroke="#b5b5b5" stroke-width="2">
+          <line x1="140" y1="105" x2="190" y2="105"/>
+          <line x1="770" y1="105" x2="820" y2="105"/>
+          <line x1="270" y1="150" x2="270" y2="215"/>
+          <line x1="350" y1="105" x2="420" y2="105"/>
+          <line x1="540" y1="105" x2="610" y2="105"/>
+          <path d="M480 130 V250 H375 V300 M480 250 H585 V300"/>
+        </g>
+        <g font-size="13" fill="#9a9a9a" text-anchor="middle">
+          <text x="165" y="96">VGA</text>
+          <text x="795" y="96">VGA</text>
+          <text x="385" y="96">Ethernet</text>
+          <text x="575" y="96">Ethernet</text>
+        </g>
+        <g stroke="#c2c2c2" stroke-width="1.5">
+          <rect x="20" y="70" width="120" height="70" rx="4" fill="#fff"/>
+          <rect x="820" y="70" width="120" height="70" rx="4" fill="#fff"/>
+          <rect x="190" y="60" width="160" height="90" rx="6" fill="#f9f9f9"/>
+          <rect x="610" y="60" width="160" height="90" rx="6" fill="#f9f9f9"/>
+          <rect x="210" y="215" width="120" height="40" rx="4" fill="#fff"/>
+          <rect x="295" y="300" width="160" height="80" rx="6" fill="#f9f9f9"/>
+          <rect x="505" y="300" width="160" height="80" rx="6" fill="#f9f9f9"/>
+        </g>
+        <rect x="420" y="80" width="120" height="50" rx="4" fill="#202020"/>
+        <g text-anchor="middle">
+          <text x="80" y="102" font-size="15" fill="#515151">Left screen</text>
+          <text x="80" y="121" font-size="13" fill="#9a9a9a">640 &#215; 480</text>
+          <text x="880" y="102" font-size="15" fill="#515151">Right screen</text>
+          <text x="880" y="121" font-size="13" fill="#9a9a9a">640 &#215; 480</text>
+          <text x="270" y="95" font-size="16" font-weight="700" fill="#313131">Human Pico</text>
+          <text x="270" y="116" font-size="13" fill="#9a9a9a">192.168.11.2</text>
+          <text x="270" y="135" font-size="13" fill="#9a9a9a">game, paddle input</text>
+          <text x="690" y="95" font-size="16" font-weight="700" fill="#313131">AI Pico</text>
+          <text x="690" y="116" font-size="13" fill="#9a9a9a">192.168.11.3</text>
+          <text x="690" y="135" font-size="13" fill="#9a9a9a">game, router, expert E0</text>
+          <text x="480" y="110" font-size="15" fill="#fff">Switch</text>
+          <text x="270" y="240" font-size="14" fill="#515151">Slide pot</text>
+          <text x="375" y="333" font-size="16" font-weight="700" fill="#313131">Expert-1 Pico</text>
+          <text x="375" y="355" font-size="13" fill="#9a9a9a">192.168.11.4 &#183; E1</text>
+          <text x="585" y="333" font-size="16" font-weight="700" fill="#313131">Expert-2 Pico</text>
+          <text x="585" y="355" font-size="13" fill="#9a9a9a">192.168.11.5 &#183; E2</text>
+        </g>
+      </svg>
+    </figure>
+    <p>Each board is a Pico 2 with a W5100S Ethernet chip. On the two game boards core 0 runs the game and the drawing (and the network model on the AI board),
+      and core 1 owns the Ethernet chip. The two cores share data only through a ball queue and small mailboxes where the newest
+      value wins, so the game never waits on the network. The two remote expert boards use a single-core polling loop to receive requests, run expert inference and send replies.</p>
+    <p><strong>Code excerpt:</strong> <code>moe_pong/netlink.c</code>. The writer makes the sequence number odd before copying, and even afterward. Memory barriers order the copy between the sequence updates; the reader checks that it saw the same even sequence number before and after its copy.</p>
+    <pre><code>void mbox_write(Mailbox *m, const void *src, uint32_t n)
+{
+    m-&gt;seq = m-&gt;seq + 1;   /* odd: writing */
+    __dmb();
+    memcpy(m-&gt;data, src, n);
+    __dmb();
+    m-&gt;seq = m-&gt;seq + 1;   /* even: done */
+}</code></pre>
+    <h3>Network</h3>
+    <p>All traffic is UDP. A late game packet is worthless, so TCP's retransmission would only get in the way. The Ethernet chip has
+      four hardware sockets, so each kind of traffic gets its own port.</p>
+    <table>
+      <thead><tr><th>Port</th><th>Packet</th><th class="n">Bytes</th><th>Direction</th></tr></thead>
+      <tbody>
+        <tr><td>5000</td><td>Ball handover</td><td class="n">7</td><td>Human &harr; AI</td></tr>
+        <tr><td>5001</td><td>State, every frame</td><td class="n">13</td><td>Human &rarr; AI</td></tr>
+        <tr><td>5001</td><td>Status: expert in charge</td><td class="n">4</td><td>AI &rarr; Human</td></tr>
+        <tr><td>5002</td><td>Expert request</td><td class="n">136</td><td>AI &rarr; E1/E2</td></tr>
+        <tr><td>5002</td><td>Expert reply</td><td class="n">132</td><td>E1/E2 &rarr; AI</td></tr>
+      </tbody>
+    </table>
+    <p>Expert packets carry the 32 features as raw floats. Both ends use the same chip, so a reply arrives bit for bit identical,
+      and the AI board can check it exactly against its own calculation.</p>
+    <p><strong>Code excerpt:</strong> <code>moe_pong/protocol.h</code>. The expert request and reply use packed structs. The reply echoes the sequence number so the AI Pico can identify a matching response.</p>
+    <pre><code>#define EXPERT_H 32   /* must equal MOE_H (checked in ai.c / expert_main.c) */
+
+typedef struct __attribute__((packed)) {
+    uint32_t seq;
+    float    h[EXPERT_H];
+    float    paddle;
+} ExpertReq;          /* 4 + 128 + 4 = 136 bytes */
+
+typedef struct __attribute__((packed)) {
+    uint32_t seq;
+    float    out[EXPERT_H];
+} ExpertRep;          /* 4 + 128 = 132 bytes */
+
+_Static_assert(sizeof(ExpertReq) == 136, "ExpertReq must be 136 bytes");
+_Static_assert(sizeof(ExpertRep) == 132, "ExpertRep must be 132 bytes");</code></pre>
+    <h3>Hardware</h3>
+    <p>The system is four Raspberry Pi Pico 2 boards, four <a href="https://docs.wiznet.io/Product/Chip/Chip_Related_modules/wiznet_ethernet_hat">WIZnet Ethernet HATs</a>, a <a href="https://www.tp-link.com/us/home-networking/5-port-switch/">TP-Link 5-port Gigabit desktop switch</a> and two VGA monitors.
+      The HAT puts a WIZnet W5100S on the Pico's SPI bus. The W5100S does TCP/IP in hardware and gives us four sockets, so the
+      Pico only has to move bytes in and out of it.</p>
+    <figure>
+      <img src="img/game_boards.webp" alt="Two Raspberry Pi Pico 2 boards on a breadboard, each with a VGA connector and a WIZnet Ethernet HAT wired beside it, Ethernet cables plugged in" loading="lazy">
+    </figure>
+    <p>On the expert boards the HAT simply plugs on top of the Pico and uses its default pins. That doesn't work on the two game
+      boards: the VGA driver already uses GP16&ndash;21, which are exactly the HAT's default SPI pins. So on those boards the HAT sits
+      beside the Pico, and seven jumper wires move its SPI to the Pico's second SPI peripheral, spi1, on GP10&ndash;15. The pinout below
+      shows what each pin of a game board does.</p>
+    <figure class="big diagram">
+      <svg viewBox="0 0 960 570" role="img" aria-labelledby="pinT pinD" font-family="'PT Sans', Helvetica, Arial, sans-serif"><title id="pinT">Annotated Pico 2 pinout for a game board</title><desc id="pinD">Ethernet HAT wired to spi1: INT GP10, MOSI GP11, MISO GP12, RESET GP13, SCK GP14, CS GP15, plus ground and 3.3 V out on pin 36. VGA on GP16 to GP21: hsync, vsync, green lo, green hi, blue, red. Slide pot on GP28.</desc><rect x="400" y="20" width="160" height="540" rx="8" fill="#f9f9f9" stroke="#c2c2c2" stroke-width="1.5"/><rect x="458.0" y="8" width="44" height="26" rx="3" fill="#e5e5e5" stroke="#c2c2c2"/><text x="480.0" y="52" text-anchor="middle" font-size="12" fill="#9a9a9a">USB</text><text x="480.0" y="310" text-anchor="middle" font-size="18" font-weight="700" fill="#313131">Pico 2</text><text x="480.0" y="330" text-anchor="middle" font-size="12" fill="#9a9a9a">top view</text><rect x="394" y="64" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="412" y="74" text-anchor="start" font-size="11" fill="#9a9a9a">GP0</text><text x="386" y="74" text-anchor="end" font-size="9" fill="#b5b5b5">1</text><rect x="394" y="88" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="412" y="98" text-anchor="start" font-size="11" fill="#9a9a9a">GP1</text><text x="386" y="98" text-anchor="end" font-size="9" fill="#b5b5b5">2</text><rect x="394" y="112" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="412" y="122" text-anchor="start" font-size="11" fill="#9a9a9a">GND</text><text x="386" y="122" text-anchor="end" font-size="9" fill="#b5b5b5">3</text><rect x="394" y="136" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="412" y="146" text-anchor="start" font-size="11" fill="#9a9a9a">GP2</text><text x="386" y="146" text-anchor="end" font-size="9" fill="#b5b5b5">4</text><rect x="394" y="160" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="412" y="170" text-anchor="start" font-size="11" fill="#9a9a9a">GP3</text><text x="386" y="170" text-anchor="end" font-size="9" fill="#b5b5b5">5</text><rect x="394" y="184" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="412" y="194" text-anchor="start" font-size="11" fill="#9a9a9a">GP4</text><text x="386" y="194" text-anchor="end" font-size="9" fill="#b5b5b5">6</text><rect x="394" y="208" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="412" y="218" text-anchor="start" font-size="11" fill="#9a9a9a">GP5</text><text x="386" y="218" text-anchor="end" font-size="9" fill="#b5b5b5">7</text><rect x="394" y="232" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="412" y="242" text-anchor="start" font-size="11" fill="#9a9a9a">GND</text><text x="386" y="242" text-anchor="end" font-size="9" fill="#b5b5b5">8</text><rect x="394" y="256" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="412" y="266" text-anchor="start" font-size="11" fill="#9a9a9a">GP6</text><text x="386" y="266" text-anchor="end" font-size="9" fill="#b5b5b5">9</text><rect x="394" y="280" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="412" y="290" text-anchor="start" font-size="11" fill="#9a9a9a">GP7</text><text x="386" y="290" text-anchor="end" font-size="9" fill="#b5b5b5">10</text><rect x="394" y="304" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="412" y="314" text-anchor="start" font-size="11" fill="#9a9a9a">GP8</text><text x="386" y="314" text-anchor="end" font-size="9" fill="#b5b5b5">11</text><rect x="394" y="328" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="412" y="338" text-anchor="start" font-size="11" fill="#9a9a9a">GP9</text><text x="386" y="338" text-anchor="end" font-size="9" fill="#b5b5b5">12</text><rect x="394" y="352" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="412" y="362" text-anchor="start" font-size="11" fill="#9a9a9a">GND</text><text x="386" y="362" text-anchor="end" font-size="9" fill="#b5b5b5">13</text><rect x="394" y="376" width="12" height="12" rx="2" fill="#268bd2" stroke="#268bd2" stroke-width="1.5"/><text x="412" y="386" text-anchor="start" font-size="11" fill="#313131">GP10</text><text x="386" y="386" text-anchor="end" font-size="9" fill="#b5b5b5">14</text><line x1="370" y1="382" x2="330" y2="382" stroke="#268bd2" stroke-width="1.5"/><text x="322" y="386" text-anchor="end" font-size="13" fill="#515151">Ethernet INT (wired, polled instead)</text><rect x="394" y="400" width="12" height="12" rx="2" fill="#268bd2" stroke="#268bd2" stroke-width="1.5"/><text x="412" y="410" text-anchor="start" font-size="11" fill="#313131">GP11</text><text x="386" y="410" text-anchor="end" font-size="9" fill="#b5b5b5">15</text><line x1="370" y1="406" x2="330" y2="406" stroke="#268bd2" stroke-width="1.5"/><text x="322" y="410" text-anchor="end" font-size="13" fill="#515151">Ethernet MOSI</text><rect x="394" y="424" width="12" height="12" rx="2" fill="#268bd2" stroke="#268bd2" stroke-width="1.5"/><text x="412" y="434" text-anchor="start" font-size="11" fill="#313131">GP12</text><text x="386" y="434" text-anchor="end" font-size="9" fill="#b5b5b5">16</text><line x1="370" y1="430" x2="330" y2="430" stroke="#268bd2" stroke-width="1.5"/><text x="322" y="434" text-anchor="end" font-size="13" fill="#515151">Ethernet MISO</text><rect x="394" y="448" width="12" height="12" rx="2" fill="#268bd2" stroke="#268bd2" stroke-width="1.5"/><text x="412" y="458" text-anchor="start" font-size="11" fill="#313131">GP13</text><text x="386" y="458" text-anchor="end" font-size="9" fill="#b5b5b5">17</text><line x1="370" y1="454" x2="330" y2="454" stroke="#268bd2" stroke-width="1.5"/><text x="322" y="458" text-anchor="end" font-size="13" fill="#515151">Ethernet RESET</text><rect x="394" y="472" width="12" height="12" rx="2" fill="#268bd2" stroke="#268bd2" stroke-width="1.5"/><text x="412" y="482" text-anchor="start" font-size="11" fill="#313131">GND</text><text x="386" y="482" text-anchor="end" font-size="9" fill="#b5b5b5">18</text><line x1="370" y1="478" x2="330" y2="478" stroke="#268bd2" stroke-width="1.5"/><text x="322" y="482" text-anchor="end" font-size="13" fill="#515151">Ethernet ground</text><rect x="394" y="496" width="12" height="12" rx="2" fill="#268bd2" stroke="#268bd2" stroke-width="1.5"/><text x="412" y="506" text-anchor="start" font-size="11" fill="#313131">GP14</text><text x="386" y="506" text-anchor="end" font-size="9" fill="#b5b5b5">19</text><line x1="370" y1="502" x2="330" y2="502" stroke="#268bd2" stroke-width="1.5"/><text x="322" y="506" text-anchor="end" font-size="13" fill="#515151">Ethernet SCK</text><rect x="394" y="520" width="12" height="12" rx="2" fill="#268bd2" stroke="#268bd2" stroke-width="1.5"/><text x="412" y="530" text-anchor="start" font-size="11" fill="#313131">GP15</text><text x="386" y="530" text-anchor="end" font-size="9" fill="#b5b5b5">20</text><line x1="370" y1="526" x2="330" y2="526" stroke="#268bd2" stroke-width="1.5"/><text x="322" y="530" text-anchor="end" font-size="13" fill="#515151">Ethernet CS</text><rect x="554" y="64" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="548" y="74" text-anchor="end" font-size="11" fill="#9a9a9a">VBUS</text><text x="574" y="74" text-anchor="start" font-size="9" fill="#b5b5b5">40</text><rect x="554" y="88" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="548" y="98" text-anchor="end" font-size="11" fill="#9a9a9a">VSYS</text><text x="574" y="98" text-anchor="start" font-size="9" fill="#b5b5b5">39</text><rect x="554" y="112" width="12" height="12" rx="2" fill="#268bd2" stroke="#268bd2" stroke-width="1.5"/><text x="548" y="122" text-anchor="end" font-size="11" fill="#313131">GND</text><text x="574" y="122" text-anchor="start" font-size="9" fill="#b5b5b5">38</text><line x1="590" y1="118" x2="630" y2="118" stroke="#268bd2" stroke-width="1.5"/><text x="638" y="122" font-size="13" fill="#515151">Ethernet ground</text><rect x="554" y="136" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="548" y="146" text-anchor="end" font-size="11" fill="#9a9a9a">3V3_EN</text><text x="574" y="146" text-anchor="start" font-size="9" fill="#b5b5b5">37</text><rect x="554" y="160" width="12" height="12" rx="2" fill="#268bd2" stroke="#268bd2" stroke-width="1.5"/><text x="548" y="170" text-anchor="end" font-size="11" fill="#313131">3V3(OUT)</text><text x="574" y="170" text-anchor="start" font-size="9" fill="#b5b5b5">36</text><line x1="590" y1="166" x2="630" y2="166" stroke="#268bd2" stroke-width="1.5"/><text x="638" y="170" font-size="13" fill="#515151">Ethernet 3.3 V power</text><rect x="554" y="184" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="548" y="194" text-anchor="end" font-size="11" fill="#9a9a9a">ADC_VREF</text><text x="574" y="194" text-anchor="start" font-size="9" fill="#b5b5b5">35</text><rect x="554" y="208" width="12" height="12" rx="2" fill="#90a959" stroke="#90a959" stroke-width="1.5"/><text x="548" y="218" text-anchor="end" font-size="11" fill="#313131">GP28</text><text x="574" y="218" text-anchor="start" font-size="9" fill="#b5b5b5">34</text><line x1="590" y1="214" x2="630" y2="214" stroke="#90a959" stroke-width="1.5"/><text x="638" y="218" font-size="13" fill="#515151">Slide pot (ADC 2)</text><rect x="554" y="232" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="548" y="242" text-anchor="end" font-size="11" fill="#9a9a9a">GND</text><text x="574" y="242" text-anchor="start" font-size="9" fill="#b5b5b5">33</text><rect x="554" y="256" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="548" y="266" text-anchor="end" font-size="11" fill="#9a9a9a">GP27</text><text x="574" y="266" text-anchor="start" font-size="9" fill="#b5b5b5">32</text><rect x="554" y="280" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="548" y="290" text-anchor="end" font-size="11" fill="#9a9a9a">GP26</text><text x="574" y="290" text-anchor="start" font-size="9" fill="#b5b5b5">31</text><rect x="554" y="304" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="548" y="314" text-anchor="end" font-size="11" fill="#9a9a9a">RUN</text><text x="574" y="314" text-anchor="start" font-size="9" fill="#b5b5b5">30</text><rect x="554" y="328" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="548" y="338" text-anchor="end" font-size="11" fill="#9a9a9a">GP22</text><text x="574" y="338" text-anchor="start" font-size="9" fill="#b5b5b5">29</text><rect x="554" y="352" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="548" y="362" text-anchor="end" font-size="11" fill="#9a9a9a">GND</text><text x="574" y="362" text-anchor="start" font-size="9" fill="#b5b5b5">28</text><rect x="554" y="376" width="12" height="12" rx="2" fill="#ac4142" stroke="#ac4142" stroke-width="1.5"/><text x="548" y="386" text-anchor="end" font-size="11" fill="#313131">GP21</text><text x="574" y="386" text-anchor="start" font-size="9" fill="#b5b5b5">27</text><line x1="590" y1="382" x2="630" y2="382" stroke="#ac4142" stroke-width="1.5"/><text x="638" y="386" font-size="13" fill="#515151">VGA red</text><rect x="554" y="400" width="12" height="12" rx="2" fill="#ac4142" stroke="#ac4142" stroke-width="1.5"/><text x="548" y="410" text-anchor="end" font-size="11" fill="#313131">GP20</text><text x="574" y="410" text-anchor="start" font-size="9" fill="#b5b5b5">26</text><line x1="590" y1="406" x2="630" y2="406" stroke="#ac4142" stroke-width="1.5"/><text x="638" y="410" font-size="13" fill="#515151">VGA blue</text><rect x="554" y="424" width="12" height="12" rx="2" fill="#ac4142" stroke="#ac4142" stroke-width="1.5"/><text x="548" y="434" text-anchor="end" font-size="11" fill="#313131">GP19</text><text x="574" y="434" text-anchor="start" font-size="9" fill="#b5b5b5">25</text><line x1="590" y1="430" x2="630" y2="430" stroke="#ac4142" stroke-width="1.5"/><text x="638" y="434" font-size="13" fill="#515151">VGA green hi</text><rect x="554" y="448" width="12" height="12" rx="2" fill="#ac4142" stroke="#ac4142" stroke-width="1.5"/><text x="548" y="458" text-anchor="end" font-size="11" fill="#313131">GP18</text><text x="574" y="458" text-anchor="start" font-size="9" fill="#b5b5b5">24</text><line x1="590" y1="454" x2="630" y2="454" stroke="#ac4142" stroke-width="1.5"/><text x="638" y="458" font-size="13" fill="#515151">VGA green lo</text><rect x="554" y="472" width="12" height="12" rx="2" fill="#fff" stroke="#c2c2c2" stroke-width="1.5"/><text x="548" y="482" text-anchor="end" font-size="11" fill="#9a9a9a">GND</text><text x="574" y="482" text-anchor="start" font-size="9" fill="#b5b5b5">23</text><rect x="554" y="496" width="12" height="12" rx="2" fill="#ac4142" stroke="#ac4142" stroke-width="1.5"/><text x="548" y="506" text-anchor="end" font-size="11" fill="#313131">GP17</text><text x="574" y="506" text-anchor="start" font-size="9" fill="#b5b5b5">22</text><line x1="590" y1="502" x2="630" y2="502" stroke="#ac4142" stroke-width="1.5"/><text x="638" y="506" font-size="13" fill="#515151">VGA vsync</text><rect x="554" y="520" width="12" height="12" rx="2" fill="#ac4142" stroke="#ac4142" stroke-width="1.5"/><text x="548" y="530" text-anchor="end" font-size="11" fill="#313131">GP16</text><text x="574" y="530" text-anchor="start" font-size="9" fill="#b5b5b5">21</text><line x1="590" y1="526" x2="630" y2="526" stroke="#ac4142" stroke-width="1.5"/><text x="638" y="530" font-size="13" fill="#515151">VGA hsync</text><rect x="60" y="80" width="12" height="12" rx="2" fill="#268bd2"/><text x="82" y="90" font-size="13" fill="#515151">Ethernet HAT (spi1)</text><rect x="60" y="106" width="12" height="12" rx="2" fill="#ac4142"/><text x="82" y="116" font-size="13" fill="#515151">VGA</text><rect x="60" y="132" width="12" height="12" rx="2" fill="#90a959"/><text x="82" y="142" font-size="13" fill="#515151">Slide pot</text></svg>
+    </figure>
+    <p>Two details cost us time. Power must come from pin 36, 3V3 out. Pin 37, right next to it, is 3V3_EN, and grounding it switches
+      the board off. And if any SPI wire is wrong, the W5100S simply doesn't answer: the firmware stops at boot with a version-check
+      error, which became our first test for every new board.</p>
+  </section>
+
+  <section id="journey">
+    <h2>Development</h2>
+    <p>We started in mid-November by getting two Picos to talk at all, typing lines to each other over a UART link, while a gas
+      simulation of 80 bouncing particles ran on a VGA screen next to them. Within a week the two monitors were aware of each
+      other: each board ran its own balls, and a hit on the shared wall sent a byte across to the other side.</p>
+    <p>At the start of December a ball crossed from one screen to the other for the first time, still over UART, and the next day
+      Pong ran on a single screen with a slide-pot paddle. The Ethernet HATs came alive on December 9. They began as a simple UDP
+      chat between two boards, then carried the ball between screens, and by the next day we had two-player Pong across both
+      monitors with paddle angles and a score.</p>
+    <figure>
+      <img src="img/IMG_2341.webp" alt="Two Pico game boards with Ethernet HATs, VGA connectors and slide potentiometers" loading="lazy">
+      <figcaption>Two-player Pong hardware with the Ethernet connection between the Picos and a slide potentiometer for each player.</figcaption>
+    </figure>
+    <p>For the post-demo add-on, the mixture-of-experts model was trained in simulation. Once the game physics were final it was retrained on
+      exactly those physics and exported to C. On December 14 everything came together on four boards: the AI paddle played with
+      its experts on separate boards, the boot tests passed, and the game held 60 frames per second. Throughout, the course's lab
+      code stayed underneath it all, from the VGA driver and protothreads to the ball code we started from.</p>
+    <h3>Building on the labs</h3>
+    <p>The game started from our Lab 2 code, the Galton board: balls stored as structs in 16-bit fixed point, a
+      wallsAndEdges() function that bounces them off the walls, and a protothread that moves and redraws them every frame. We
+      kept the course's VGA driver and protothreads library exactly as they were and changed the ball code around them.</p>
+    <p>First, one wall became a shared wall. A ball that reaches it is removed from that screen, put on a small lock-free queue
+      and sent to the other board, which spawns it at its own edge with the same height and velocity. That handover ran over UART
+      first and later over UDP. Then the many small balls became one Pong ball that speeds up by 1/16 on each bounce, up to a cap,
+      and the rotary encoder gave way to a slide pot read through the ADC with a light low-pass filter. Finally the same file was
+      mirrored for the two boards, each with a paddle on its outer edge. The angle a ball leaves the paddle depends on where it
+      hits, and the score travels inside the ball packet.</p>
+    <h3>Ball handover</h3>
+    <p>One of the main challenges was figuring out how to move a ball between two independently running simulations. We check whether the ball has reached the shared wall and is moving toward the other screen. If we are able to put its state on the outgoing queue, we deactivate the local ball. Otherwise, we bounce it off the wall.</p>
+    <pre><code>    }
+
+    // Transfer to Board B
+    else if (hitRight(b-&gt;x) &amp;&amp; b-&gt;vx &gt; 0) {
+        BallMsg m = {b-&gt;y, b-&gt;vx, b-&gt;vy, my_score};
+
+        if (q_push(out, m)) {
+            b-&gt;active = false;
+        }
+        else {
+            b-&gt;x = X_MAX;
+            b-&gt;vx = -b-&gt;vx;
+        }</code></pre>
+    <p>On core 1, we take the ball state off the queue and pack it into seven bytes. We send two bytes each for the vertical position and the two velocity components, and one byte for the score. We do not need to send the horizontal position since we know which edge the ball will enter from.</p>
+    <pre><code>        q_pop(&amp;out_q, &amp;m);
+
+        pkt[0] = (uint8_t)((uint16_t)m.y &gt;&gt; 8);
+        pkt[1] = (uint8_t)m.y;
+
+        pkt[2] = (uint8_t)((uint16_t)m.vx &gt;&gt; 8);
+        pkt[3] = (uint8_t)m.vx;
+
+        pkt[4] = (uint8_t)((uint16_t)m.vy &gt;&gt; 8);
+        pkt[5] = (uint8_t)m.vy;
+
+        pkt[6] = m.score;
+
+        if (sendto(SOCKET_UDP, pkt, BALL_PKT_LEN,
+                   g_peer_ip, UDP_PORT) == BALL_PKT_LEN) {
+            msgs_sent++;
+        }
+        else {
+            send_errors++;</code></pre>
+    <h3>Paddle control</h3>
+    <p>We read the slide potentiometer using the ADC and map the reading to the range of possible paddle positions. To reduce ADC jitter, we smooth the reading with a simple low-pass filter that incorporates one quarter of the difference between the new reading and the previous filtered value each frame.</p>
+    <pre><code>void updatePaddle()
+{
+  static int pot_filt = ADC_MAX / 2 ;
+  int raw = adc_read() ;
+  pot_filt += (raw - pot_filt) &gt;&gt; 2 ;
+
+  paddle_y = PADDLE_Y_MAX
+           - (pot_filt * (PADDLE_Y_MAX - PADDLE_Y_MIN)) / ADC_MAX ;
+
+  if (paddle_y &lt; PADDLE_Y_MIN) paddle_y = PADDLE_Y_MIN ;
+  if (paddle_y &gt; PADDLE_Y_MAX) paddle_y = PADDLE_Y_MAX ;
+}</code></pre>
+    <h3>Paddle collisions</h3>
+    <p><strong>Code excerpt:</strong> <code>moe_pong/pong.c</code>. The ball's vertical velocity is proportional to its offset from the centre of the paddle, clamped to the maximum offset.</p>
+    <pre><code>void aimFromPaddle(Ball* b) {
+    fix11_5 ball_center = pos_to_int(b-&gt;y) + BALL_SIZE/2 ;
+    fix11_5 paddle_center = paddle_y + PADDLE_HALF ;
+    fix11_5 offset = ball_center - paddle_center ;
+
+    // should implement some sort of clamping shere
+    if (offset &gt; MAX_OFFSET) offset = MAX_OFFSET ;
+    if (offset &lt; -MAX_OFFSET) offset = -MAX_OFFSET ;
+
+    // steeepnesss
+    b-&gt;vy = (fix5_11)((abs(b-&gt;vx) * offset ) / MAX_OFFSET ) ;
+
+
+}</code></pre>
+    <p>The four-board version reuses those physics functions unchanged. It only adds the state stream to the AI board and lets
+      the model drive the right paddle.</p>
+    <p>Here is the video of the first implementation of distributed Pong, before the mixture of experts.</p>
+    <figure>
+      <div class="video"><iframe src="https://www.youtube-nocookie.com/embed/vcCriXyliSs" title="First distributed Pong, before MoE" loading="lazy" allow="accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe></div>
+    </figure>
+  </section>
+
+  <section id="team">
+    <h2>Team</h2>
+    <p>Spencer Hadlock built the communication path between boards: the UART tests, the shared-wall ball handover, the WIZnet
+      Ethernet setup and hand-wired pinout, the UDP handover and the single-screen Pong with the slide pot.</p>
+    <p>Otto Halbhuber set up the repository, wrote the gas simulation, and committed the first two-screen Pong game with the paddle
+      angle logic.</p>
+    <p>Ludvig Fellstrom designed the mixture-of-experts system: the training pipeline, the split of experts across boards, the
+      network protocol between them and the four-board firmware.</p>
+  </section>
+
+  <section id="results">
+    <h2>Results and reflections</h2>
+    <p>Measured on the expanded post-demo hardware, from the AI board's serial output.</p>
+    <table>
+      <thead><tr><th>Check</th><th class="n">Result</th></tr></thead>
+      <tbody>
+        <tr><td>Golden test at boot: 3,600 recorded frames through the model</td><td class="n">0 mismatches</td></tr>
+        <tr><td>Full model step on the AI board, average / worst</td><td class="n">438 / 1,004 &micro;s</td></tr>
+        <tr><td>Link test at boot, replies from each expert board</td><td class="n">300 / 300</td></tr>
+        <tr><td>Remote replies that differed from the local calculation</td><td class="n">0</td></tr>
+        <tr><td>Fallbacks in 150 s of play, all cables in</td><td class="n">0</td></tr>
+        <tr><td>Frame rate during play</td><td class="n">59&ndash;60 fps</td></tr>
+      </tbody>
+    </table>
+    <figure class="big diagram">
+      <svg viewBox="0 0 880 295" role="img" aria-label="Average time per frame: trunk 623 µs, router 58, expert 84, head 56; round trip to Expert-1 1,918 µs and Expert-2 1,916 µs" font-family="'PT Sans', Helvetica, Arial, sans-serif" font-size="14" fill="#7a7a7a"><line x1="230.0" y1="30" x2="230.0" y2="262" stroke="#eee"/><text x="230.0" y="282" text-anchor="middle">0</text><line x1="365.0" y1="30" x2="365.0" y2="262" stroke="#eee"/><text x="365.0" y="282" text-anchor="middle">500</text><line x1="500.0" y1="30" x2="500.0" y2="262" stroke="#eee"/><text x="500.0" y="282" text-anchor="middle">1,000</text><line x1="635.0" y1="30" x2="635.0" y2="262" stroke="#eee"/><text x="635.0" y="282" text-anchor="middle">1,500</text><line x1="770.0" y1="30" x2="770.0" y2="262" stroke="#eee"/><text x="770.0" y="282" text-anchor="middle">2,000 µs</text><g><title>Trunk: 623 µs average</title><text x="218" y="55" text-anchor="end">Trunk</text><path d="M230 40h164.2a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-164.2z" fill="#268bd2"/><text x="405.2" y="55" fill="#313131">623 µs</text></g><g><title>Router: 58 µs average</title><text x="218" y="87" text-anchor="end">Router</text><path d="M230 72h11.7a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-11.7z" fill="#268bd2"/><text x="252.6" y="87" fill="#313131">58 µs</text></g><g><title>Expert: 84 µs average</title><text x="218" y="119" text-anchor="end">Expert</text><path d="M230 104h18.6a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-18.6z" fill="#268bd2"/><text x="259.6" y="119" fill="#313131">84 µs</text></g><g><title>Head: 56 µs average</title><text x="218" y="151" text-anchor="end">Head</text><path d="M230 136h11.2a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-11.2z" fill="#268bd2"/><text x="252.1" y="151" fill="#313131">56 µs</text></g><g><title>Expert-1 board: 1,918 µs average</title><text x="218" y="217" text-anchor="end">Expert-1 board</text><path d="M230 202h513.9a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-513.9z" fill="#268bd2"/><text x="754.8" y="217" fill="#313131">1,918 µs</text></g><g><title>Expert-2 board: 1,916 µs average</title><text x="218" y="249" text-anchor="end">Expert-2 board</text><path d="M230 234h513.4a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-513.4z" fill="#268bd2"/><text x="754.3" y="249" fill="#313131">1,916 µs</text></g><line x1="230.0" y1="30" x2="230.0" y2="262" stroke="#c2c2c2"/></svg>
+    </figure>
+    <p>All four steps of the model together take about 0.8&nbsp;ms, and a reply from an expert board comes back in about 1.9&nbsp;ms.
+      A frame is 16.7&nbsp;ms, so both fit with plenty of room to spare.</p>
+    <p>The hardest part was never the neural network. It was making four boards agree on time: deciding what happens when a reply
+      is late, and making sure the game never waits for the network. Splitting the model across boards made every expert call a
+      network packet, and pipelining those calls by one frame is what kept the game at 60 frames per second.</p>
+    <p><strong>Code excerpt:</strong> <code>moe_pong/ai.c</code>. At the beginning of each inference step, the AI Pico completes the previous frame's pending remote inference. <code>finish_pending()</code> accepts a matching reply or calculates the expert locally if it has not arrived.</p>
+    <pre><code>    /* 1. last frame's remote expert */
+    if (s_pend.active) {
+        uint32_t fb_before = s_win.fallback;
+        finish_pending();
+        fallback = s_win.fallback != fb_before;
+    }</code></pre>
+    <p>With more time we would measure how much the remote experts' extra frame of delay costs the AI, and train the model with
+      that delay built in.</p>
+    <h3>Thanks</h3>
+    <p>A deep thank you to Hunter Adams, Aidan Chan and Bruce Land. Thank you as well to everyone in the class for the questions,
+      the shared debugging and the company through the late nights.</p>
+  </section>
+
+  <section id="conclusion">
+    <h2>Conclusion</h2>
+    <p>Overall, we were able to accomplish what we set out to do with this project. We successfully developed a game of Pong across multiple Picos communicating over Ethernet while maintaining a consistent frame rate of approximately 60 FPS. Our system serves as a proof of concept for using Ethernet communication between microcontrollers in real-time applications. As a post-demo add-on, we were also able to incorporate a distributed mixture-of-experts model to control the opposing paddle using AI-assisted development. Throughout this project, we learned a lot about communication between microcontrollers and the challenges associated with distributing computation across multiple devices in real time.</p>
+    <p>If we had more time to work on this project, we would have liked to experiment with more complex game environments and see how well our system performs as we increase the amount of computation and communication between the Picos. It would also have been interesting to experiment with larger models and additional boards.</p>
+  </section>
+
+  <section id="model">
+    <h2>Post-demo add-on: Mixture of experts</h2>
+    <p>After the demo, Ludvig extended the distributed Pong system with a mixture-of-experts (MoE) model. Ludvig designed the system and made the design decisions, while Claude Code generated most of the implementation.</p>
+    <p>A mixture of experts splits a model into several smaller expert networks and a router that picks which expert handles each
+      input, so only one expert has to run. The idea comes from Jacobs, Jordan, Nowlan and Hinton (<a href="https://doi.org/10.1162/neco.1991.3.1.79">&ldquo;Adaptive Mixtures of Local
+      Experts&rdquo;</a>, 1991). Today it is one of the standard ways to scale large language models such as <a href="https://arxiv.org/abs/2401.04088">Mixtral</a> and <a href="https://arxiv.org/abs/2412.19437">DeepSeek-V3</a>,
+      which spread their experts across many chips. This project does the same thing at the smallest possible scale: three experts
+      on $5 microcontrollers and an Ethernet switch between them.</p>
+    <p>To return the ball, the AI paddle has to be where the ball will arrive. A ball coming straight at it is easy. One that will
+      hit the walls once or twice first is much harder. A mixture of experts splits that work. One shared network reads the
+      situation, and a router hands each frame to one small specialist. Only one expert runs per frame, so each can live on its own
+      board. With experts this small it pays off. In an early capacity test one expert alone missed 11.4% of balls, and three of them missed 2.6%.</p>
+    <p>Each frame, a trunk network turns the ball and paddle state \(x\) into 32 numbers \(h\). The router picks one of three experts,
+      the expert adds a correction to \(h\), and a head picks the paddle move \(\hat{a}\).</p>
+    $$\begin{gathered} \hat{a} = \mathrm{head}\Big(h + \sum_{k} G_k\, E_k(h)\Big), \qquad h = \mathrm{trunk}(x) \\ G = \mathrm{top1}\big(\mathrm{softmax}(g(r))\big) \end{gathered}$$
+    <p>\(G\) is 1 for the chosen expert and 0 for the others. On the board the router only changes expert when the new one is
+      ahead by more than 0.1 in probability, so the choice doesn't flicker.</p>
+    <p>What the router sees decides how it splits the work. We tried three sets of inputs. The one we kept is just two numbers,
+      whether the ball is coming toward the AI, and where the ball would land if there were no walls,
+      \(y_u = y + \frac{v_y}{v_x}\Delta x\), which the trunk learns to predict. Each field height \(H\) that \(y_u\) lands past the
+      field is one more wall bounce, so this number carries the bounce count, but the router never gets a bounce label.</p>
+    <p>To train it we wrote a teacher \(\pi^{*}\), a hand-written player that simulates the ball forward on exactly the same
+      physics as the boards. The model learns three things at once.</p>
+    <div style="font-size:.95em">$$\mathcal{L} = \underbrace{\mathrm{CE}(\hat{a}, a^{*})}_{\text{copy teacher}} + \lambda_1\underbrace{\mathrm{Huber}(\hat{y}_u, y_u)}_{\text{predict landing}} + \lambda_2\underbrace{K \textstyle\sum_{k} f_k \bar{P}_k}_{\text{load balance}}$$</div>
+    <p>The first term makes it pick the teacher's move \(a^{*}\). The second makes the trunk learn the landing point. The third
+      grows when one expert gets most of the frames (\(f_k\) is expert \(k\)'s share of frames, \(\bar{P}_k\) its average
+      probability), so all three get used.</p>
+    <p>Copying alone has a catch. Once the model makes a mistake it ends up in situations the teacher never showed it. So training
+      repeated a loop (<a href="https://arxiv.org/abs/1011.0686">DAgger</a>). The model \(\pi_\theta\) plays, the teacher labels
+      the states it actually reached, and those join the training data.</p>
+    $$\mathcal{D} \leftarrow \mathcal{D} \cup \big\{\big(s, \pi^{*}(s)\big) \mid s \sim d_{\pi_\theta}\big\}$$
+    <p>In the end the router learned on its own to split by bounces. In simulation E0 handles 98% of zero-bounce frames, E1 99% of
+      one-bounce frames, and E2 95&ndash;100% of two- and three-bounce frames. The split doesn't appear with every random seed, so
+      we trained several and deployed one where it did. It misses 1.5% of balls in simulation, and the teacher misses none. The trained model is exported to C as plain float weights and compiled
+      into the firmware.</p>
+    <p><strong>Code excerpt:</strong> <code>ml/c/moe.c</code>. The local inference routine runs the trunk, chooses a single expert, and passes the expert output to the head. The distributed driver in <code>ai.c</code> uses these same component functions.</p>
+    <pre><code>int moe_step(const float obs[MOE_IN], float paddle, int *cur,
+             float probs[MOE_N_EXP], float scores[MOE_N_MOVES])
+{
+    float h[MOE_H], aux[2], e_out[MOE_H];
+    moe_trunk(obs, h, aux);
+    *cur = moe_route(aux, obs, *cur, probs);
+    moe_expert(*cur, h, paddle, e_out);
+    return moe_head(h, e_out, paddle, scores);
+}</code></pre>
+    <p>The ball's colour shows the expert in charge, red E0 (no bounces left), yellow E1 (one), cyan E2 (two or three).</p>
+    <p>Play it yourself!</p>
+    <figure>
+      <canvas id="moe-canvas" class="moe-canvas"></canvas>
+    </figure>
+  </section>
+
+  <section id="references">
+    <h2>References</h2>
+    <ol class="refs">
+      <li>R. A. Jacobs, M. I. Jordan, S. J. Nowlan, G. E. Hinton. <a href="https://doi.org/10.1162/neco.1991.3.1.79">Adaptive Mixtures of Local Experts</a>. Neural Computation 3(1), 1991.</li>
+      <li>S. Ross, G. J. Gordon, J. A. Bagnell. <a href="https://arxiv.org/abs/1011.0686">A Reduction of Imitation Learning and Structured Prediction to No-Regret Online Learning</a> (DAgger). AISTATS 2011.</li>
+      <li>A. Q. Jiang et al. <a href="https://arxiv.org/abs/2401.04088">Mixtral of Experts</a>. 2024.</li>
+      <li>DeepSeek-AI. <a href="https://arxiv.org/abs/2412.19437">DeepSeek-V3 Technical Report</a>. 2024.</li>
+      <li>Raspberry Pi Ltd. <a href="https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf">RP2350 Datasheet</a> and <a href="https://www.raspberrypi.com/products/raspberry-pi-pico-2/">Raspberry Pi Pico 2</a>.</li>
+      <li>WIZnet. <a href="https://docs.wiznet.io/img/products/w5100s/w5100s-ds-v128k.pdf">W5100S Datasheet</a> and <a href="https://docs.wiznet.io/Product/Chip/Chip_Related_modules/wiznet_ethernet_hat">WIZnet Ethernet HAT</a>.</li>
+      <li>WIZnet. <a href="https://github.com/WIZnet-ioNIC/WIZnet-PICO-C">WIZnet-PICO-C</a> and <a href="https://github.com/Wiznet/ioLibrary_Driver">ioLibrary_Driver</a>.</li>
+      <li>V. H. Adams. <a href="https://vanhunteradams.com/Pico/VGA/VGA.html">PIO Assembly VGA Driver for RP2040</a>.</li>
+      <li>B. Land. <a href="https://people.ece.cornell.edu/land/courses/ece4760/RP2040/protothreads_1_4/index_Protothreads_1_4.html">Protothreads 1.4 for RP2040/RP2350</a>.</li>
+      <li>Cornell ECE 4760/5730. <a href="https://ece4760.github.io">Course website</a>.</li>
+    </ol>
+  </section>
+
+  <section id="appendix-a">
+    <h2>Appendix A — Permissions</h2>
+    <p>The group approves this report for inclusion on the course website.</p>
+    <p>The group approves the video for inclusion on the course youtube channel.</p>
+  </section>
+
+  <section id="appendix-b">
+    <h2>Appendix B — Additional documentation</h2>
+    <h3>Standards</h3>
+    <p>The network uses Ethernet (IEEE 802.3) and UDP (RFC 768) through the W5100S hardware network stack. The displays use 640 &times; 480 VGA timing. Formal standards compliance testing was not performed as part of the reported tests.</p>
+    <h3>Intellectual property</h3>
+    <p>The game is inspired by Pong and builds on the course VGA driver, protothreads library and lab code, as well as WIZnet libraries. The model draws on the research cited in the References section. Third-party code remains subject to its original licensing terms.</p>
+    <h3>Safety and usability</h3>
+    <p>The microcontroller circuitry operates at low voltage, with the Ethernet HAT powered from the 3.3 V output rather than the adjacent enable pin. The slide potentiometer provides direct paddle control, and the two displays show the game and score. Expert selection is indicated by ball colour, which may be difficult for some colour-blind users to distinguish.</p>
+    <h3>AI use</h3>
+    <p>Claude was used during project development, primarily for debugging and other auxiliary use cases. For the post-demo MoE add-on specifically, Ludvig designed the system and made the design decisions, while Claude Code generated most of the implementation, including the training pipeline, C export, distributed firmware, and supporting tools. AI was also used to generate the website's aesthetic and formatting.</p>
+    <!-- Team: expand this disclosure with the actual tasks AI assisted with and how its output was verified. -->
+    <h3>Program listings and hardware documentation</h3>
+    <p>The project source code is available in the <a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/tree/moe-pong">project repository</a>, including the <a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/tree/moe-pong/moe_pong">four-board firmware</a> and <a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/tree/moe-pong/ml">model training code</a>. The System section contains the system diagram and annotated hardware pinout. Individual contributions are listed in the Team section.</p>
+  </section>
+
+  <section id="appendix-c">
+    <h2>Appendix C — Source Code</h2>
+    <h3>Firmware</h3>
+    <ul>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/moe_pong/pong.c"><code>moe_pong/pong.c</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/moe_pong/ai.c"><code>moe_pong/ai.c</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/moe_pong/ai.h"><code>moe_pong/ai.h</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/moe_pong/netlink.c"><code>moe_pong/netlink.c</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/moe_pong/netlink.h"><code>moe_pong/netlink.h</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/moe_pong/protocol.h"><code>moe_pong/protocol.h</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/moe_pong/policy.h"><code>moe_pong/policy.h</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/moe_pong/expert_main.c"><code>moe_pong/expert_main.c</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/moe_pong/selftest.c"><code>moe_pong/selftest.c</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/moe_pong/port_stacked/wizchip_spi.h"><code>moe_pong/port_stacked/wizchip_spi.h</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/moe_pong/CMakeLists.txt"><code>moe_pong/CMakeLists.txt</code></a></li>
+
+    </ul>
+    <h3>C inference and verification</h3>
+    <ul>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/c/moe.c"><code>ml/c/moe.c</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/c/moe.h"><code>ml/c/moe.h</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/c/moe_input.c"><code>ml/c/moe_input.c</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/c/moe_input.h"><code>ml/c/moe_input.h</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/c/test_moe.c"><code>ml/c/test_moe.c</code></a></li>
+
+    </ul>
+    <h3>Python model training and evaluation</h3>
+    <ul>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/run_split.py"><code>ml/run_split.py</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/pongml/split/model.py"><code>ml/pongml/split/model.py</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/pongml/split/train.py"><code>ml/pongml/split/train.py</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/pongml/split/env.py"><code>ml/pongml/split/env.py</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/pongml/split/config.py"><code>ml/pongml/split/config.py</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/pongml/split/evaluate.py"><code>ml/pongml/split/evaluate.py</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/pongml/split/export.py"><code>ml/pongml/split/export.py</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/pongml/config.py"><code>ml/pongml/config.py</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/pongml/physics.py"><code>ml/pongml/physics.py</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/pyproject.toml"><code>ml/pyproject.toml</code></a></li>
+
+    </ul>
+    <h3>Generated data and dependencies</h3>
+    <ul>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/c/moe_weights.h"><code>ml/c/moe_weights.h</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/c/moe_golden.h"><code>ml/c/moe_golden.h</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/ml/runs/spencer/sp_B_w4_s0/config.json"><code>ml/runs/spencer/sp_B_w4_s0/config.json</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/moe_pong/pt_cornell_rp2040_v1_4.h"><code>moe_pong/pt_cornell_rp2040_v1_4.h</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/blob/moe-pong/moe_pong/pico_sdk_import.cmake"><code>moe_pong/pico_sdk_import.cmake</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/tree/moe-pong/ml/runs/spencer/sp_B_w4_s0"><code>ml/runs/spencer/sp_B_w4_s0</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/tree/moe-pong/moe_pong/VGA"><code>moe_pong/VGA</code></a></li>
+      <li><a href="https://github.com/GoGraystripe/ECE5730_FINAL_PROJECT/tree/moe-pong/ml/tests"><code>ml/tests</code></a></li>
+    </ul>
+  </section>
+
+  </div>
+</main>
+
+<script>
+// Lanyon-style toggle: wide screens collapse the sidebar, narrow screens slide it in
+const btn = document.querySelector('.toggle');
+const narrow = matchMedia('(max-width:56em)');
+const sidebarShown = () => narrow.matches ? document.body.classList.contains('open')
+                                          : !document.body.classList.contains('collapsed');
+const sync = () => btn.setAttribute('aria-expanded', sidebarShown());
+btn.addEventListener('click', () => {
+  document.body.classList.toggle(narrow.matches ? 'open' : 'collapsed');
+  sync();
+});
+narrow.addEventListener('change', sync);
+sync();
+document.querySelectorAll('.sidebar nav a').forEach(a =>
+  a.addEventListener('click', () => { if (narrow.matches) { document.body.classList.remove('open'); sync(); } }));
+
+// Highlight the section in view, like the technical doc's nav
+const links = [...document.querySelectorAll('.sidebar nav a')];
+const spy = new IntersectionObserver(entries => {
+  entries.forEach(e => {
+    if (!e.isIntersecting) return;
+    links.forEach(l => l.classList.toggle('active', l.getAttribute('href') === '#' + e.target.id));
+  });
+}, { rootMargin: '-20% 0px -70% 0px' });
+document.querySelectorAll('.doc section').forEach(s => spy.observe(s));
+</script>
+<script src="sim/moe_sim.js"></script>
+<script>MoESim.mount(document.getElementById('moe-canvas'), null);</script>
+</body>
+</html>
