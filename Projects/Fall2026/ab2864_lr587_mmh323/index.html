@@ -1,0 +1,2121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Thermal Bottle</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<nav id="menu" aria-label="Contents"><p>Contents</p><ul>
+<li><a href="#1_introduction">1. Introduction</a></li>
+<li><a href="#2_high_level_design">2. High-level design</a></li>
+<li><a href="#3_mechanical_design">3. Mechanical design</a></li>
+<li><a href="#4_electronics">4. Electronics</a></li>
+<li><a href="#5_software">5. Software</a></li>
+<li><a href="#6_results">6. Results</a></li>
+<li><a href="#7_conclusions">7. Conclusions</a></li>
+<li><a href="#8_use_of_ai">8. Use of AI</a></li>
+<li><a href="#appendix_a_permissions">Appendix A. Permissions</a></li>
+<li><a href="#appendix_b_code">Appendix B. Code</a></li>
+<li><a href="#appendix_c_schematics">Appendix C. Schematics</a></li>
+<li><a href="#appendix_d_cad_files">Appendix D. CAD files</a></li>
+<li><a href="#appendix_e_who_did_what">Appendix E. Who did what</a></li>
+<li><a href="#appendix_f_references">Appendix F. References</a></li>
+</ul></nav>
+<main>
+<h1>Smart Thermal Bottle</h1>
+<p>ECE 5730 final project, Cornell University, Fall 2026<br>Antranig Baghdassarian (ab2864), Luke Rattanavijai (lr587), Morgan Hardjadinata (mmh323)</p>
+<figure><a href="images/final_unit_front.jpg"><img src="images/final_unit_front.jpg" alt="The finished bottle: steel bottle in a yellow sleeve with a screen and knob, on a white base with a fan on its left" loading="lazy"></a></figure>
+<p><em>The finished unit. Click any picture to see it larger.</em></p>
+<h2 id="1_introduction">1. Introduction</h2>
+<p><strong>In one sentence: lukewarm fountain water is no fun to drink, so we built a base that heats or cools a water bottle with a Peltier module, controlled by a Raspberry Pi Pico 2.</strong></p>
+<p>About 29.5% of adults in the United States are dehydrated, and part of that may be that drinking water just isn’t that enjoyable. If you fill your bottle at a water fountain and the water comes out lukewarm, you’re less likely to drink it, and studies have found people drink less when their water is warm. There are plenty of products that heat a drink, but we couldn’t find a small one that cools it, let alone one that does both. So we used a Peltier module with a heatsink to heat and cool the water, to see if we could make water colder without the bulk of a refrigerator. This was a feasibility test more than a product.</p>
+<p>The bottle sits on a <strong>Peltier module</strong>. This is a flat square tile that gets hot on one side and cold on the other when current flows through it. If the current is reversed, the hot and cold sides swap. That is how one part can both heat and cool.</p>
+<div class="table"><table>
+<tr><th>Item</th><th>What we used</th></tr>
+<tr><td>Bottle</td><td>32 oz steel bottle, single wall</td></tr>
+<tr><td>Heating and cooling</td><td>One DFRobot FIT0797 Peltier module (12 V, 3 A), 40 x 40 mm</td></tr>
+<tr><td>Removing waste heat</td><td>HP computer heatsink and an 80 mm fan</td></tr>
+<tr><td>Controller</td><td>Raspberry Pi Pico 2</td></tr>
+<tr><td>Controls</td><td>Color screen, knob, and USB commands</td></tr>
+<tr><td>Body</td><td>3D-printed in PLA and ABS</td></tr>
+</table></div>
+<h3 id="demo_video"><strong>Demo video</strong></h3>
+<div class="video"><iframe src="https://www.youtube.com/embed/oWwecSbZekA" title="Smart thermal bottle demo" allowfullscreen></iframe></div>
+<p>If the video does not load, open it here: <a href="https://youtu.be/oWwecSbZekA">youtu.be/oWwecSbZekA</a></p>
+<h2 id="2_high_level_design">2. High-level design</h2>
+<h3 id="how_it_works"><strong>How it works</strong></h3>
+<ol>
+<li>A temperature probe touches the outside of the bottle.</li>
+<li>The Pico reads the probe and compares it with the target temperature.</li>
+<li>The Pico tells a motor driver board to send current through the Peltier, in one direction to heat and in the other to cool.</li>
+<li>When cooling, the heat leaves through the heatsink under the Peltier. A fan blows air through it.</li>
+</ol>
+<h3 id="the_math_behind_it"><strong>The math behind it</strong></h3>
+<p><strong>How much heat must we move?</strong> To cool a full bottle (0.946 kg of water) from 22 °C to 4 °C:</p>
+<p>heat = mass x specific heat x temperature change<br>heat = 0.946 x 4186 x 18 = about 71,000 joules</p>
+<p>If the Peltier moved 20 watts out of the water, this would take 71,000 / 20 = about 3,600 seconds, or one hour. The 20 watts is only an example. We did not measure it.</p>
+<p><strong>Why does the heatsink matter so much?</strong> A Peltier also makes its own heat, and all of it comes out on the hot side:</p>
+<p>hot side heat = heat from the water + electrical power used</p>
+<p>Our Peltier is a DFRobot FIT0797, a 40 x 40 mm module sold as 12 V, 3 A, so at full power it draws about 36 W, and all of that comes out as extra heat on the hot side. The motor driver and our 12 V supply (rated 8.5 A) handle that easily. We wanted the more powerful 6 A TEC1-12706, but the only ones we had were stuck to heatsinks we could not remove, so we used this smaller, less bulky module. In the demo video we said the supply was pulling about 3 A, which matches the module’s rating. If that heat stays near the Peltier, it flows back into the bottle and the cooling stops working.</p>
+<p>How does the heat get from the water to the Peltier? It has to conduct through every layer in between: the water, the steel wall of the bottle, the thermal paste and the Peltier’s ceramic face, and on the other side through more paste into the heatsink and then into the air. Conduction follows Fourier’s law, heat flow = k x A x (temperature difference) / thickness, so each layer acts like a resistor in series. That’s why we used a single-wall bottle, kept the paste thin, and used a big heatsink with a fan: every layer we make thinner or more conductive lets more heat through for the same temperature difference.</p>
+<h3 id="trade_offs_in_the_body"><strong>Trade-offs in the body</strong></h3>
+<div class="table"><table>
+<tr><th>Choice</th><th>What we gained</th><th>What we gave up</th></tr>
+<tr><td>Circuit boards outside the base</td><td>Easy to reach and fix. USB can be plugged in.</td><td>Wires are visible. Not safe near spills.</td></tr>
+<tr><td>Large computer heatsink</td><td>Much more surface to remove heat</td><td>A taller, wider base</td></tr>
+<tr><td>Several small prints, not one big one</td><td>A change means reprinting one part only</td><td>More parts to line up and glue</td></tr>
+<tr><td>Push pins and glue, not screws</td><td>Simple to print and quick to assemble</td><td>Glued parts are hard to take apart</td></tr>
+</table></div>
+<h3 id="logical_structure_and_hardware_and_softw"><strong>Logical structure, and hardware and software trade-offs</strong></h3>
+<p><strong>Where the idea came from.</strong> Most of us have filled a bottle at a water fountain and found the water warm, so we wanted a base that keeps a drink at the temperature you choose, hot or cold. A Peltier module seemed like the right part for it. It uses the thermoelectric effect: run current through it and one side gets hot while the other gets cold, and flipping the current swaps them. So if we put one against a water bottle, it should be able to both heat and cool the water. The biggest reasons we picked it are its small size and how easy it is to drive. There’s no compressor or refrigerant like in a fridge, just a motor driver that sets the direction and the power.</p>
+<figure><a href="images/block_diagram.svg"><img src="images/block_diagram.svg" alt="Block diagram: probe, knob and laptop feed the Pico 2, which drives the screen and the motor driver; the motor driver drives the Peltier between the bottle and the heatsink." loading="lazy"></a></figure>
+<p>How parts are connected</p>
+<p><strong>How the program is organized.</strong> The Pico runs one C program with no operating system. One loop runs every 5 ms. Each pass reads USB commands, checks the knob, takes the next step of the probe reading, runs the thermostat 10 times a second, sets the H-bridge, and redraws only what changed on the screen. The Peltier’s power is a PWM duty from 0 to 100 %, so it can run gently or at full power. Section 5 has the details.</p>
+<p><strong>Hardware and software trade-offs:</strong></p>
+<ul>
+<li><strong>Screen driven in software.</strong> The screen’s data wire ended up on a pin the Pico’s SPI hardware can’t use for sending, so we sent the SPI bits from code instead of rewiring the cable. It is slower, but the screen only redraws small areas, so the difference is not visible.</li>
+<li><strong>One Peltier for both jobs.</strong> The program picks the direction of the current and the PWM duty, so heating and cooling need no extra parts.</li>
+<li><strong>No filters on the knob or button.</strong> A rotary encoder and a push button both bounce, and the usual fix is a small resistor-capacitor filter on each line. We left those out. The Pico had plenty of spare computing time, and with no circuit board every extra part would have been one more thing floating on wires, making it bulkier and harder to build. So we did it in code instead. The button is checked every 20 ms and only counts as pressed or released after two readings in a row agree. The knob uses an interrupt on every edge of its two wires, a lookup table throws out impossible jumps, and a click only counts when the knob settles back at rest after moving mostly one way. We know filtering in hardware is usually the better practice, but for us hardware time was the bigger constraint.</li>
+<li><strong>Safety in software.</strong> The program turns the Peltier off when the probe stops answering or the water reaches 45 °C. There is no hardware cut-off yet (see Safety in section 6).</li>
+<li><strong>Fan wired straight to 12 V.</strong> The firmware has a fan PWM output, but the fan has only two wires, so we ran it at full speed all the time instead of adding a transistor to switch it.</li>
+<li><strong>USB commands beside the knob.</strong> Typed commands gave a second way to control the bottle, which mattered when the knob’s button stopped working.</li>
+<li><strong>A ready-made H-bridge board.</strong> The Pololu VNH5019 reverses the Peltier current, takes the Pico's 3.3 V signals directly, and has its own current and temperature protection.</li>
+<li><strong>One 12 V supply.</strong> The Peltier, the fan and a RECOM R-78K5.0-1.0 5 V regulator for the Pico all run from one supply.</li>
+<li><strong>Probe on the outside of the bottle.</strong> This needs no hole or seal in the bottle, but the reading is slow and lower than the water.</li>
+<li><strong>A plain steel bottle.</strong> We wanted metal so heat would conduct well, and we were worried a plastic bottle could melt on the hot side. A vacuum-insulated bottle was out too, since the insulation that keeps drinks cold would also stop the Peltier’s heat from getting in. So we needed a single-wall steel bottle that was also big enough to be useful, since a lot of the single-wall bottles we found were only about 12 oz. We ended up with a 32 oz Neihepal bottle.</li>
+<li><strong>Boards outside the base.</strong> They are easy to reach while debugging, but the wires are loose and there is no protection from spills.</li>
+</ul>
+<h3 id="existing_patents_copyrights_and_trademar"><strong>Existing patents, copyrights, and trademarks</strong></h3>
+<p>When we started, we didn’t know there was anything like this out there. A quick Google search turned up nothing, and searching for a “smart water bottle” only showed bottles that heat, not cool. We always figured the idea wouldn’t be patentable, but it was only while writing this report that we found how much had already been done. Patents for heating and cooling a drink with a Peltier go back to the 1990s: <a href="https://patents.google.com/patent/US5720171A">US 5,720,171</a> covers a device that heats and cools a beverage, <a href="https://patents.google.com/patent/US6732533B1">US 6,732,533</a> a combined bottle cooler and heater, <a href="https://patents.google.com/patent/US9163863B1">US 9,163,863</a> a beverage temperature control apparatus, <a href="https://patents.google.com/patent/US9717114B1">US 9,717,114</a> a thermos with a Peltier, and <a href="https://patents.google.com/patent/US10443908B2">US 10,443,908</a> an active beverage cooler and warmer. People have built it too. Thunderf00t epoxied a Peltier into the side of a bottle in <a href="https://www.youtube.com/watch?v=SNxoQovoX-s">a 2017 video</a> and got the water from about 20 °C down to 10 °C in about 20 minutes, pulling 4 to 5 A at 12 V. <a href="https://iopscience.iop.org/article/10.1088/1757-899X/864/1/012216">Fadzly et al. (2020)</a> built a portable cooler and heater run by an Arduino and a power bank.</p>
+<p>Where ours is different is the control side. You set a target temperature, and the bottle decides on its own whether to heat or cool to get there. The screen and knob let you see and change it, and the software shuts the Peltier off if something looks wrong. Thunderf00t’s bottle only cools and runs whenever it’s plugged in. Ours isn’t portable yet, since it was a proof of concept on a wall supply. We don’t think any of this is new enough to patent, and we didn’t use anyone’s copyrighted designs or trademarks.</p>
+<h2 id="3_mechanical_design">3. Mechanical design</h2>
+<p>CAD and 3D printing: Morgan Hardjadinata. All sizes are in millimeters.</p>
+<h3 id="3_1_overview"><strong>3.1 Overview</strong></h3>
+<p>The body has three jobs:</p>
+<ul>
+<li>Hold the bottle flat against the Peltier.</li>
+<li>Let air flow through the heatsink.</li>
+<li>Hold the screen, the knob, and the temperature probe.</li>
+</ul>
+<figure><a href="images/cad_exploded_as_built.png"><img src="images/cad_exploded_as_built.png" alt="Exploded view with labels: bottle, collar, sleeve, screen housing, front cover, insulation disc, Peltier, base shell, heatsink, fan, base plate" loading="lazy"></a></figure>
+<p><em>All the parts, pulled apart. From the top: bottle, collar, sleeve, insulation disc, Peltier, base shell, heatsink, base plate.</em></p>
+<h3 id="3_2_printed_parts"><strong>3.2 Printed parts</strong></h3>
+<div class="table"><table>
+<tr><th>Part</th><th>Size (mm)</th><th>Plastic</th><th>What it does</th></tr>
+<tr><td>Base shell</td><td>150 wide, 100 tall, 3 thick walls</td><td>ABS</td><td>Holds the bottle above the heatsink</td></tr>
+<tr><td>Insulation disc</td><td>82.5 wide, 2 thick</td><td>ABS</td><td>Holds the Peltier in a square hole. Keeps the hot and cold sides apart.</td></tr>
+<tr><td>Base plate</td><td>242 x 187, 3 thick</td><td>PLA</td><td>The floor. Side areas hold the fan and were made for the boards.</td></tr>
+<tr><td>Sleeve</td><td>89 wide, 166 tall, 83 hole</td><td>PLA</td><td>Holds the bottle body</td></tr>
+<tr><td>Collar</td><td>97 wide, 24 tall</td><td>PLA</td><td>Keeps the top of the bottle centered</td></tr>
+<tr><td>Collar pins (2)</td><td>4 wide, 8.35 long</td><td>PLA</td><td>Lock the collar to the sleeve</td></tr>
+<tr><td>Screen housing</td><td>52 x 23 x 145</td><td>PLA</td><td>Holds the screen and knob, and hides their wires</td></tr>
+<tr><td>Front cover</td><td>52 x 12.5 x 102</td><td>PLA</td><td>Covers the screen housing</td></tr>
+<tr><td>Encoder clip</td><td>17.6 x 1.9 x 6</td><td>PLA</td><td>Locks the knob in place</td></tr>
+<tr><td>Probe plug</td><td>8.3 x 3.1 x 55.8</td><td>PLA</td><td>Presses the temperature probe against the bottle</td></tr>
+</table></div>
+<figure><a href="images/printed_parts_sheet.png"><img src="images/printed_parts_sheet.png" alt="Pictures of each printed part with its size and plastic" loading="lazy"></a></figure>
+<p><em>Each printed part, as printed. The pictures are not to the same scale.</em></p>
+<p><strong>Gaps that made the parts fit:</strong></p>
+<div class="table"><table>
+<tr><th>Fit</th><th>Sizes</th><th>Result</th></tr>
+<tr><td>Bottle in sleeve</td><td>82.0 in 83.0</td><td>Slides in with little rattle</td></tr>
+<tr><td>Sleeve in base shell</td><td>89.0 in 89.3</td><td>Tight, then glued</td></tr>
+<tr><td>Pins in holes</td><td>4.0 in 4.2</td><td>Pushed in by hand</td></tr>
+<tr><td>Peltier in disc</td><td>40.0 in 41.4</td><td>Easy to place</td></tr>
+</table></div>
+<h3 id="3_3_bought_parts"><strong>3.3 Bought parts</strong></h3>
+<p>These parts set the size of everything else.</p>
+<div class="table"><table>
+<tr><th>Part</th><th>Size (mm)</th></tr>
+<tr><td>Neihepal 32 oz steel bottle</td><td>82 wide, 245 tall</td></tr>
+<tr><td>DFRobot FIT0797 Peltier module</td><td>40 x 40 x 4</td></tr>
+<tr><td>HP 577493-001 heatsink</td><td>53.2 x 62.5 fins, 77.6 tall</td></tr>
+<tr><td>Sunon EE80251S1-000U-A99 fan, 12 V</td><td>80 x 80 x 25</td></tr>
+<tr><td>Screen board</td><td>40.7 x 66.2 x 6</td></tr>
+<tr><td>Rotary encoder (the knob)</td><td>13.6 x 14.7 x 6.6</td></tr>
+<tr><td>DS18B20 temperature probe</td><td>5.9 wide, 50.2 long</td></tr>
+<tr><td>12 V power supply, HF100W-SF-12</td><td>Not measured. Rated 8.5 A.</td></tr>
+</table></div>
+<h3 id="3_4_pla_or_abs"><strong>3.4 PLA or ABS</strong></h3>
+<p><strong>Simple rule: ABS near the heat, PLA everywhere else.</strong></p>
+<div class="table"><table>
+<tr><th></th><th>PLA</th><th>ABS</th></tr>
+<tr><td>Gets soft at about</td><td>60 °C (140 °F)</td><td>100 °C (212 °F)</td></tr>
+<tr><td>Printing</td><td>Easy</td><td>Harder. It can warp and needs a closed printer.</td></tr>
+<tr><td>Used for</td><td>Base plate, sleeve, collar, pins, screen housing, and small parts</td><td>Base shell and insulation disc</td></tr>
+</table></div>
+<p>The base plate is large and flat, so warping was its main risk. It also stays away from the heat. That is why it is PLA.</p>
+<p><strong>Print settings.</strong> These come from our version 2 print file. We did not keep the settings file for the final ABS prints.</p>
+<div class="table"><table>
+<tr><th>Setting</th><th>Small parts and collar</th><th>Sleeve</th></tr>
+<tr><td>Printer</td><td>Bambu H2D</td><td>Bambu H2D</td></tr>
+<tr><td>Plastic</td><td>PLA</td><td>PLA</td></tr>
+<tr><td>Layer height</td><td>0.2 mm</td><td>0.2 mm</td></tr>
+<tr><td>Walls</td><td>2</td><td>3</td></tr>
+<tr><td>Infill</td><td>100 %</td><td>20 %</td></tr>
+<tr><td>Supports</td><td>No</td><td>Yes</td></tr>
+<tr><td>Nozzle and bed</td><td>220 °C and 55 °C</td><td>220 °C and 55 °C</td></tr>
+</table></div>
+<h3 id="3_5_design_versions"><strong>3.5 Design versions</strong></h3>
+<figure><a href="images/design_evolution.png"><img src="images/design_evolution.png" alt="Four versions side by side: one-piece mug, narrow base, wide base, and the final unit with a fan" loading="lazy"></a></figure>
+<p><em>How the body changed. All four are drawn at the same scale.</em></p>
+<div class="table"><table>
+<tr><th>Version</th><th>Main idea</th><th>What we learned</th></tr>
+<tr><td>v1, Dec 1</td><td>One-piece mug with a screw-on bottom</td><td>Little room for parts, and a 20-hour print</td></tr>
+<tr><td>v2, Dec 2 to 3</td><td>Separate base, sleeve, collar, and screen housing</td><td>Good fit, but the boards and wires did not fit inside. We kept the sleeve and collar.</td></tr>
+<tr><td>v3, Dec 4</td><td>A shelf for the boards inside the base</td><td>Too hard to reach the boards. Not printed.</td></tr>
+<tr><td>v4, Dec 4 to 5</td><td>Wider and taller base. Boards go outside.</td><td>Room to work. This is the base we used.</td></tr>
+<tr><td><strong>Final</strong>, Dec 8</td><td>v4 changed by hand to fit a larger heatsink</td><td>It worked without reprinting the shell</td></tr>
+</table></div>
+<h3 id="3_6_heatsink_and_fan"><strong>3.6 Heatsink and fan</strong></h3>
+<p>Our first heatsink was only 11 mm tall. Sending more current did not help, because the heat built up on one side. We changed to a heatsink made for a computer processor.</p>
+<div class="table"><table>
+<tr><th></th><th>First design</th><th>Final design</th></tr>
+<tr><td>Heatsink</td><td>41 x 40 x 11 mm</td><td>HP 577493-001, 53 x 63 x 78 mm</td></tr>
+<tr><td>Fan</td><td>40 mm, blowing up from below</td><td>80 mm, blowing in from the side</td></tr>
+<tr><td>Held by</td><td>Two printed bars</td><td>Thermal paste</td></tr>
+</table></div>
+<figure><a href="images/bench_test.jpg"><img src="images/bench_test.jpg" alt="Steel bottle standing on the large finned heatsink, connected to a power supply" loading="lazy"></a></figure>
+<p><em>First test of the HP heatsink on Dec 7, with the Peltier between it and the bottle.</em></p>
+<figure><a href="images/section_designed_vs_built.png"><img src="images/section_designed_vs_built.png" alt="Two cut views of the base: small heatsink with a fan below it, and large heatsink with a fan at the side" loading="lazy"></a></figure>
+<p><em>The base cut in half. Left: first design. Right: what we built.</em></p>
+<ul>
+<li><strong>Upside down:</strong> the copper face points up and touches the Peltier. The fins point down.</li>
+<li><strong>Side fan:</strong> the 80 mm fan is too big to fit inside, so it stands next to the base and pushes air between the fins.</li>
+<li><strong>Fan speed:</strong> always full. The Pico does not change it.</li>
+<li><strong>Space below:</strong> in the CAD, the fins end 3.4 mm above the base plate.</li>
+<li><strong>Not a perfect match:</strong> the copper face is 33.4 mm wide and the Peltier is 40 mm, so about 3 mm of the Peltier hangs over on two sides.</li>
+</ul>
+<figure><a href="images/heatsink_hp577493_dimensions.png"><img src="images/heatsink_hp577493_dimensions.png" alt="Front, side, top and 3D views of the heatsink with dimensions" loading="lazy"></a></figure>
+<p><em>Heatsink sizes in mm, from caliper readings. The number of fins and the pipe positions are estimates.</em></p>
+<h3 id="3_7_changes_made_by_hand"><strong>3.7 Changes made by hand</strong></h3>
+<p>We changed to the larger heatsink after the v4 shell was printed. We cut the shell instead of printing it again.</p>
+<ul>
+<li><strong>Cut off two inner flaps.</strong> They guided air for the first heatsink. They started 21 mm from the center, but the new fins reach 27 mm, so they were in the way.</li>
+<li><strong>Made the fan opening bigger</strong>, so more air reaches the fins.</li>
+<li><strong>Made the wire opening bigger</strong>, so the screen, knob, and probe wires fit through.</li>
+<li><strong>Left out the square air duct</strong> in the middle of the base plate. The new heatsink takes its place.</li>
+<li><strong>Hammered the bottom of the bottle flat</strong>, so it touches the Peltier better.</li>
+</ul>
+<figure><a href="images/shell_v4_flaps_before_after.png"><img src="images/shell_v4_flaps_before_after.png" alt="Base shell seen from below, before and after the two orange flaps are removed" loading="lazy"></a></figure>
+<p><em>The base shell from below. The orange flaps were cut off.</em></p>
+<figure><a href="images/vent_cut_closeup.jpg"><img src="images/vent_cut_closeup.jpg" alt="White base shell with a rough-edged slot, dark heatsink fins visible inside" loading="lazy"></a></figure>
+<p><em>The side vent after cutting. The rough edge is from the cutting. The dark lines inside are the heatsink fins.</em></p>
+<figure><a href="images/peltier_in_disc.jpg"><img src="images/peltier_in_disc.jpg" alt="Looking down into the yellow sleeve at the square Peltier module glued into the round disc" loading="lazy"></a></figure>
+<p><em>Looking down into the sleeve. The square is the Peltier, sitting in the insulation disc.</em></p>
+<h3 id="3_8_how_to_build_it"><strong>3.8 How to build it</strong></h3>
+<p>The files are in Appendix D. We suggest this order:</p>
+<ol>
+<li>Print the parts in the plastics listed in 3.2.</li>
+<li>Cut the two flaps out of the base shell. Widen the fan and wire openings.</li>
+<li>Remove the square duct from the base plate, so the plate is flat in the middle.</li>
+<li>Put the Peltier in the square hole of the insulation disc. Place the disc in the base shell.</li>
+<li>Spread thermal paste on the copper face of the heatsink. Press it against the bottom of the Peltier, fins down. Turn it so air from the fan can pass between the fins.</li>
+<li>Glue the sleeve into the round socket on top of the base shell. A small key shows the right direction.</li>
+<li>Put the screen and knob in the screen housing. Add the clip and the front cover. Glue the housing to the sleeve.</li>
+<li>Slide the temperature probe into the pocket at the back of the sleeve. Push in the probe plug.</li>
+<li>Pass the wires through the openings. Then hot-glue the base shell to the base plate.</li>
+<li>Stand the fan on the left side of the plate, blowing toward the heatsink.</li>
+<li>Flatten the bottom of the bottle. Add thermal paste on the Peltier and put the bottle in.</li>
+<li>Slide the collar over the top and push in the two pins.</li>
+</ol>
+<p><strong>Warning:</strong> do not run the heater without the bottle in place. In our test the bare Peltier reached 290 °F (143 °C). See the thermal tests.</p>
+<figure><a href="images/base_plate_v4_labelled.png"><img src="images/base_plate_v4_labelled.png" alt="Base plate with labels for the Pico pegs, motor driver rails, fuse walls, zip-tie slots and the square fan duct" loading="lazy"></a></figure>
+<p><em>The base plate and its holders. The square duct in the middle is not in the final unit.</em></p>
+<h3 id="3_9_what_did_not_work"><strong>3.9 What did not work</strong></h3>
+<div class="table"><table>
+<tr><th>Problem</th><th>What we did</th></tr>
+<tr><td>The one-piece mug took too long to print and had little room</td><td>Split it into smaller parts</td></tr>
+<tr><td>The boards, USB plug, and wires did not fit inside the base</td><td>Moved the boards outside</td></tr>
+<tr><td>The 12 x 4 mm wire channel was too small for the real wires</td><td>Reprinted the screen housing with a 32 x 13 mm channel</td></tr>
+<tr><td>The small heatsink could not remove enough heat</td><td>Changed to the HP heatsink and an 80 mm fan</td></tr>
+<tr><td>The new heatsink hit parts inside the base</td><td>Cut them out by hand</td></tr>
+<tr><td>The bottle bottom was not flat, so it touched the Peltier badly</td><td>Hammered it flat and added thermal paste</td></tr>
+</table></div>
+<figure><a href="images/boards_outside.jpg"><img src="images/boards_outside.jpg" alt="Back of the unit with the green motor driver board and the Pico hanging on loose wires" loading="lazy"></a></figure>
+<p><em>The back of the final unit. The motor driver and the Pico sit outside on loose wires.</em></p>
+<h3 id="3_10_parts_not_used"><strong>3.10 Parts not used</strong></h3>
+<p>We made or bought these, but they are <strong>not part of the final unit</strong>.</p>
+<div class="table"><table>
+<tr><th>Part</th><th>Planned job</th><th>Why it was not used</th></tr>
+<tr><td>60 °C safety switch</td><td>Turn off the Peltier if the heatsink got too hot</td><td>It was attached to the wires but never mounted on the heatsink, so it could not protect anything</td></tr>
+<tr><td>HW-503 temperature sensor</td><td>Measure the temperature next to the Peltier</td><td>Its reading did not change with heat</td></tr>
+<tr><td>Two heatsink bars</td><td>Hold up the small heatsink</td><td>The HP heatsink is held by thermal paste</td></tr>
+<tr><td>40 mm fan and small heatsink</td><td>First cooling design</td><td>Too weak</td></tr>
+<tr><td>v3 shelf</td><td>Hold the boards inside the base</td><td>Boards moved outside</td></tr>
+<tr><td>v5 base shell</td><td>A teammate's new shell for the HP heatsink</td><td>We cut the v4 shell instead</td></tr>
+</table></div>
+<h2 id="4_electronics">4. Electronics</h2>
+<p>Each PWM pulse applies the full 12 V, so a lower duty cuts the average power but not the peak current. The wires and supply must handle 6 A. We sized them for the 6 A TEC1-12706 we first planned to use, so they have room to spare with the 3 A module we ended up using.</p>
+<p><em>Power<br></em>One 12 V supply feeds the driver, the fan and the regulator. The regulator gives 5 V straight to the Pico's VSYS pin. There is no diode, so the regulator and USB must not power the Pico at the same time: unplug the 5 V before plugging in USB. The Pico's 3V3 pin powers the driver logic, the screen and the probe. All grounds are joined. The Peltier current flows only through the thick wires, never through the Pico.</p>
+<p><em>How to build it</em></p>
+<ul>
+<li>Check that the regulator gives 5 V before connecting it to VSYS.</li>
+<li>Wire the 12 V side, then the Pico side, following the table and Appendix C.</li>
+<li>Flash the firmware and open a serial monitor.</li>
+<li>First test: type 10, then C. The top of the Peltier should get cold. If it gets warm, type O, unplug the supply, and swap the Peltier wires.</li>
+<li>Never run it without the heatsink and fan, and never heat it without the bottle.</li>
+</ul>
+<p><strong>Hardware</strong></p>
+<div class="table"><table>
+<tr><th><strong>Part</strong></th><th><strong>Job</strong></th><th><strong>Notes</strong></th></tr>
+<tr><td>Raspberry Pi Pico 2 (RP2350) </td><td>Runs the program </td><td>3.3 V logic only</td></tr>
+<tr><td>Pololu VNH5019 motor driver </td><td>H-bridge for the Peltier </td><td>VDD from the Pico's 3.3 V. INA high means cooling. </td></tr>
+<tr><td>DFRobot FIT0797 Peltier, 40 x 40 mm </td><td>Heats or cools </td><td>Sold as 12 V, 3 A. We wanted the 6 A TEC1-12706, but the ones we had were stuck to heatsinks we could not remove, so we used this smaller one. Not the Adafruit #1330 in our parts request. </td></tr>
+<tr><td>HF100W-SF-12 supply </td><td>12 V power </td><td>Rated 8.5 A </td></tr>
+<tr><td>RECOM R-78K5.0-1.0 regulator </td><td>12 V to 5 V for the Pico </td><td>Feeds VSYS (pin 39) directly, with no diode </td></tr>
+<tr><td>Sunon EE80251S1-000U-A99 fan, 80 mm, 2-wire </td><td>Cools the heatsink </td><td>From Prof. Joseph Skovira. Wired straight to 12 V. </td></tr>
+<tr><td>HP 577493-001 heatsink </td><td>Carries heat away from the Peltier </td><td>Salvaged desktop CPU heatsink, with Arctic MX-4 paste </td></tr>
+<tr><td>DS18B20 probe </td><td>Bottle wall temperature </td><td>4.7 kΩ pull-up to 3.3 V </td></tr>
+<tr><td>Adafruit 2.2" TFT (ILI9340) </td><td>Display </td><td>Run with software SPI </td></tr>
+<tr><td>Rotary encoder </td><td>Target and mode </td><td>Uses the Pico's internal pull-ups </td></tr>
+</table></div>
+<p><strong>Wiring</strong></p>
+<div class="table"><table>
+<tr><th><strong>From</strong></th><th><strong>To</strong></th><th><strong>Notes</strong></th></tr>
+<tr><td>12 V + </td><td>Driver VIN, fan +, regulator in </td><td>Thick wire to the driver </td></tr>
+<tr><td>12 V − </td><td>Driver GND, fan −, regulator GND </td><td>Thick wire to the driver </td></tr>
+<tr><td>Driver OUTA / OUTB </td><td>Peltier </td><td>If heat and cool come out reversed, swap these two wires </td></tr>
+<tr><td>Regulator 5 V out </td><td>Pico VSYS (pin 39), with no diode </td><td>Check the 5 V output before connecting. Unplug it before using USB. </td></tr>
+<tr><td>GP0 / GP1 / GP2 </td><td>Driver INA / INB / PWM </td><td>PWM at 10 kHz </td></tr>
+<tr><td>Pico 3V3, GND </td><td>Driver VDD, logic GND </td><td>Joins logic ground to the 12 V ground </td></tr>
+<tr><td>GP4 </td><td>Nothing </td><td>Driver EN/DIAG is not wired </td></tr>
+<tr><td>GP12 / GP13 </td><td>Encoder A / B </td><td>Encoder common to GND </td></tr>
+<tr><td>GP14 </td><td>Encoder switch </td><td>Other side of the switch to GND. The code also drives GP3 low as a second return. </td></tr>
+<tr><td>GP19 / 18 / 22 / 20 / 21 / 16 </td><td>Screen SCK / MOSI / CS / DC / RST / backlight </td><td>GP17 (MISO) is wired but unused. Screen VIN to 3V3. </td></tr>
+<tr><td>GP26 </td><td>DS18B20 data </td><td>4.7 kΩ to 3V3 </td></tr>
+<tr><td>USB </td><td>Laptop </td><td>Commands and status </td></tr>
+</table></div>
+<p><strong>How the Peltier is driven</strong></p>
+<div class="table"><table>
+<tr><th><strong>INA</strong></th><th><strong>INB</strong></th><th><strong>PWM</strong></th><th><strong>Result</strong></th></tr>
+<tr><td>0</td><td>0</td><td>0</td><td>Off (at start-up and on any fault) </td></tr>
+<tr><td>1</td><td>0</td><td>duty</td><td>Cool</td></tr>
+<tr><td>0</td><td>1</td><td>duty</td><td>Heat</td></tr>
+<tr><td>1</td><td>1</td><td>any</td><td>Brake (never used) </td></tr>
+</table></div>
+<h2 id="5_software">5. Software</h2>
+<p>The firmware is one C program for the Raspberry Pi Pico 2 (RP2350), built with the Pico C SDK 2.3.1. The main file is about 1,140 lines, plus a driver for the temperature probe and a font table. The full listing is in Appendix B.</p>
+<h3 id="5_1_what_the_program_does"><strong>5.1 What the program does</strong></h3>
+<p>There is no operating system and there are no threads. The program sets up the H-bridge, USB serial, the screen and the knob, then repeats one loop every 5 ms:</p>
+<ul>
+<li>Read any characters typed over USB, and run each command when Enter is pressed.</li>
+<li>Every 20 ms, read the knob and its button.</li>
+<li>Take the next step of the temperature probe’s reading. The loop never waits for the probe.</li>
+<li>Every 100 ms, run the thermostat.</li>
+<li>Set the H-bridge direction and PWM duty.</li>
+<li>Redraw only the parts of the screen whose value changed.</li>
+<li>Every 2 s, print a status line over USB, for example: Water 75.2 F (24.0 C) | Mode OFF | Peltier off 0% | Target 68.0 F</li>
+</ul>
+<p>The knob has its own interrupt. It runs on every change of the knob’s two signal wires and decodes them with a 16-entry lookup table, so a turn counts even while the loop is drawing. One click of the knob changes the target by 1 °F.</p>
+<h3 id="5_2_how_it_decides_to_heat_cool_or_stop"><strong>5.2 How it decides to heat, cool, or stop</strong></h3>
+<p>The program keeps two things apart. The mode is what the user chose: OFF, COOL, HEAT or AUTO. The state is what the bottle is doing: STANDBY, READY, COOLING, HEATING or FAULT. The state is the large colored label on the screen.</p>
+<p>The thermostat runs 10 times a second and compares the probe reading with the target:</p>
+<ul>
+<li>If a fault is active, the state is FAULT and the Peltier is off.</li>
+<li>If the mode is OFF, the state is STANDBY.</li>
+<li>If the water is more than 0.5 °C above the target and the mode allows cooling, it cools.</li>
+<li>If the water is more than 0.5 °C below the target and the mode allows heating, it heats.</li>
+<li>Otherwise the state is READY.</li>
+</ul>
+<p>Once it starts cooling, it keeps going until the water reaches the target, not only the edge of the 0.5 °C band. This stops it switching on and off when the water sits near the target.</p>
+<p>Three pins drive the H-bridge. GP0 and GP1 set the direction of the current, and GP2 carries a 10 kHz PWM signal whose duty sets the power. Only one function, tec_apply(), touches these pins. When the direction changes, it turns the output off for 500 ms before turning it on the other way, so the bridge never reverses at full current.</p>
+<p>The typed commands H and C skip the thermostat. They run the Peltier in one direction at the chosen power, whatever the target is. We used them in the demo to show heating or cooling straight away.</p>
+<p><strong>USB commands.</strong> Open any serial monitor, type a command and press Enter:</p>
+<div class="table"><table>
+<tr><th><strong>Type</strong></th><th><strong>What it does</strong></th></tr>
+<tr><td>H or C</td><td>Heat or cool at the set power, ignoring the target</td></tr>
+<tr><td>A</td><td>Automatic: heat or cool toward the target</td></tr>
+<tr><td>O or x</td><td>Turn the Peltier off</td></tr>
+<tr><td>0 to 100</td><td>Set the power in percent (starts at 20)</td></tr>
+<tr><td>t 70 or t 21c</td><td>Set the target in °F, or in °C with a c (41 to 113 °F)</td></tr>
+<tr><td>w or s</td><td>Raise or lower the target by 1 °F</td></tr>
+<tr><td>debug</td><td>Switch between normal and debug output</td></tr>
+<tr><td>? or help</td><td>Show the status and the list of commands</td></tr>
+</table></div>
+<h3 id="5_3_the_screen"><strong>5.3 The screen</strong></h3>
+<p>The screen is an ILI9340 color display, 240 x 320 pixels. Its data wire ended up on GP18, which can’t send SPI data from the Pico’s SPI hardware, so the program sends SPI in software: for each bit it sets the data pin, then pulses the clock pin. Everything on the screen is drawn from filled rectangles and a 5 x 7 pixel font, scaled up. Text is redrawn only when its value changes, which stops flicker.</p>
+<p><strong>Pins the firmware uses:</strong></p>
+<div class="table"><table>
+<tr><th><strong>What it connects to</strong></th><th><strong>Pico pin</strong></th></tr>
+<tr><td>H-bridge INA (direction)</td><td>GP0</td></tr>
+<tr><td>H-bridge INB (direction)</td><td>GP1</td></tr>
+<tr><td>H-bridge PWM, 10 kHz</td><td>GP2</td></tr>
+<tr><td>H-bridge status (off in the code)</td><td>GP4</td></tr>
+<tr><td>Fan PWM / fan speed sense (unused, fan on 12 V)</td><td>GP6 / GP7</td></tr>
+<tr><td>Knob A / B</td><td>GP12 / GP13</td></tr>
+<tr><td>Knob push switch (also read on GP5, 8–11, 15, 27, 28)</td><td>GP14</td></tr>
+<tr><td>Screen backlight</td><td>GP16</td></tr>
+<tr><td>Screen data (MOSI)</td><td>GP18</td></tr>
+<tr><td>Screen clock (SCK)</td><td>GP19</td></tr>
+<tr><td>Screen D/C</td><td>GP20</td></tr>
+<tr><td>Screen reset</td><td>GP21</td></tr>
+<tr><td>Screen chip select</td><td>GP22</td></tr>
+<tr><td>DS18B20 data, 4.7 kΩ pull-up to 3.3 V</td><td>GP26</td></tr>
+</table></div>
+<h3 id="5_4_the_temperature_probe"><strong>5.4 The temperature probe</strong></h3>
+<p>The DS18B20 talks over 1-Wire: one data wire, where every bit is a timed low pulse. Our driver uses the datasheet timings: a 480 µs reset pulse, a 6 µs or 60 µs pulse to write a 1 or a 0, and a sample 15 µs into each read slot. Interrupts are off during each bit, so the knob interrupt can’t stretch a pulse. Every reading is checked with the sensor’s CRC, and bad readings are dropped and counted.</p>
+<p>The probe is read by a state machine: start a conversion, check on each pass whether it is done, read it, and start again. At 9-bit resolution a conversion takes about 94 ms, which gives about 10 readings a second in 0.5 °C steps.</p>
+<h3 id="5_5_parts_that_were_tricky"><strong>5.5 Parts that were tricky</strong></h3>
+<ul>
+<li><strong>Finding the screen wires.</strong> The screen’s wires had been braided together, so we couldn’t tell which was which. We wrote test commands that tried all 5,040 orders of the screen’s wires on GP16 to GP22 and asked the screen for its ID, raised one pin at a time to find the backlight, and painted the screen a different color for each possible clock pin. They showed that the backlight wire was on ground and the clock wire was not connected. After we moved those two wires, the screen worked with software SPI.</li>
+<li><strong>A chip bug in the Pico 2.</strong> Our pin test used the RP2350’s internal pull-down resistors. On this chip a pin can stay high after it was driven high, even with the pull-down on (erratum RP2350-E9). The test gave wrong answers until we drove each pin low before reading it.</li>
+<li><strong>Reliable probe readings.</strong> Early readings often failed. The fixes were the exact slot timings from the datasheet, interrupts off during each bit, and the CRC check.</li>
+<li><strong>Never waiting.</strong> A 12-bit probe reading takes 750 ms. Waiting for it would freeze the screen and miss knob turns, so the probe, the screen and the inputs are each written as short steps that the loop calls in turn.</li>
+<li><strong>The USB command parser.</strong> Reading typed commands sounds simple, but the Pico gets them one character at a time. We had to collect them into a line, handle Backspace and lines that are too long, then tell apart one-letter commands (H, C, O, A), numbers for power, and commands with a value after them like t 70 or t 21c, while rejecting anything typed wrong. Section 5.2 lists the commands.</li>
+<li><strong>The motor driver.</strong> Getting the VNH5019 to do what we wanted took longer than expected. Its datasheet wasn’t as clear as it could have been about how the direction pins and PWM work together, and since the Peltier pulls a few amps, we didn’t want to guess and risk breaking the driver or the Peltier. We first tested it with a short program of our own, then made the code turn the output off for 500 ms before every change of direction.</li>
+</ul>
+<h3 id="5_6_code_from_others"><strong>5.6 Code from others</strong></h3>
+<ul>
+<li>Raspberry Pi Pico C SDK 2.3.1 (BSD 3-Clause license): GPIO, PWM, timers and USB serial.</li>
+<li>Adafruit GFX 5 x 7 font table, in font_glcd.c (BSD license). Its copyright notice is kept at the top of the file. We copied this file from the VGA graphics library in the ECE 4760 course code, which comes from Bruce Land (Emeritus Senior Lecturer, Cornell ECE).</li>
+<li>The screen’s startup settings in tft_init() (the power, voltage and gamma register values) are the standard ones from Adafruit’s ILI9341 Arduino library (MIT license). The software SPI and the drawing code around them were written for this project. Bruce Land’s ECE 4760 TFT display library (written for the PIC32) was our reference for how to drive this screen.</li>
+<li>The 1-Wire driver (ds18b20.c) was written for this project by Morgan, with AI help, from the DS18B20 data sheet. It is not copied from a library. Its slot timings follow the Arduino OneWire library (Paul Stoffregen) and its reading checks follow the DallasTemperature library (Miles Burton).</li>
+<li><strong>The motor driver:</strong> we used no example code. Our first motor driver test (ant motor driver code.c) was written by us without AI, using our own PWM setup from Lab 3. Pololu’s pinout and schematic and ST’s VNH5019 datasheet were our references.</li>
+<li>Everything else, including the software SPI and the thermostat, was written for this project, with AI help as described in section 8.</li>
+</ul>
+<h3 id="5_7_what_did_not_work"><strong>5.7 What did not work</strong></h3>
+<ul>
+<li><strong>The knob’s push button.</strong> The switch passed a continuity test, but the program never saw a press. We made the program accept a press on any of nine input pins, and it still saw nothing. We used typed USB commands instead.</li>
+<li>The knob worked in early tests, but later only some of the time. We think the cause was mechanical, not the code. Nothing was mounted, so the Pico hung loose with all its wires soldered straight to it. Solder joints aren’t meant to carry force, and every time the wires got pulled or bent a joint could crack or come loose. A joint like that can still pass a continuity test when it’s sitting still, which fits what we saw with the button.</li>
+<li><strong>Fan control.</strong> The firmware drives a fan PWM output on GP6, but the two-wire fan is wired straight to 12 V, so that output is unused.</li>
+<li><strong>The H-bridge’s status input</strong> on GP4 is switched off in the code (TEC_USE_ENABLE_SENSE is 0) because it was never wired.</li>
+</ul>
+<h2 id="6_results">6. Results</h2>
+<h3 id="thermal_tests"><strong>Thermal tests</strong></h3>
+<p>We used a FLIR thermal camera on Dec 8. It shows surface temperature as color. Bright is hot, dark is cold.</p>
+<p><strong>Heating</strong></p>
+<div class="table"><table>
+<tr><th>What we looked at</th><th>Reading</th></tr>
+<tr><td>Peltier with no bottle on it, early in the test</td><td>241 °F (116 °C)</td></tr>
+<tr><td>Peltier with no bottle on it, after a longer time</td><td>290 °F (143 °C)</td></tr>
+<tr><td>Water in the bottle, at the center</td><td>109 °F (43 °C)</td></tr>
+<tr><td>Water in the bottle, beside the center</td><td>94 °F (35 °C)</td></tr>
+<tr><td>Water in the bottle, later in the test</td><td>91 °F (33 °C)</td></tr>
+</table></div>
+<figure><a href="images/thermal_peltier_290f.jpg"><img src="images/thermal_peltier_290f.jpg" alt="Thermal picture of a glowing square, reading 290 degrees" loading="lazy"></a></figure>
+<p><em>Heating, no bottle. The bright square is the Peltier at 290 °F.</em></p>
+<figure><a href="images/thermal_water_heating.jpg"><img src="images/thermal_water_heating.jpg" alt="Thermal picture looking into the bottle, bright in the middle, 109 degrees at the centre" loading="lazy"></a></figure>
+<p><em>Heating, looking into the bottle. The center reads 109 °F. The hottest spot, near the edge of the bottom, reads 133 °F.</em></p>
+<p><strong>Cooling</strong></p>
+<div class="table"><table>
+<tr><th>Time</th><th>Coldest point inside the bottle</th></tr>
+<tr><td>10:41 am</td><td>72 °F (22 °C)</td></tr>
+<tr><td>10:51 to 10:52 am</td><td>64 to 66 °F (18 to 19 °C)</td></tr>
+<tr><td>10:57 am</td><td>66 °F (19 °C)</td></tr>
+</table></div>
+<p>The center, right above the Peltier, was about 5 °F colder than the area around it. During cooling, the heatsink was at 104 °F (40 °C). This shows that heat was moving from the bottle to the heatsink.</p>
+<p><strong>Ice water to room temperature.</strong> We didn’t record this one, so treat it as a rough observation: a bottle about 75 % full of ice water warmed to about room temperature on the base in roughly an hour and a half.</p>
+<figure><a href="images/thermal_water_cooling.jpg"><img src="images/thermal_water_cooling.jpg" alt="Thermal picture looking into the bottle, dark in the middle, coldest point 60.7 degrees" loading="lazy"></a></figure>
+<p><em>Cooling, looking into the bottle. The dark center is the cold spot above the Peltier.</em></p>
+<figure><a href="images/thermal_heatsink_cooling.jpg"><img src="images/thermal_heatsink_cooling.jpg" alt="Thermal picture from the side, heatsink fins glowing at 104 degrees" loading="lazy"></a></figure>
+<p><em>Cooling, seen from the side. The heatsink fins are hot, at 104 °F.</em></p>
+<h3 id="accuracy"><strong>Accuracy</strong></h3>
+<ul>
+<li><strong>The thermal camera is not exact.</strong> In one cooling video, every reading jumped up by about 20 °F within one second. The bottle cannot warm that fast, so the camera was correcting itself. We left out the low readings from before the jump. The 60.7 °F in the cooling picture may also be a few degrees too low.</li>
+<li><strong>The probe is slow.</strong> It sits on the outside of the bottle, about 4 to 9 cm above the bottom. In the demo, the screen changed by less than 2 °F in about 7 minutes, even though the water felt warmer by hand.</li>
+<li><strong>Speed: the Pico was never the bottleneck. The main loop runs every 5 ms.</strong> The knob is read every 20 ms, the thermostat runs 10 times a second, and the probe gives about 10 readings a second. The screen updates with no visible flicker or lag, and knob turns are not missed because the knob has its own interrupt. What was slow was the physics. Water has a high specific heat, so the Peltier has to move a lot of energy (about 71,000 J for a full bottle, see Section 2) to change its temperature much.</li>
+<li><strong>Probe accuracy:</strong> the DS18B20 datasheet gives ±0.5 °C from −10 to +85 °C. At the 9-bit setting we use, each step is 0.5 °C.</li>
+<li><strong>Control accuracy:</strong> the thermostat starts heating or cooling when the probe reading is more than 0.5 °C from the target. Because the probe is on the outside of the bottle, the water itself can be further from the target than that.</li>
+<li><strong>How we could fix this.</strong> Putting the probe inside the bottle would read the water directly, but it’s less sanitary. A better next step is a calibration run: put probes in the water and at several spots around the outside, and see how they differ, for example a steady 2 °C drop from inside to outside. Then the program can correct the outside reading with that calibration curve, so the probe can stay outside and still be accurate.</li>
+<li><strong>Logged data:</strong> the program prints a status line over USB every 2 s, and the raw probe reading every second in debug mode. Any serial monitor can save these lines.</li>
+<li><strong>What the probe measures.</strong> The probe plug presses it against the steel wall. It reads the wall, which lags the water and is pulled toward room temperature.</li>
+<li><strong>Probe wiring.</strong> The 4.7 kΩ pull-up follows the datasheet. A bad connection fails the CRC check and shows as a SENSOR fault, not as a wrong reading.</li>
+<li><strong>Current and voltage.</strong> Neither was logged. "About 3 A at 12 V" from the demo video is rough.</li>
+<li><strong>Scope pictures.</strong> None were captured. The 10 kHz PWM and the 1-Wire timings are the values set in the code, not measured.</li>
+</ul>
+<h3 id="how_well_the_body_worked"><strong>How well the body worked</strong></h3>
+<div class="table"><table>
+<tr><th>Goal</th><th>Result</th></tr>
+<tr><td>Hold the bottle upright</td><td>Yes</td></tr>
+<tr><td>Press the bottle onto the Peltier</td><td>Yes, after flattening the bottle</td></tr>
+<tr><td>Fit the large heatsink</td><td>Yes, after cutting the shell</td></tr>
+<tr><td>Hold the screen, knob, and probe</td><td>Yes</td></tr>
+<tr><td>Hold the circuit boards</td><td>No. They sit loose outside.</td></tr>
+<tr><td>Small enough to carry</td><td>No. It needs a desk and a power supply.</td></tr>
+</table></div>
+<h3 id="safety"><strong>Safety</strong></h3>
+<ul>
+<li>The parts nearest the Peltier are ABS, which handles more heat than PLA.</li>
+<li>The Peltier is covered by the bottle and sleeve during use.</li>
+<li><strong>Known weakness:</strong> there is no hardware cut-off for high temperature, because the 60 °C switch was never mounted. Without a bottle, the Peltier can get hotter than ABS can handle. The 290 °F (143 °C) in the heating test above came from a quick test with no bottle on the Peltier. With a bottle of water on it, the water carries the heat away and the Peltier never gets near that hot.</li>
+<li><strong>Known weakness:</strong> the boards and wires are open, so they must be kept away from water.</li>
+</ul>
+<p><strong>Safety limits in the program:</strong></p>
+<ul>
+<li>The Peltier only gets power if the probe has given a good reading in the last 2 seconds.</li>
+<li>If the probe stops answering, the program raises a SENSOR fault and turns the Peltier off. The fault clears by itself when readings come back.</li>
+<li>The Peltier turns off if the probe reads 45 °C (113 °F) or more, and the target can’t be set above 45 °C. This is a scald limit.</li>
+<li>When the current direction changes, the output stays off for 500 ms first.</li>
+<li>Power set with the knob is limited to 20 %. Typed commands can go up to 100 %.</li>
+<li><strong>Limit:</strong> all of thtoese checks use the probe on the outside of the bottle. Nothing measures the Peltier or the heatsink, so the program can’t stop a bare Peltier from overheating when no bottle is in place.</li>
+<li>The VNH5019 protects itself: it shuts down if it gets too hot or its supply voltage is too high or too low, and it survives a short to ground or to the supply. That protects the driver, not an overheating Peltier. </li>
+<li>GP4 is not wired, so the Pico can't tell when the driver shuts down.</li>
+<li>There is no fuse in the 12 V line. The supply protects itself: its maker lists overload, over-voltage and short-circuit protection for this family of supplies.</li>
+<li>All the bare leads from the supply are covered with electrical tape, so there are no stray wires.</li>
+</ul>
+<h3 id="ease_of_use"><strong>Ease of use</strong></h3>
+<ul>
+<li>The bottle lifts out once the collar is removed.</li>
+<li>The screen and knob are at the front.</li>
+<li>The knob and its button worked only some of the time. We used USB commands from a laptop as the reliable control.</li>
+<li>It’s bulky. That was expected, since this was a proof of concept to see if the idea works and how long it takes to heat or cool the water, not a product. We used a big wall supply, a big computer heatsink and a simple 3D-printed stand. Now that we know it works and how much power it needs, a next version could use a smaller supply built for our needs, a heatsink sized to it, and a better contact between the bottle and the Peltier.</li>
+</ul>
+<h2 id="7_conclusions">7. Conclusions</h2>
+<h3 id="did_it_meet_our_expectations"><strong>Did it meet our expectations?</strong></h3>
+<p>Somewhat. One base can both heat and cool, and the thermal camera showed both, so it proved the idea is viable. Where it fell short was power and bulk: we thought it would be a lot smoother and more compact, and the 3 A Peltier we ended up with limited how fast it could change the water’s temperature. Heating was stronger than cooling. We did not show that it can bring a full bottle to a set temperature and hold it there. It’s far from commercially ready, but it proved the idea works, and there’s a lot of room to grow next time.</p>
+<h3 id="what_we_would_do_differently"><strong>What we would do differently</strong></h3>
+<ol>
+<li><strong>Take the time to understand the problem first, then buy the right parts for everything.</strong> A stronger Peltier from the start would have let us push more current and change the temperature faster, since power wasn’t really a limit for us.</li>
+<li><strong>Choose the heatsink first.</strong> Then design the base around it. This would have saved the cutting.</li>
+<li><strong>Measure the full bundle of wires</strong>, not one wire, before drawing the channels.</li>
+<li><strong>Hold the heatsink with screws</strong>, not only thermal paste.</li>
+<li><strong>Mount a working safety switch</strong> on the heatsink.</li>
+<li><strong>Measure the water itself</strong>, not only the outside of the bottle.</li>
+<li><strong>Make it portable.</strong> This build was a proof of concept, so it runs from a 12 V wall supply. With more engineering, such as a USB-C power bank and better insulation, it could run without the wall supply. Now that we know how much power it needs, we could also build a smaller supply sized to that.</li>
+<li><strong>Use one circuit board instead of loose wires, so it fits inside a case.</strong></li>
+<li><strong>Design the body with materials we already knew would hold up.</strong></li>
+<li><strong>Get our own thermal camera.</strong> We borrowed one from the Maker Club, but someone lost it, so we couldn’t keep testing with it.</li>
+<li><strong>Use more temperature probes in different spots around the bottle.</strong></li>
+<li><strong>Try water cooling instead of a fan.</strong> Water has a high specific heat and is easy to dump heat into, and it would be quieter than a fan, though heavier. A future version could even use a swappable cartridge of cool water: when it gets too warm, you swap in a fresh one.</li>
+</ol>
+<h3 id="standards"><strong>Standards</strong></h3>
+<ul>
+<li><strong>USB:</strong> the Pico shows up as a standard USB serial device (CDC class), so any serial monitor can talk to it without installing a driver.</li>
+<li><strong>SPI:</strong> the screen uses SPI mode 0, most significant bit first, as the ILI9340 datasheet requires. Our software SPI sets the data bit while the clock is low and the screen reads it on the rising edge.</li>
+<li><strong>1-Wire:</strong> the probe driver follows the reset, write and read slot timings and the CRC-8 check in the DS18B20 datasheet.</li>
+<li><strong>UF2:</strong> the built firmware uses the UF2 file format, so the Pico can be programmed by dragging one file onto it.</li>
+<li><strong>Logic levels:</strong> everything connected to the Pico runs at 3.3 V. The VNH5019 counts anything above 2.1 V as high, so it takes the Pico's outputs directly. No 5 V or 12 V touches a Pico pin.</li>
+<li><strong>Low voltage:</strong> only the bought supply uses mains power. Everything we wired runs at 12 V or less. We did not test the unit against any product safety standard, and it isn’t safe enough for consumers as is. But every part was used within its electrical ratings: the regulator turns 12 V into 5 V as designed, the motor driver (rated for 12 A) carries about 3 A, the supply is rated for 8.5 A, and the Peltier runs at 12 V, under its 15.5 V maximum.</li>
+</ul>
+<h3 id="intellectual_property"><strong>Intellectual property</strong></h3>
+<p><strong>Body:</strong> we drew the printed parts ourselves from our own measurements. We did not copy a design from a website or another product, at least not knowingly. Digging deeper later, we found that others had built similar things (see Section 2), but they put the Peltier in a different spot and cooled it a different way. The bottle, heatsink, fan, and Peltier are normal bought parts.</p>
+<p><strong>Code:</strong> we reused code from three places under their licenses: the Raspberry Pi Pico C SDK (BSD 3-Clause), Adafruit’s 5 x 7 font table (BSD), whose copyright notice we kept in the file, and the screen startup register values from Adafruit’s ILI9341 library (MIT). We used no public-domain code. The 1-Wire driver, the software SPI screen driver and the control program were written for this project. The 1-Wire driver follows the timings of the Arduino OneWire library (LGPL). The Arduino logger we used for bench tests uses the OneWire library by Paul Stoffregen and the DallasTemperature library by Miles Burton directly.</p>
+<p><strong>Reverse engineering:</strong> none. We traced our own braided wires with test code to find which wire went to which pin, but we did not take apart or copy any product. The used HP heatsink was only measured so the base would fit it.</p>
+<p><strong>Non-disclosure agreements:</strong> none. Every part was bought or borrowed, and none came with an NDA.</p>
+<p><strong>Patents:</strong> we do not plan to file. Bottles and stands that heat and cool with a Peltier are already patented and built (see Section 2), and our demo video is public, so our design is not new enough to patent. A patent needs something new that someone in the field wouldn’t think of, and a Peltier drink cooler isn’t that: Technology Connections even shows a Peltier car mug cooler in their video on thermoelectric cooling. Honestly, part of the fun is that it’s not patentable. We’re sharing this project so others can build on it, make it sleeker, and get a good idea of the temperatures and times to expect.</p>
+<h2 id="8_use_of_ai">8. Use of AI</h2>
+<p><strong>CAD, 3D printing, and this page (Morgan):</strong></p>
+<div class="table"><table>
+<tr><th>Task</th><th>What AI did</th><th>What we did</th></tr>
+<tr><td>v1 body</td><td>Nothing, designed by hand</td><td>Luke drew it in Autodesk Fusion</td></tr>
+<tr><td>v2, v3, and v4 parts</td><td>Claude (by Anthropic) drew the 3D models in the SolidCraft CAD program</td><td>Measured the real parts, set the requirements, checked and corrected the models, and chose what to print</td></tr>
+<tr><td>v5 shell (not used)</td><td>An AI-written script drew it</td><td>A teammate directed it</td></tr>
+<tr><td>Final changes to the shell</td><td>Nothing</td><td>Cut and fitted everything by hand</td></tr>
+<tr><td>CAD pictures</td><td>Claude made them from our CAD files</td><td>Checked them against the real unit</td></tr>
+<tr><td>Cooling estimates</td><td>Claude did the calculations</td><td>Used them to understand the heatsink problem</td></tr>
+<tr><td>This page</td><td>Claude wrote the first draft from our notes, photos, and files</td><td>Gave the facts, then checked and edited the text</td></tr>
+</table></div>
+<p><strong>Software (Antranig):</strong></p>
+<ul>
+<li><strong>Tool:</strong> Claude Code, by Anthropic.</li>
+<li><strong>How we used it overall.</strong> We used AI a lot, almost only for the code, plus checking our physics and helping us pick parts. We wrote the very first motor driver test ourselves without AI (ant motor driver code.c). After that, to test faster, we used AI for most of the code. It also checked that our physics made sense, and helped us choose parts that could handle our current and voltage: which Peltier module, which buck converter, which motor driver, and which plastics to print. The original idea, the concept and the direction were the team’s, and a lot of the nitty-gritty technical design was done with AI’s help.</li>
+<li><strong>What helped the most.</strong> The pin-finder test commands. Our screen wires were braided and we couldn’t tell which was which. The AI wrote a loop that tried every pin in turn and told us which wire was which. We wouldn’t have known how to do that anywhere near as fast on our own.</li>
+<li><strong>What it wrote first versions of: the software SPI</strong> screen driver, the test commands that traced the screen wires, the button check on spare pins, the USB command parser (H, C, O, A, power, and t for the target), the normal and debug serial output, and the code guide.</li>
+<li><strong>What else it did:</strong> built and flashed the firmware, read the serial output during bench tests, and helped find the wiring faults described in 5.5.</li>
+<li><strong>How we checked it:</strong> every change was built with no compiler warnings, flashed to the Pico, and tried on the hardware over USB before we kept it. For example, we typed each form of the t command (t 70, t 21c, out-of-range values and badly typed values),re ad back the result, and touched the piezo to see if it got hotter or colder.</li>
+<li><strong>Where it was wrong: </strong><em>The screen wiring.</em> After we traced the braided screen wires, the AI told us to move the backlight wire to GP22, because that is where the original code put it. We pointed out that GP22 was already the screen’s chip-select line on our board. The AI had trusted the old pin list in the code over what we had measured. We changed the code to use the pins we traced (software SPI, backlight on GP16 driven high), and the screen worked.</li>
+<li><em>Peltier power.</em> The AI first said that above 60 to 70 % of rated current the Peltier’s own heating beats its cooling, so we should cool at 20 to 40 % PWM. When we asked it to double-check, it found that was wrong: cooling keeps rising with current up to the module’s maximum, and with PWM a lower duty just scales the cooling down. The real limit is how much heat the heatsink can get rid of.</li>
+<li><strong>Marking:</strong> every block of AI-written code in the firmware sits between BEGIN AI GENERATED CODE and END AI GENERATED CODE comments with a timestamp, as our team agreed.</li>
+<li><strong>This report:</strong> AI (Claude) was also used to help format this HTML page and to write some of the wording in this report. We gave it the facts, then checked and edited the text.</li>
+</ul>
+<p><strong>Luke (electronics AI usage)</strong></p>
+<ul>
+<li><strong>Tool:</strong> Claude Code, by Anthropic.</li>
+<li>Helped debug and map soldering lines.</li>
+</ul>
+<h2 id="appendix_a_permissions">Appendix A. Permissions</h2>
+<p>Report:</p>
+<ul>
+<li>"The group approves this report for inclusion on the course website."</li>
+</ul>
+<p>Video:</p>
+<ul>
+<li>"The group approves the video for inclusion on the course youtube channel."</li>
+</ul>
+<h2 id="appendix_b_code">Appendix B. Code</h2>
+<p>The firmware is in the code folder of this report. The files are:</p>
+<ul>
+<li><strong>bottle_ui.c: the whole program. Peltier control, thermostat, screen, knob, probe loop and USB commands (about 1,210 lines).</strong></li>
+<li><strong>ds18b20.c and ds18b20.h:</strong> the 1-Wire driver for the temperature probe (about 240 lines, written by Morgan with AI help).</li>
+<li><strong>font_glcd.c:</strong> Adafruit’s 5 x 7 font table, under its BSD license.</li>
+<li><strong>CMakeLists.txt and pico_sdk_import.cmake:</strong> build files for the Pico SDK.</li>
+<li><strong>CODE_GUIDE.md:</strong> a section-by-section guide to how the code is organized.</li>
+<li><strong>pwm_combined_with_bottle_ui.uf2:</strong> the built firmware. Hold BOOTSEL while plugging in the Pico, then drag this file onto it.</li>
+</ul>
+<p>To build from source with Pico SDK 2.3.1: cmake -S . -B build -G Ninja -DPICO_BOARD=pico2, then ninja -C build. The current code builds with no errors and no warnings. The team’s GitHub repository holds the same files, but it is private.</p>
+<p><strong>Program listing.</strong> Below is the full code we wrote: bottle_ui.c, then the probe driver. Adafruit’s font table (font_glcd.c) and the build files are in the code folder only.</p>
+<h3 id="bottle_ui_c">bottle_ui.c</h3>
+<pre class="code">/* BEGIN AI GENERATED CODE (2026-11-12 to 2026-12-08): this whole file was written with AI help (Claude).
+ * Comments that start with /// were written by us (the team). Comments with // or slash-star were written by AI. */
+/*
+ * Smart Thermal Water Bottle - UI front end with a LIVE DS18B20 water-temperature sensor.
+ * Pico 2 (RP2350) + ILI9340C 240x320 SPI TFT + rotary encoder + DS18B20 on 1-Wire.
+ *
+ * The TEC starts off. Turn for target, click for mode, or hold five seconds to edit PWM.
+ * USB line commands are available for manual bench control.
+ * Cooling uses INA high for the current wiring. Heating uses the opposite output polarity.
+ *
+ * Wiring (as built, Dec 8):
+ *   H-bridge: GP0 INA, GP1 INB, GP2 PWM (10 kHz); GP4 status input (unused, TEC_USE_ENABLE_SENSE 0)
+ *   Display : GP19 SCK, GP18 MOSI, GP22 CS, GP20 D/C, GP21 RESET, GP16 backlight (high = on);
+ *             GP17 MISO is wired but unused (software SPI)
+ *   Encoder : GP12 A, GP13 B, GP14 switch (internal pull-ups, switch to GND; GP3 driven low as a spare return)
+ *   DS18B20 : GP26 = DQ with a 4.7 k resistor to 3.3 V; VDD = 3.3 V; GND = GND
+ *   Fan     : wired straight to 12 V; GP6 PWM and GP7 tach are unused
+ *
+ * MODES (what the user picks):   OFF | AUTO | COOL | HEAT
+ * STATES (what the bottle is doing): STANDBY | READY | COOLING | HEATING | FAULT
+ *
+ * INPUTS - the UI only knows four events, so any hardware can feed them:
+ *   rotate up / rotate down : target temperature +/- 1 F          (41 .. 113 F)
+ *   short press             : cycle AUTO -&gt; COOL -&gt; HEAT; in FAULT it acknowledges
+ *   long press              : ON / OFF (OFF = standby)
+ * Serial (USB) keys:
+ *   C cooling, H heating, 0-100 duty, x stop, ? status. Send each command with Enter.
+ *   w/s target up/down   m short press   o long press   f inject a fault (UI test)
+ *   b cycle sensor resolution 9/10/11/12 bit   r re-detect the sensor
+ */
+/*
+ * TABLE OF CONTENTS (line numbers)
+ *      1 -   65  Header comment and #includes
+ *     66 -   93  H-bridge and fan pins, fan PWM setup
+ *     94 -  168  Peltier (TEC) driver: tec_init, tec_set_duty, tec_apply
+ *    169 -  171  Temperature probe pin
+ *    172 -  251  Screen driver: software SPI, tft_init
+ *    252 -  332  Graphics: rectangles, text, font
+ *    333 -  370  Modes, states and settings (variables)
+ *    371 -  392  Knob and button events: ev_rotate, ev_press, ev_long
+ *    393 -  437  Temperature probe reading: sensor_poll
+ *    438 -  463  Thermostat: model_step (heat / cool / stop)
+ *    464 -  592  Screen layout: ui_static, ui_draw
+ *    593 -  733  Rotary encoder (knob) and push button
+ *    734 -  788  Peltier control and safety: tec_can_run, tec_poll
+ *    789 -  992  Pin-finder test commands: scan, scan2, sckscan, btn
+ *    993 - 1156  USB serial commands: handle_serial_line
+ *   1157 - 1209  main(): setup and the 5 ms loop
+ */
+
+#include &lt;stdio.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdbool.h&gt;
+#include &lt;string.h&gt;
+#include &lt;math.h&gt;
+#include &lt;stdlib.h&gt;
+#include "pico/stdlib.h"
+#include "hardware/spi.h"
+#include "hardware/gpio.h"
+#include "hardware/clocks.h"
+#include "hardware/pwm.h"
+#include "hardware/sync.h"
+
+#include "font_glcd.c"      /* 5x7 font: static const unsigned char font[256*5] */
+#include "ds18b20.h"
+/// Motor Driver/H-Bridge pins
+#define PIN_TEC_INA     0
+#define PIN_TEC_INB     1
+#define PIN_TEC_PWM     2
+#define PIN_ENABLE_OK   4 
+#define TEC_USE_ENABLE_SENSE 0  /* Set to 1 when ENA/ENB sense is wired to GP4. */
+///^^Legacy code if we wanted to allow for current sensing to see how much current is being used 
+
+#define PIN_FAN_PWM     6  /* Unused: the 2-wire fan is wired straight to 12 V (a fan buffer was planned but not built). */
+#define PIN_FAN_TACH    7
+#define FAN_PWM_HZ 25000 ///How fast the PWM signal is updated (so a duty cycle of 50%, will be checking 1/FAN_PWM_HZ second to update when to change the pulse)
+///The higher the FAN_PWM_HZ, the 'smoother' the movement will feel, however for fan without resistance that already moves so fast this will not make a difference. 
+///^ Legacy code, for use if fan is compatabile with PWM for speed control and want to measure the RPM of the fan 
+
+
+//Sets up the PWM for the fan on GP6 at 25 kHz, duty cycle is at 100% so the fan just runs full speed the whole time
+static void fan_init(void) {
+    uint fan_slice = pwm_gpio_to_slice_num(PIN_FAN_PWM); /// Find out which PWM slice is connected to the fan pin (it's slice 3, channel A for GP6, as from the datasheet)
+    uint fan_channel = pwm_gpio_to_channel(PIN_FAN_PWM);
+    uint fan_period = clock_get_hz(clk_sys) / FAN_PWM_HZ;
+    pwm_set_wrap(fan_slice, fan_period - 1); /// This section configures the period of the PWM signals pt 1
+    pwm_set_clkdiv(fan_slice, 1.0f); /// This section configures the period of the PWM signals pt 2 &amp; //clockdivide: Can't exceed 256 (8 bits)
+    pwm_set_chan_level(fan_slice, fan_channel, fan_period); /// This sets duty cycle
+    gpio_set_function(PIN_FAN_PWM, GPIO_FUNC_PWM); 
+    pwm_set_enabled(fan_slice, true);
+}
+
+
+///Set the PWM Freq of the motor driver itself
+#define TEC_PWM_HZ 10000
+#define TEC_CHANGEOVER_MS 500 ///Time needed to not break the motor driver from switching directions too fast from 12v to -12v, and to protect the Peltier from flipping straight from hot to cold
+typedef enum { TEC_OFF, TEC_A, TEC_B } TecDirection;
+#define TEC_COOLING TEC_A ///Two different configurations (which pin is high or low on the motor driver)
+#define TEC_HEATING TEC_B
+
+static TecDirection tec_direction; ///static so only this file can see it, and it keeps its value between calls (it changes every time the Peltier switches direction)
+static absolute_time_t tec_resume_at, tec_setting_since; 
+
+//Gives back a mask with a 1 in the spot for each direction pin on the H-bridge (GP0 = INA, GP1 = INB)
+//Used with gpio_put_masked() so both pins change at the same time and can never both be high (that would brake the motor driver)
+static uint32_t tec_direction_mask(void) {
+    return (1u &lt;&lt; PIN_TEC_INA) | (1u &lt;&lt; PIN_TEC_INB);
+}
+
+static uint tec_slice, tec_channel, tec_period, tec_duty;
+
+//Sets the peltier power in percent (0-100) by changing the PWM level on GP2, and saves the time this setting started
+static void tec_set_duty(uint duty) {
+    pwm_set_chan_level(tec_slice, tec_channel, tec_period * duty / 100); ///Same as previous duty cycle code for fan, but used for motor driver
+    tec_duty = duty;
+    tec_setting_since = get_absolute_time();
+}
+
+//Sets up the motor driver when the Pico boots (both direction pins as outputs and low so it's off, then 10 kHz PWM on GP2 at 0%)
+static void tec_init(void) {
+    const uint32_t directions = tec_direction_mask();
+    gpio_init_mask(directions);
+    gpio_put_masked(directions, 0); ///Turn them all off (both direction pins low)
+    gpio_set_dir_out_masked(directions); ///Make them outputs so we can drive them
+    gpio_init(PIN_ENABLE_OK);  // Shared diagnostic line, input only.
+    gpio_init(PIN_FAN_TACH);   // Tach wire shown in the diagram.
+    ///Same as shown before for PWM, this time for the motor driver
+    tec_slice = pwm_gpio_to_slice_num(PIN_TEC_PWM);
+    tec_channel = pwm_gpio_to_channel(PIN_TEC_PWM);
+    tec_period = clock_get_hz(clk_sys) / TEC_PWM_HZ;
+    pwm_set_wrap(tec_slice, tec_period - 1);
+    pwm_set_clkdiv(tec_slice, 1.0f);
+    tec_set_duty(0);
+    gpio_set_function(PIN_TEC_PWM, GPIO_FUNC_PWM);
+    pwm_set_enabled(tec_slice, true);
+}
+
+static void tec_apply(TecDirection direction, uint duty) { ///function used to send the updated setting to the motor driver
+    if (tec_direction != TEC_OFF &amp;&amp; (direction != tec_direction || duty == 0)) { ///make sure it's not off (so if duty cycle is set high without a direction specified it does not randomly go cold or hot)
+        tec_set_duty(0); 
+        gpio_put_masked(tec_direction_mask(), 0);
+        tec_direction = TEC_OFF;
+        tec_resume_at = make_timeout_time_ms(TEC_CHANGEOVER_MS);
+    }
+    if (direction == TEC_OFF || duty == 0 || !time_reached(tec_resume_at)) return;
+
+    if (direction != tec_direction) {
+        uint pin = direction == TEC_A ? PIN_TEC_INA : PIN_TEC_INB;
+        gpio_put_masked(tec_direction_mask(), 1u &lt;&lt; pin);
+        tec_direction = direction;
+    }
+    if (duty != tec_duty) tec_set_duty(duty);
+}
+
+//How many seconds the peltier has been on at this power (0 if it's off)
+static uint32_t tec_elapsed_seconds(void) {
+    if (!tec_duty) return 0;
+    return (uint32_t)(absolute_time_diff_us(tec_setting_since, get_absolute_time()) / 1000000);
+}
+
+//Prints the peltier power, PWM counts and how long it's been at this setting to the serial monitor
+static void tec_print_status(void) {
+    printf("PWM command: %u%% (%u/%u counts at %d Hz), %lu s at this setting, ENABLE_OK GP%d: %s\r\n",
+           tec_duty, tec_period * tec_duty / 100, tec_period, TEC_PWM_HZ,
+           (unsigned long)tec_elapsed_seconds(), PIN_ENABLE_OK, !TEC_USE_ENABLE_SENSE ? "not monitored" :
+           gpio_get(PIN_ENABLE_OK) ? "high" : "low");
+}
+
+#define PIN_DS 26                 /* DS18B20 DQ line, 4.7k pull-up to 3.3 V */
+#define SENSOR_BITS_DEFAULT 9     /* 9-bit = fastest (94 ms, ~10 reads/s, 0.5 C steps). 12-bit = 750 ms, 0.0625 C. Key 'b' cycles. */
+
+/* ======================= display pins and driver ======================= */
+/* BEGIN AI GENERATED CODE (2026-12-08 04:00): pins changed to match the hand-traced braided wiring.
+ * Original: MISO 16, CS 17, SCK 18, MOSI 19, DC 20, RST 21, LED 22 on hardware spi0.
+ * Now: MOSI GP18, MISO GP17 (unused), CS GP22, DC GP20, RST GP21, SCK GP19 (new wire), backlight LED GP16.
+ * MOSI on GP18 is not a hardware-SPI TX pin, so the display is driven by software (bit-banged) SPI.
+ * SCK is GP19 (confirmed Dec 8). It stays a variable so "sck N" or "sckscan" can change it if the wiring moves. */
+#define PIN_MOSI  18
+#define PIN_CS    22
+#define PIN_DC    20
+#define PIN_RST   21
+#define PIN_LED   16                /* backlight: high = on */
+static uint tft_sck = 19;                 /* best guess until "sckscan" says otherwise */
+#define TFT_W 240
+#define TFT_H 320
+
+static inline void cs_low(void)  { gpio_put(PIN_CS, 0); }
+static inline void cs_high(void) { gpio_put(PIN_CS, 1); }
+static inline void dc_cmd(void)  { gpio_put(PIN_DC, 0); }
+static inline void dc_data(void) { gpio_put(PIN_DC, 1); }
+
+/* SPI mode 0, MSB first, roughly 10 MHz. */
+static void tft_write(const uint8_t *b, size_t n) {
+    const uint32_t sck = 1u &lt;&lt; tft_sck, mosi = 1u &lt;&lt; PIN_MOSI;
+    for (size_t i = 0; i &lt; n; i++) {
+        uint8_t v = b[i];
+        for (int k = 0; k &lt; 8; k++) {
+            if (v &amp; 0x80) sio_hw-&gt;gpio_set = mosi; else sio_hw-&gt;gpio_clr = mosi;
+            busy_wait_at_least_cycles(4);
+            sio_hw-&gt;gpio_set = sck;
+            busy_wait_at_least_cycles(4);
+            sio_hw-&gt;gpio_clr = sck;
+            v &lt;&lt;= 1;
+        }
+    }
+}
+
+static void tft_cmd(uint8_t cmd) { dc_cmd(); cs_low(); tft_write(&amp;cmd, 1); cs_high(); }
+static void tft_data(const uint8_t *b, size_t n) { dc_data(); cs_low(); tft_write(b, n); cs_high(); }
+/* END AI GENERATED CODE */
+static void tft_cmd_data(uint8_t cmd, const uint8_t *b, size_t n) { tft_cmd(cmd); if (n) tft_data(b, n); }
+
+//Resets the ILI9341 screen and sends all its startup settings (power, gamma, color format, rotation), then turns it on
+//The startup register values are the same as the Adafruit ILI9341 library (MIT license)
+static void tft_init(void) {
+    /* BEGIN AI GENERATED CODE (2026-12-08 04:00): software SPI pin setup */
+    const uint outs[] = {tft_sck, PIN_MOSI, PIN_CS, PIN_DC, PIN_RST};
+    for (int i = 0; i &lt; 5; i++) { gpio_init(outs[i]); gpio_set_dir(outs[i], GPIO_OUT); gpio_put(outs[i], 0); }
+    gpio_put(PIN_CS, 1); gpio_put(PIN_DC, 1); gpio_put(PIN_RST, 1);
+    gpio_init(PIN_LED); gpio_set_dir(PIN_LED, GPIO_OUT); gpio_put(PIN_LED, 1);   /* backlight on */
+    /* END AI GENERATED CODE */
+
+    gpio_put(PIN_RST, 1); sleep_ms(5);
+    gpio_put(PIN_RST, 0); sleep_ms(20);
+    gpio_put(PIN_RST, 1); sleep_ms(150);
+
+    tft_cmd_data(0xEF, (uint8_t[]){0x03, 0x80, 0x02}, 3);
+    tft_cmd_data(0xCF, (uint8_t[]){0x00, 0xC1, 0x30}, 3);
+    tft_cmd_data(0xED, (uint8_t[]){0x64, 0x03, 0x12, 0x81}, 4);
+    tft_cmd_data(0xE8, (uint8_t[]){0x85, 0x00, 0x78}, 3);
+    tft_cmd_data(0xCB, (uint8_t[]){0x39, 0x2C, 0x00, 0x34, 0x02}, 5);
+    tft_cmd_data(0xF7, (uint8_t[]){0x20}, 1);
+    tft_cmd_data(0xEA, (uint8_t[]){0x00, 0x00}, 2);
+    tft_cmd_data(0xC0, (uint8_t[]){0x23}, 1);
+    tft_cmd_data(0xC1, (uint8_t[]){0x10}, 1);
+    tft_cmd_data(0xC5, (uint8_t[]){0x3E, 0x28}, 2);
+    tft_cmd_data(0xC7, (uint8_t[]){0x86}, 1);
+    tft_cmd_data(0x36, (uint8_t[]){0x48}, 1);          /* portrait, BGR */
+    tft_cmd_data(0x3A, (uint8_t[]){0x55}, 1);          /* RGB565 */
+    tft_cmd_data(0xB1, (uint8_t[]){0x00, 0x18}, 2);
+    tft_cmd_data(0xB6, (uint8_t[]){0x08, 0x82, 0x27}, 3);
+    tft_cmd_data(0xF2, (uint8_t[]){0x00}, 1);
+    tft_cmd_data(0x26, (uint8_t[]){0x01}, 1);
+    tft_cmd_data(0xE0, (uint8_t[]){0x0F, 0x31, 0x2B, 0x0C, 0x0E, 0x08, 0x4E, 0xF1,
+                                   0x37, 0x07, 0x10, 0x03, 0x0E, 0x09, 0x00}, 15);
+    tft_cmd_data(0xE1, (uint8_t[]){0x00, 0x0E, 0x14, 0x03, 0x11, 0x07, 0x31, 0xC1,
+                                   0x48, 0x08, 0x0F, 0x0C, 0x31, 0x36, 0x0F}, 15);
+    tft_cmd(0x11); sleep_ms(120);
+    tft_cmd(0x29); sleep_ms(20);
+}
+
+/* ==== tiny graphics layer. Font table (font_glcd.c) copied from the ECE 4760 course VGA library by Bruce Land; originally Adafruit GFX ==== */
+#define RGB(r,g,b) ((uint16_t)((((r)&amp;0xF8)&lt;&lt;8)|(((g)&amp;0xFC)&lt;&lt;3)|((b)&gt;&gt;3)))
+#define C_BG    RGB(8,10,16)
+#define C_PANEL RGB(30,34,48)
+#define C_TEXT  RGB(255,255,255)
+#define C_DIM   RGB(140,148,165)
+#define C_COOL  RGB(40,140,255)
+#define C_HEAT  RGB(255,120,30)
+#define C_OK    RGB(40,200,90)
+#define C_OFF   RGB(90,96,110)
+#define C_FAULT RGB(230,30,40)
+#define C_WARN  RGB(255,200,40)
+#define C_BLACK RGB(0,0,0)
+
+//Tells the screen which box the next pixels go in (columns with 0x2A, rows with 0x2B), then starts writing pixels (0x2C)
+static void tft_set_window(int x0, int y0, int x1, int y1) {
+    tft_cmd_data(0x2A, (uint8_t[]){x0 &gt;&gt; 8, x0 &amp; 0xFF, x1 &gt;&gt; 8, x1 &amp; 0xFF}, 4);
+    tft_cmd_data(0x2B, (uint8_t[]){y0 &gt;&gt; 8, y0 &amp; 0xFF, y1 &gt;&gt; 8, y1 &amp; 0xFF}, 4);
+    tft_cmd(0x2C);
+}
+
+//Fills a rectangle with one color (cuts it off at the screen edges first). Every shape and text box on the screen uses this
+static void fill_rect(int x, int y, int w, int h, uint16_t c) {
+    if (x &lt; 0) { w += x; x = 0; }
+    if (y &lt; 0) { h += y; y = 0; }
+    if (x + w &gt; TFT_W) w = TFT_W - x;
+    if (y + h &gt; TFT_H) h = TFT_H - y;
+    if (w &lt;= 0 || h &lt;= 0) return;
+    tft_set_window(x, y, x + w - 1, y + h - 1);
+    static uint8_t line[TFT_W * 2];
+    for (int i = 0; i &lt; w; i++) { line[2*i] = c &gt;&gt; 8; line[2*i+1] = c &amp; 0xFF; }
+    dc_data(); cs_low();
+    for (int r = 0; r &lt; h; r++) tft_write(line, w * 2);
+    cs_high();
+}
+
+/* one character, integer scale 1..6, drawn with its own background (no flicker) */
+static void draw_char(int x, int y, char ch, int s, uint16_t fg, uint16_t bg) {
+    static uint8_t buf[36 * 48 * 2];
+    int w = 6 * s, h = 8 * s;
+    if (x &lt; 0 || y &lt; 0 || x + w &gt; TFT_W || y + h &gt; TFT_H) return;
+    const unsigned char *g = &amp;font[(unsigned char)ch * 5];
+    int n = 0;
+    for (int py = 0; py &lt; h; py++) {
+        int row = py / s;
+        for (int px = 0; px &lt; w; px++) {
+            int col = px / s;
+            bool on = (col &lt; 5) &amp;&amp; ((g[col] &gt;&gt; row) &amp; 1);
+            uint16_t c = on ? fg : bg;
+            buf[n++] = c &gt;&gt; 8; buf[n++] = c &amp; 0xFF;
+        }
+    }
+    tft_set_window(x, y, x + w - 1, y + h - 1);
+    tft_data(buf, n);
+}
+
+//Draws text one letter at a time (each letter is 6 pixels wide times the scale), gives back the x where it ended
+static int draw_text(int x, int y, const char *s, int sc, uint16_t fg, uint16_t bg) {
+    for (; *s; s++, x += 6 * sc) draw_char(x, y, *s, sc, fg, bg);
+    return x;
+}
+static int text_w(const char *s, int sc) { return (int)strlen(s) * 6 * sc; }
+
+/* small degree ring */
+static void draw_degree(int x, int y, int size, int t, uint16_t fg, uint16_t bg) {
+    fill_rect(x, y, size, size, bg);
+    fill_rect(x + t, y, size - 2*t, t, fg);
+    fill_rect(x + t, y + size - t, size - 2*t, t, fg);
+    fill_rect(x, y + t, t, size - 2*t, fg);
+    fill_rect(x + size - t, y + t, t, size - 2*t, fg);
+}
+
+/* text that only redraws when its content or colours change */
+typedef struct { char s[24]; uint16_t fg, bg; } TextCache;
+//Same as draw_text, but doesn't redraw if the text and colors didn't change from last time (so the screen doesn't flicker)
+static void put_text(TextCache *c, int x, int y, const char *s, int sc, uint16_t fg, uint16_t bg) {
+    if (!strcmp(c-&gt;s, s) &amp;&amp; c-&gt;fg == fg &amp;&amp; c-&gt;bg == bg) return;
+    draw_text(x, y, s, sc, fg, bg);
+    strncpy(c-&gt;s, s, sizeof c-&gt;s - 1); c-&gt;s[sizeof c-&gt;s - 1] = 0; c-&gt;fg = fg; c-&gt;bg = bg;
+}
+
+/* ======================= bottle model + real sensor ======================= */
+typedef enum { M_OFF, M_AUTO, M_COOL, M_HEAT } UiMode;
+typedef enum { S_OFF, S_READY, S_COOLING, S_HEATING, S_FAULT } UiState;
+typedef enum { F_NONE, F_HOT, F_SENSOR, F_FAN } Fault;
+static const char *MODE_NAME[]  = {"OFF", "AUTO", "COOL", "HEAT"};
+static const char *STATE_NAME[] = {"STANDBY", "READY", "COOLING", "HEATING", "FAULT"};
+static const char *FAULT_NAME[] = {"", "HOT SIDE", "SENSOR", "FAN"};
+
+#define TARGET_MIN  5.0f
+#define TARGET_MAX  45.0f      /* conservative heating limit (scald protection) */
+#define TARGET_STEP (5.0f / 9.0f)   /* one click = 1 degree F, expressed in C */
+#define HYST_C      0.5f       /* +/- band around the target counted as READY */
+
+static UiMode  mode = M_OFF, last_mode = M_AUTO;
+#define TEC_DUTY_STEP 5
+#define TEC_ENCODER_MAX_DUTY 20
+static uint encoder_duty_setting = TEC_DUTY_STEP, encoder_duty;
+static bool encoder_edit_pwm;
+static bool serial_override;
+/* BEGIN AI GENERATED CODE (2026-12-08 05:00): presentation settings */
+static bool debug_mode = false;      /* "debug" toggles: raw sensor line, every encoder click, every button edge */
+static uint serial_power = 20;       /* % power used by the H / C commands; type a number to change it */
+/* END AI GENERATED CODE */
+static uint requested_duty;
+static TecDirection requested_direction;
+static UiState state = S_OFF;
+static Fault   fault = F_NONE, fault_inject = F_NONE;
+static float   target_c = 16.0f;            /* all control maths is in Celsius */
+static float   water_c = 0.0f;              /* REAL temperature from the DS18B20 */
+
+/* ---- DS18B20 sensor state ---- */
+static bool     sensor_ok = false;
+static int      sensor_bits = SENSOR_BITS_DEFAULT;
+static volatile bool sn_reconfig = false;
+static int16_t  sn_raw = 0;
+static uint32_t sn_reads = 0, sn_errors = 0, sn_last_ok_ms = 0;
+static float    sn_hz = 0.0f;
+
+//When the knob is turned (or w/s typed), moves the target temp up or down one step and keeps it between the min and max
+static void ev_rotate(int dir) {
+    if (fault) return;
+    target_c += dir * TARGET_STEP;
+    if (target_c &lt; TARGET_MIN) target_c = TARGET_MIN;
+    if (target_c &gt; TARGET_MAX) target_c = TARGET_MAX;
+}
+//Clears the fault once the user acknowledges it
+static void fault_ack(void) { fault = F_NONE; fault_inject = F_NONE; }
+//Short press (or m typed) clears a fault if there is one, if not it goes to the next mode (AUTO -&gt; COOL -&gt; HEAT -&gt; AUTO)
+static void ev_press(void) {
+    if (fault) { fault_ack(); return; }
+    if (mode == M_OFF) return;
+    mode = (mode == M_AUTO) ? M_COOL : (mode == M_COOL) ? M_HEAT : M_AUTO;
+    last_mode = mode;
+}
+//Long press (or o typed) turns everything off, or back on in whatever mode it was in before
+static void ev_long(void) {
+    if (mode == M_OFF) mode = last_mode;
+    else { last_mode = mode; mode = M_OFF; }
+}
+
+/* ---- read the DS18B20 as fast as it converts: start, poll for done, read, start again ---- */
+static void sensor_poll(void) {
+    static enum { SN_INIT, SN_START, SN_WAIT } st = SN_INIT;
+    static uint32_t t_retry = 0;
+    static bool first = true;
+    uint32_t now = to_ms_since_boot(get_absolute_time());
+
+    if (sn_reconfig) { sn_reconfig = false; st = SN_INIT; t_retry = 0; }
+
+    switch (st) {
+    case SN_INIT:
+        if (now &lt; t_retry) break;
+        if (ds18b20_init(PIN_DS) &amp;&amp; ds18b20_set_resolution(sensor_bits)) {
+            const uint8_t *r = ds18b20_rom();
+            printf("DS18B20 found, ROM %02X%02X%02X%02X%02X%02X%02X%02X, %d-bit, %s power\r\n",
+                   r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], sensor_bits,
+                   ds18b20_parasite() ? "parasite" : "external");
+            first = true;
+            st = SN_START;
+        } else {
+            t_retry = now + 1000;           /* no sensor: try again in a second */
+        }
+        break;
+    case SN_START:
+        if (ds18b20_start()) st = SN_WAIT;
+        else { sn_errors++; st = SN_INIT; t_retry = now + 500; }
+        break;
+    case SN_WAIT:
+        if (!ds18b20_done()) break;
+        int16_t raw;
+        if (ds18b20_read_raw(&amp;raw) &amp;&amp; raw &gt; -880 &amp;&amp; raw &lt; 2000) {
+            sn_raw = raw;
+            water_c = ds18b20_raw_to_c(raw);        /* raw / 16 = degrees C */
+            sn_reads++;
+            sn_last_ok_ms = now;
+        } else {
+            sn_errors++;                            /* bad CRC, or the 85 C power-on value */
+        }
+        first = false;
+        st = SN_START;                              /* go again immediately */
+        break;
+    }
+    sensor_ok = (sn_reads &gt; 0) &amp;&amp; (now - sn_last_ok_ms &lt; 2000);
+}
+
+//This is the thermostat, it runs 10 times a second. If there's any fault it goes straight to FAULT. If not, it compares the water temp
+//to the target and picks COOLING, HEATING or READY. HYST_C is a small window around the target so it doesn't keep flipping back and forth
+//when it's close, and once it starts heating or cooling it keeps going until the water actually hits the target
+static void model_step(float dt) {
+    (void)dt;
+    /* safety first: faults latch and force everything off */
+    bool sensor_bad = (to_ms_since_boot(get_absolute_time()) &gt; 3000 &amp;&amp; !sensor_ok) || fault_inject == F_SENSOR;
+    if (sensor_bad &amp;&amp; fault == F_NONE) fault = F_SENSOR;
+    if (!sensor_bad &amp;&amp; fault == F_SENSOR) fault = F_NONE;          /* a sensor fault clears itself when readings return */
+    if (fault_inject != F_NONE &amp;&amp; fault == F_NONE) fault = fault_inject;
+
+    if (fault != F_NONE) { state = S_FAULT; }
+    else if (mode == M_OFF) { state = S_OFF; }
+    else {
+        float err = water_c - target_c;                 /* + means too warm */
+        bool can_cool = (mode == M_AUTO || mode == M_COOL);
+        bool can_heat = (mode == M_AUTO || mode == M_HEAT);
+        if (state == S_COOLING &amp;&amp; err &gt; 0 &amp;&amp; can_cool) { /* keep going until the target */ }
+        else if (state == S_HEATING &amp;&amp; err &lt; 0 &amp;&amp; can_heat) { }
+        else if (err &gt;  HYST_C &amp;&amp; can_cool) state = S_COOLING;
+        else if (err &lt; -HYST_C &amp;&amp; can_heat) state = S_HEATING;
+        else state = S_READY;
+    }
+
+}
+
+/* ======================= screen ======================= */
+static uint16_t state_color(UiState s) {
+    switch (s) {
+        case S_COOLING: return C_COOL;
+        case S_HEATING: return C_HEAT;
+        case S_READY:   return C_OK;
+        case S_FAULT:   return C_FAULT;
+        default:        return C_OFF;
+    }
+}
+
+#define BAR_X 16
+#define BAR_W 208
+#define PBAR_X 60
+#define PBAR_W 120
+
+//Draws the parts of the screen that never change (background, title, labels and the bar scale), only called once at startup
+static void ui_static(void) {
+    fill_rect(0, 0, TFT_W, TFT_H, C_BG);
+    fill_rect(0, 0, TFT_W, 28, C_PANEL);
+    draw_text(8, 6, "THERMAL BOTTLE", 2, C_TEXT, C_PANEL);
+    draw_text(196, 6, "LIVE", 2, C_OK, C_PANEL);
+
+    draw_text(16, 80, "WATER", 2, C_DIM, C_BG);
+    draw_degree(170, 104, 10, 2, C_TEXT, C_BG);          /* big value is in Fahrenheit */
+    draw_char(184, 108, 'F', 4, C_TEXT, C_BG);
+
+    draw_text(BAR_X, 178, "32F", 1, C_DIM, C_BG);        /* bar spans 0..50 C = 32..122 F */
+    draw_text(BAR_X + BAR_W / 2 - 9, 178, "77F", 1, C_DIM, C_BG);
+    draw_text(BAR_X + BAR_W - 18, 178, "122F", 1, C_DIM, C_BG);
+
+    draw_text(16, 196, "TARGET", 2, C_DIM, C_BG);
+    draw_degree(214, 196, 6, 2, C_TEXT, C_BG);
+    draw_char(222, 196, 'F', 2, C_TEXT, C_BG);
+
+    draw_text(16, 264, "PWM", 2, C_DIM, C_BG);
+}
+
+//Redraws the parts of the screen that do change (water and target temp, state, mode, bars, power)
+//It remembers what it drew last time and only redraws something if its value changed
+static void ui_draw(void) {
+    static TextCache c_water, c_watc, c_target, c_targc, c_pct, c_info, c_controls;
+    static int  d_state = -1, d_mode = -1, d_wpx = -1, d_tpx = -1, d_ppx = -1;
+    static uint16_t d_bar_col = 0, d_pbar_col = 0;
+    char b[40];
+    UiState shown = S_OFF;
+    if (fault) shown = S_FAULT;
+    else if (tec_direction == TEC_COOLING) shown = S_COOLING;
+    else if (tec_direction == TEC_HEATING) shown = S_HEATING;
+    uint16_t sc = state_color(shown);
+
+    /* state badge */
+    if ((int)shown != d_state) {
+        d_state = shown;
+        fill_rect(8, 32, 224, 40, sc);
+        int w = text_w(STATE_NAME[shown], 3);
+        draw_text(8 + (224 - w) / 2, 40, STATE_NAME[shown], 3,
+                  shown == S_FAULT ? C_TEXT : C_BLACK, sc);
+    }
+
+    /* big water temperature in Fahrenheit (F = C * 9/5 + 32), Celsius shown small beside the label */
+    bool have = sensor_ok &amp;&amp; fault != F_SENSOR;
+    if (have) snprintf(b, sizeof b, "%5.1f", c_to_f(water_c));
+    else      snprintf(b, sizeof b, " --.-");
+    put_text(&amp;c_water, 16, 98, b, 5, C_TEXT, C_BG);
+    if (have) snprintf(b, sizeof b, "%6.2fC", water_c);
+    else      snprintf(b, sizeof b, "  --.-C");
+    put_text(&amp;c_watc, 100, 80, b, 2, C_DIM, C_BG);
+
+    /* thermometer bar with target marker */
+    int wpx = (int)(fminf(fmaxf(water_c, 0.0f), 50.0f) / 50.0f * BAR_W);
+    int tpx = (int)(target_c / 50.0f * BAR_W);
+    if (wpx != d_wpx || tpx != d_tpx || sc != d_bar_col) {
+        d_wpx = wpx; d_tpx = tpx; d_bar_col = sc;
+        fill_rect(BAR_X, 150, BAR_W, 26, C_BG);
+        fill_rect(BAR_X, 156, BAR_W, 14, C_PANEL);
+        fill_rect(BAR_X, 156, wpx, 14, sc == C_OFF ? C_DIM : sc);
+        fill_rect(BAR_X + tpx - 2, 150, 4, 26, C_TEXT);
+    }
+
+    /* target value: Fahrenheit big, Celsius small underneath */
+    snprintf(b, sizeof b, "%5.1f", c_to_f(target_c));
+    put_text(&amp;c_target, 92, 192, b, 4, C_TEXT, C_BG);
+    snprintf(b, sizeof b, "%5.1fC", target_c);
+    put_text(&amp;c_targc, 16, 214, b, 2, C_DIM, C_BG);
+
+    /* mode chips */
+    if ((int)mode != d_mode) {
+        d_mode = mode;
+        for (int i = 0; i &lt; 4; i++) {
+            int x = 16 + i * 54;
+            bool sel = (i == (int)mode);
+            uint16_t bg = sel ? C_TEXT : C_PANEL, fg = sel ? C_BLACK : C_DIM;
+            fill_rect(x, 232, 50, 24, bg);
+            draw_text(x + (50 - text_w(MODE_NAME[i], 2)) / 2, 236, MODE_NAME[i], 2, fg, bg);
+        }
+    }
+
+    /* power bar and percent */
+    int ppx = tec_duty * PBAR_W / 100;
+    if (ppx != d_ppx || sc != d_pbar_col) {
+        d_ppx = ppx; d_pbar_col = sc;
+        fill_rect(PBAR_X, 264, PBAR_W, 16, C_PANEL);
+        fill_rect(PBAR_X, 264, ppx, 16, sc == C_OFF ? C_DIM : sc);
+    }
+    snprintf(b, sizeof b, "%3u%%", tec_duty);
+    put_text(&amp;c_pct, 188, 264, b, 2, C_TEXT, C_BG);
+    if (encoder_edit_pwm)
+        snprintf(b, sizeof b, "CLICK: PWM %3u%%        ", encoder_duty_setting);
+    else
+        snprintf(b, sizeof b, "TURN: TEMP  CLICK: MODE");
+    put_text(&amp;c_controls, 16, 306, b, 1, C_TEXT, C_BG);
+    static TextCache c_run;
+    snprintf(b, sizeof b, "%7lus", (unsigned long)tec_elapsed_seconds());
+    put_text(&amp;c_run, 174, 306, b, 1, C_TEXT, C_BG);
+
+    /* sensor status line (bits, reads per second), or the fault reason */
+    if (fault) {
+        snprintf(b, sizeof b, "FAULT:%-11s", FAULT_NAME[fault]);
+        put_text(&amp;c_info, 16, 286, b, 2, C_FAULT, C_BG);
+    } else if (!sensor_ok) {
+        snprintf(b, sizeof b, "%-17s", "SENSOR STARTING");
+        put_text(&amp;c_info, 16, 286, b, 2, C_DIM, C_BG);
+    } else {
+        snprintf(b, sizeof b, "SENS OK %db %.1fHz  ", sensor_bits, sn_hz);
+        put_text(&amp;c_info, 16, 286, b, 2, C_TEXT, C_BG);
+    }
+}
+
+/* ======================= rotary encoder + push switch ======================= */
+#define PIN_ENC_A   12
+#define PIN_ENC_B   13
+#define PIN_ENC_SW  14          /* Internal pull-up, switch closes to GND (GP3 is also driven low as a spare return). */
+#define PIN_ENC_RETURN 3
+/* BEGIN AI GENERATED CODE (2026-12-08 05:00): button input pins. GP14 is the planned one; the others are every
+ * spare GPIO not used by the display, Peltier driver, fan, sensor or encoder. Any of them going low = pressed. */
+static const uint BTN_PINS[] = {14, 15, 5, 8, 9, 10, 11, 27, 28};
+#define BTN_N ((int)(sizeof BTN_PINS / sizeof BTN_PINS[0]))
+static int btn_last_pin = -1;
+//Returns true if the button is pressed on any of the pins it could be on (pressed = pin pulled low), and remembers which pin it was
+static bool btn_read(void) {
+    for (int i = 0; i &lt; BTN_N; i++) if (!gpio_get(BTN_PINS[i])) { btn_last_pin = (int)BTN_PINS[i]; return true; }
+    return false;
+}
+/* END AI GENERATED CODE */
+#define ENC_DIR     (+1)        /* set to -1 if clockwise lowers the target */
+#define ENC_QUARTERS_PER_DETENT 4   /* use 2 if one click moves the target twice */
+#define STANDBY_HOLD_US 800000
+#define PWM_EDIT_HOLD_US 5000000
+
+static volatile int enc_acc = 0;
+static uint8_t enc_prev;
+
+/* quadrature decode: every A or B edge is one quarter step; bad transitions count 0 */
+static void enc_irq(uint gpio, uint32_t events) {
+    static const int8_t T[16] = {0,-1,1,0, 1,0,0,-1, -1,0,0,1, 0,1,-1,0};
+    uint8_t now = (gpio_get(PIN_ENC_A) &lt;&lt; 1) | gpio_get(PIN_ENC_B);
+    static int quarters = 0;
+    quarters += T[(enc_prev &lt;&lt; 2) | now];
+    enc_prev = now;
+    /* The PEC11 rests with A and B both high. Count one detent each time it
+     * returns there, as long as most of the cycle went one way. This tolerates
+     * missed or bouncy edges instead of losing the click. */
+    if (now == 3) {
+        if (quarters &gt;= 2) enc_acc++;
+        else if (quarters &lt;= -2) enc_acc--;
+        quarters = 0;
+    }
+}
+
+//Sets up the encoder and button pins as inputs with pull-ups, and turns on the interrupt that counts the knob clicks
+static void input_init(void) {
+    gpio_init(PIN_ENC_RETURN);
+    gpio_put(PIN_ENC_RETURN, 0);
+    gpio_set_dir(PIN_ENC_RETURN, GPIO_OUT);
+    const uint pins[] = {PIN_ENC_A, PIN_ENC_B};
+    for (int i = 0; i &lt; 2; i++) { gpio_init(pins[i]); gpio_set_dir(pins[i], GPIO_IN); gpio_pull_up(pins[i]); }
+    /* BEGIN AI GENERATED CODE (2026-12-08 05:00): the push button may sit on any of these spare pins (to GND or GP3) */
+    for (int i = 0; i &lt; BTN_N; i++) { gpio_init(BTN_PINS[i]); gpio_set_dir(BTN_PINS[i], GPIO_IN); gpio_pull_up(BTN_PINS[i]); }
+    /* END AI GENERATED CODE */
+    enc_prev = (gpio_get(PIN_ENC_A) &lt;&lt; 1) | gpio_get(PIN_ENC_B);
+    gpio_set_irq_enabled_with_callback(PIN_ENC_A, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true, enc_irq);
+    gpio_set_irq_enabled(PIN_ENC_B, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true);
+}
+
+//Switches to a new mode from the knob/button, takes control back from the serial monitor, and updates the thermostat right away
+static void encoder_select_mode(UiMode selected) {
+    serial_override = false;
+    requested_duty = 0;
+    requested_direction = TEC_OFF;
+    mode = selected;
+    encoder_duty = mode == M_OFF ? 0 : encoder_duty_setting;
+    if (mode != M_OFF) last_mode = mode;
+    model_step(0.0f);
+    printf("Mode -&gt; %s\r\n", MODE_NAME[mode]);
+}
+
+//Button press clears a fault (and goes to OFF), if not it goes to the next mode (OFF -&gt; COOL -&gt; HEAT -&gt; OFF)
+static void encoder_next_mode(void) {
+    /* BEGIN AI GENERATED CODE (2026-12-08 04:45): short press cycles OFF(standby) -&gt; COOL -&gt; HEAT -&gt; OFF; AUTO is skipped.
+     * Was {M_COOL, M_OFF, M_HEAT, M_AUTO} (OFF -&gt; COOL -&gt; HEAT -&gt; AUTO -&gt; OFF). Index = current mode {OFF, AUTO, COOL, HEAT}. */
+    static const UiMode next[] = {M_COOL, M_OFF, M_HEAT, M_OFF};
+    /* END AI GENERATED CODE */
+    if (fault || fault_inject) {
+        fault_ack();
+        encoder_select_mode(M_OFF);
+    } else {
+        encoder_select_mode(next[mode]);
+    }
+}
+
+/* call every 20 ms */
+static void input_poll(void) {
+    uint32_t s = save_and_disable_interrupts();
+    int n = enc_acc;
+    enc_acc = 0;
+    restore_interrupts(s);
+    if (n) ev_rotate(n * ENC_DIR);
+    /* BEGIN AI GENERATED CODE (2026-12-08 03:05): print encoder activity for testing without the display */
+    if (n &amp;&amp; debug_mode) {
+        static long enc_total = 0;
+        enc_total += n * ENC_DIR;
+        printf("ENC turn %s %d click(s) | total %ld | target %.1f F\r\n",
+               n * ENC_DIR &gt; 0 ? "CW " : "CCW", abs(n), enc_total, target_c * 9.0f / 5.0f + 32.0f);
+    }
+    /* END AI GENERATED CODE */
+
+    static bool down, edit_toggled, switch_ready;
+    static int diff;
+    static absolute_time_t pressed_at;
+    bool raw = btn_read();   /* AI EDIT (2026-12-08 05:00): was !gpio_get(PIN_ENC_SW) */
+    if (!raw) switch_ready = true;
+    if (!switch_ready) return;  // Ignore a switch already held at boot.
+
+    absolute_time_t now = get_absolute_time();
+    if (raw == down) {
+        diff = 0;
+    } else if (++diff &gt;= 2) {
+        diff = 0;
+        down = raw;
+        /* BEGIN AI GENERATED CODE (2026-12-08 03:05): print button press/release */
+        if (debug_mode) printf("ENC button %s (GP%d)\r\n", down ? "PRESSED" : "released", btn_last_pin);
+        /* END AI GENERATED CODE */
+        if (down) {
+            pressed_at = now;
+            edit_toggled = false;
+        } else if (!edit_toggled) {
+            if (absolute_time_diff_us(pressed_at, now) &gt;= STANDBY_HOLD_US) {
+                encoder_edit_pwm = false;
+                encoder_select_mode(mode == M_OFF ? last_mode : M_OFF);
+            } else if (encoder_edit_pwm) {
+                encoder_duty_setting = encoder_duty_setting == TEC_ENCODER_MAX_DUTY
+                    ? 0 : encoder_duty_setting + TEC_DUTY_STEP;
+                encoder_select_mode(mode);
+                printf("Encoder PWM setting: %u%%\r\n", encoder_duty_setting);
+            } else {
+                encoder_next_mode();
+            }
+        }
+    }
+
+    if (down &amp;&amp; raw &amp;&amp; !edit_toggled &amp;&amp;
+        absolute_time_diff_us(pressed_at, now) &gt;= PWM_EDIT_HOLD_US) {
+        edit_toggled = true;
+        encoder_edit_pwm = !encoder_edit_pwm;
+        printf("Encoder PWM edit: %s (setting %u%%)\r\n",
+               encoder_edit_pwm ? "on" : "off", encoder_duty_setting);
+    }
+}
+
+/* ======================= TEC control and USB commands ======================= */
+
+//Turns the peltier direction into a word so we can print it in the serial monitor
+static const char *tec_direction_name(TecDirection direction) {
+    return direction == TEC_COOLING ? "cooling" :
+           direction == TEC_HEATING ? "heating" : "off";
+}
+
+//Safety check, the peltier can only run if the sensor is working, the water is below the max temp and there's no fault
+static bool tec_can_run(void) {
+    return (!TEC_USE_ENABLE_SENSE || gpio_get(PIN_ENABLE_OK)) &amp;&amp; sensor_ok &amp;&amp; !sn_reconfig &amp;&amp;
+           water_c &lt; TARGET_MAX &amp;&amp; !fault &amp;&amp; !fault_inject;
+}
+
+//Turns the peltier off and clears whatever power was asked for (from both the knob and the serial monitor)
+static void tec_stop(void) {
+    requested_duty = encoder_duty = 0;
+    requested_direction = TEC_OFF;
+    tec_apply(TEC_OFF, 0);
+}
+
+//Runs every loop. Picks the power (from the serial monitor if it took over, if not from the knob) and the direction
+//(from the thermostat), stops everything if the safety check fails, then sends it to the motor driver with tec_apply
+static void tec_poll(void) {
+    uint duty = serial_override ? requested_duty : encoder_duty;
+    if (duty &amp;&amp; !tec_can_run()) {
+        tec_stop();
+        puts("TEC stopped: check probe, temperature, faults, and enable sense if configured.");
+        duty = 0;
+    }
+    TecDirection direction = requested_direction;
+    if (!serial_override) {
+        direction = TEC_OFF;
+        if (mode != M_OFF &amp;&amp; state == S_COOLING) direction = TEC_COOLING;
+        if (mode != M_OFF &amp;&amp; state == S_HEATING) direction = TEC_HEATING;
+    }
+    tec_apply(direction, duty);
+}
+
+//One letter shortcuts from the serial monitor that act like the knob and button (w/s target, m mode, o on/off),
+//plus f to test a fault and b/r for the temp sensor
+static void handle_ui_key(int ch) {
+    switch (ch) {
+        case 'w': case '+': case 'k': ev_rotate(+1); break;
+        case 's': case '-': case 'j': ev_rotate(-1); break;
+        case 'm': ev_press(); break;
+        case 'o': ev_long(); break;
+        case 'f': fault_inject = (Fault)(fault_inject % 3 + 1); break;
+        case 'b': sensor_bits = sensor_bits &gt;= 12 ? 9 : sensor_bits + 1; sn_reconfig = true;
+                  printf("[sensor resolution -&gt; %d-bit]\r\n", sensor_bits); break;
+        case 'r': sn_reconfig = true; printf("[re-detecting sensor]\r\n"); break;
+        default: break;
+    }
+}
+
+/* BEGIN AI GENERATED CODE (2026-12-08 03:20): display pin finder (serial commands "scan", "pull", "lite", "lite N")
+ * For when the TFT wires are braided and nobody knows which wire is which. Restart the Pico after using these. */
+static const uint PF_SCAN[] = {16, 17, 18, 19, 20, 21, 22};               /* pins the TFT is supposed to be on */
+static const uint PF_ALL[]  = {5, 8, 9, 10, 11, 15, 16, 17, 18, 19, 20, 21, 22, 27, 28}; /* every free GPIO */
+#define PF_NSCAN (sizeof PF_SCAN / sizeof PF_SCAN[0])
+#define PF_NALL  (sizeof PF_ALL / sizeof PF_ALL[0])
+
+static void pf_release(const uint *pins, int n) {
+    for (int i = 0; i &lt; n; i++) { gpio_init(pins[i]); gpio_set_dir(pins[i], GPIO_IN); gpio_pull_up(pins[i]); }
+}
+
+/* "pull": a pin wired to something with its own pull resistor (backlight, reset) won't follow the Pico's weak pulls. */
+static void pf_pull_test(void) {
+    printf("PULL TEST: pin  pulled-down  pulled-up\r\n");
+    for (int i = 0; i &lt; (int)PF_NALL; i++) {
+        uint p = PF_ALL[i];
+        gpio_init(p); gpio_set_dir(p, GPIO_OUT); gpio_put(p, 0); sleep_ms(1);  /* discharge first: RP2350 erratum E9 latches pulled-down pins high */
+        gpio_disable_pulls(p); gpio_pull_down(p); gpio_set_dir(p, GPIO_IN); sleep_ms(2); int lo = gpio_get(p);
+        gpio_pull_up(p);   sleep_ms(2); int hi = gpio_get(p);
+        printf("  GP%-2u        %d            %d   %s\r\n", p, lo, hi,
+               (lo == 0 &amp;&amp; hi == 1) ? "" : "&lt;-- wired to something with its own pull/drive");
+    }
+    pf_release(PF_ALL, PF_NALL);
+    printf("PULL TEST done.\r\n");
+}
+
+/* "lite": raise one pin at a time; watch the screen and note which GP number makes it glow. */
+static void pf_lite(int only) {
+    pf_release(PF_ALL, PF_NALL);
+    for (int i = 0; i &lt; (int)PF_NALL; i++) { gpio_set_dir(PF_ALL[i], GPIO_OUT); gpio_put(PF_ALL[i], 0); }
+    if (only &gt;= 0) {
+        gpio_init(only); gpio_set_dir(only, GPIO_OUT); gpio_put(only, 1);
+        printf("LITE: only GP%d is HIGH now. Send 'lite' or restart to stop.\r\n", only);
+        return;
+    }
+    for (int i = 0; i &lt; (int)PF_NALL; i++) {
+        uint p = PF_ALL[i];
+        printf("LITE: GP%-2u HIGH  (%d of %d) - glowing now?\r\n", p, i + 1, (int)PF_NALL);
+        gpio_put(p, 1); sleep_ms(4000); gpio_put(p, 0); sleep_ms(500);
+    }
+    printf("LITE: all pins at once for 4 s\r\n");
+    for (int i = 0; i &lt; (int)PF_NALL; i++) gpio_put(PF_ALL[i], 1);
+    sleep_ms(4000);
+    pf_release(PF_ALL, PF_NALL);
+    printf("LITE done.\r\n");
+}
+
+/* Bit-banged SPI mode 0 transfer of one bit. */
+static inline int pf_bit(uint sck, uint mosi, uint miso, int out) {
+    gpio_put(mosi, out); busy_wait_us_32(1);
+    gpio_put(sck, 1);    busy_wait_us_32(1);
+    int in = gpio_get(miso);
+    gpio_put(sck, 0);
+    return in;
+}
+
+/* "scan": try every way of assigning SCK/MOSI/MISO/CS/DC/RST to GP16-22 and read the ILI9340 ID (cmd 0xD3 -&gt; 0x9340/0x9341).
+ * Works without the backlight, but needs the display powered and MISO (SDO) wired. */
+static void pf_scan(void) {
+    const char *role[6] = {"SCK", "MOSI", "MISO", "CS", "DC", "RST"};
+    int idx[6], found = 0;
+    uint32_t tries = 0;
+    printf("SCAN: trying all 5040 wirings of GP16-22, about 40 s...\r\n");
+    for (idx[0] = 0; idx[0] &lt; 7; idx[0]++)
+    for (idx[1] = 0; idx[1] &lt; 7; idx[1]++) { if (idx[1]==idx[0]) continue;
+    for (idx[2] = 0; idx[2] &lt; 7; idx[2]++) { if (idx[2]==idx[0]||idx[2]==idx[1]) continue;
+    for (idx[3] = 0; idx[3] &lt; 7; idx[3]++) { if (idx[3]==idx[0]||idx[3]==idx[1]||idx[3]==idx[2]) continue;
+    for (idx[4] = 0; idx[4] &lt; 7; idx[4]++) { if (idx[4]==idx[0]||idx[4]==idx[1]||idx[4]==idx[2]||idx[4]==idx[3]) continue;
+    for (idx[5] = 0; idx[5] &lt; 7; idx[5]++) { if (idx[5]==idx[0]||idx[5]==idx[1]||idx[5]==idx[2]||idx[5]==idx[3]||idx[5]==idx[4]) continue;
+        uint sck = PF_SCAN[idx[0]], mosi = PF_SCAN[idx[1]], miso = PF_SCAN[idx[2]];
+        uint cs = PF_SCAN[idx[3]], dc = PF_SCAN[idx[4]], rst = PF_SCAN[idx[5]];
+        pf_release(PF_SCAN, PF_NSCAN);
+        uint outs[5] = {sck, mosi, cs, dc, rst};
+        for (int k = 0; k &lt; 5; k++) gpio_set_dir(outs[k], GPIO_OUT);
+        gpio_put(sck, 0); gpio_put(mosi, 0); gpio_put(cs, 1); gpio_put(dc, 1);
+        gpio_put(rst, 0); sleep_us(200); gpio_put(rst, 1); sleep_ms(6);
+        gpio_put(cs, 0); gpio_put(dc, 0);
+        for (int b = 7; b &gt;= 0; b--) pf_bit(sck, mosi, miso, (0xD3 &gt;&gt; b) &amp; 1);
+        gpio_put(dc, 1);
+        uint64_t v = 0;
+        for (int b = 0; b &lt; 40; b++) v = (v &lt;&lt; 1) | (uint64_t)pf_bit(sck, mosi, miso, 0);
+        gpio_put(cs, 1);
+        bool hit = false;
+        for (int s = 0; s &lt;= 24; s++) { uint32_t w = (uint32_t)(v &gt;&gt; s) &amp; 0xFFFF; if (w == 0x9340 || w == 0x9341) hit = true; }
+        if (hit) {
+            found++;
+            printf("FOUND: SCK=GP%u MOSI=GP%u MISO=GP%u CS=GP%u DC=GP%u RST=GP%u  (read 0x%010llx)\r\n",
+                   sck, mosi, miso, cs, dc, rst, (unsigned long long)v);
+        }
+        if (++tries % 1000 == 0) printf("SCAN: %lu / 5040\r\n", (unsigned long)tries);
+    }}}}}
+    pf_release(PF_SCAN, PF_NSCAN);
+    (void)role;
+    if (found) printf("SCAN done: %d match(es). The unused 7th pin is the backlight (LED/LITE).\r\n", found);
+    else printf("SCAN done: NO display answered. Either it has no power (VCC/GND), MISO/SDO isn't wired, or it's on other pins.\r\n");
+}
+
+/* BEGIN AI GENERATED CODE (2026-12-08 03:45): "scan2" - wires traced by hand: MOSI=GP18, MISO=GP17, DC=GP20, RST=GP21.
+ * Search only SCK and CS over every free pin (CS may also be tied low = none). Also tries MOSI/MISO swapped. */
+static bool pf_try(uint sck, uint mosi, uint miso, int cs, uint dc, uint rst, uint64_t *out) {
+    pf_release(PF_ALL, PF_NALL);
+    gpio_set_dir(sck, GPIO_OUT); gpio_set_dir(mosi, GPIO_OUT); gpio_set_dir(dc, GPIO_OUT); gpio_set_dir(rst, GPIO_OUT);
+    if (cs &gt;= 0) { gpio_set_dir(cs, GPIO_OUT); gpio_put(cs, 1); }
+    gpio_put(sck, 0); gpio_put(mosi, 0); gpio_put(dc, 1);
+    gpio_put(rst, 0); sleep_us(200); gpio_put(rst, 1); sleep_ms(6);
+    if (cs &gt;= 0) gpio_put(cs, 0);
+    gpio_put(dc, 0);
+    for (int b = 7; b &gt;= 0; b--) pf_bit(sck, mosi, miso, (0xD3 &gt;&gt; b) &amp; 1);
+    gpio_put(dc, 1);
+    uint64_t v = 0;
+    for (int b = 0; b &lt; 40; b++) v = (v &lt;&lt; 1) | (uint64_t)pf_bit(sck, mosi, miso, 0);
+    if (cs &gt;= 0) gpio_put(cs, 1);
+    *out = v;
+    for (int s = 0; s &lt;= 24; s++) { uint32_t w = (uint32_t)(v &gt;&gt; s) &amp; 0xFFFF; if (w == 0x9340 || w == 0x9341) return true; }
+    return false;
+}
+
+static void pf_scan2(void) {
+    const uint DC = 20, RST = 21;
+    int found = 0, odd = 0;
+    printf("SCAN2: MOSI/MISO = GP18/GP17 (and swapped), DC=GP20, RST=GP21; searching SCK and CS...\r\n");
+    for (int swap = 0; swap &lt; 2; swap++) {
+        uint mosi = swap ? 17 : 18, miso = swap ? 18 : 17;
+        for (int i = 0; i &lt; (int)PF_NALL; i++) {
+            uint sck = PF_ALL[i];
+            if (sck == mosi || sck == miso || sck == DC || sck == RST) continue;
+            for (int j = -1; j &lt; (int)PF_NALL; j++) {
+                int cs = j &lt; 0 ? -1 : (int)PF_ALL[j];
+                if (cs == (int)sck || cs == (int)mosi || cs == (int)miso || cs == (int)DC || cs == (int)RST) continue;
+                uint64_t v;
+                if (pf_try(sck, mosi, miso, cs, DC, RST, &amp;v)) {
+                    found++;
+                    printf("FOUND: SCK=GP%u MOSI=GP%u MISO=GP%u CS=%s%d DC=GP20 RST=GP21 (read 0x%010llx)\r\n",
+                           sck, mosi, miso, cs &lt; 0 ? "none/" : "GP", cs, (unsigned long long)v);
+                } else if (v != 0xFFFFFFFFFFull &amp;&amp; v != 0 &amp;&amp; odd &lt; 8) {
+                    odd++;
+                    printf("  (something answered: SCK=GP%u CS=%d MISO=GP%u read 0x%010llx)\r\n", sck, cs, miso, (unsigned long long)v);
+                }
+            }
+        }
+    }
+    pf_release(PF_ALL, PF_NALL);
+    printf(found ? "SCAN2 done: %d match(es).\r\n" : "SCAN2 done: NO display answered (%d). Check display VCC/GND and the MISO wire.\r\n", found);
+}
+/* END AI GENERATED CODE */
+/* END AI GENERATED CODE */
+
+/* BEGIN AI GENERATED CODE (2026-12-08 04:00): "sckscan" - find the display clock wire by colour.
+ * Each candidate SCK pin paints the whole screen its own colour. A wrong pin changes nothing,
+ * so the colour left on the screen at the end names the right pin. "sck N" sets it directly. */
+static void tft_sck_scan(void) {
+    static const uint cand[] = {19, 5, 8, 9, 10, 11, 15, 27, 28};
+    static const char *name[] = {"RED", "BLUE", "YELLOW", "CYAN", "MAGENTA", "WHITE", "ORANGE", "PURPLE", "GREY"};
+    static const uint16_t col[] = {RGB(255,0,0), RGB(0,0,255), RGB(255,255,0), RGB(0,255,255),
+                                   RGB(255,0,255), RGB(255,255,255), RGB(255,128,0), RGB(128,0,255), RGB(128,128,128)};
+    printf("SCKSCAN: MOSI=GP18 CS=GP22 DC=GP20 RST=GP21. Watch the screen; the colour left at the end names SCK.\r\n");
+    for (int i = 0; i &lt; (int)(sizeof cand / sizeof cand[0]); i++) {
+        tft_sck = cand[i];
+        tft_init();
+        fill_rect(0, 0, TFT_W, TFT_H, col[i]);
+        printf("SCKSCAN: if the screen is %-7s -&gt; SCK = GP%u\r\n", name[i], cand[i]);
+        sleep_ms(1500);
+    }
+    tft_sck = 19;
+    printf("SCKSCAN done. Tell Claude the colour, or send 'sck N' with the matching GP number.\r\n");
+}
+/* END AI GENERATED CODE */
+
+/* BEGIN AI GENERATED CODE (2026-12-08 04:30): "btn" / "btn free" - find the encoder push-button pin.
+ * Every free pin gets a pull-up and any change is printed for 20 s while you press the button.
+ * "btn": GP3 stays driven low (the switch return used by this code). "btn free": GP3 is watched too. */
+static void btn_watch(bool gp3_free) {
+    static const uint w[] = {3, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 27, 28};
+    const int n = sizeof w / sizeof w[0];
+    bool last[sizeof w / sizeof w[0]];
+    for (int i = 0; i &lt; n; i++) {
+        if (w[i] == 3 &amp;&amp; !gp3_free) continue;
+        gpio_init(w[i]); gpio_set_dir(w[i], GPIO_IN); gpio_pull_up(w[i]);
+    }
+    if (!gp3_free) { gpio_init(3); gpio_set_dir(3, GPIO_OUT); gpio_put(3, 0); }
+    sleep_ms(5);
+    printf("BTN: watching for 20 s (GP3 %s). Press and release the button a few times.\r\n",
+           gp3_free ? "free, pulled up" : "driven LOW as switch return");
+    printf("BTN: idle levels:");
+    for (int i = 0; i &lt; n; i++) { last[i] = gpio_get(w[i]); if (w[i] != 3 || gp3_free) printf(" GP%u=%d", w[i], last[i]); }
+    printf("\r\n");
+    absolute_time_t end = make_timeout_time_ms(20000);
+    while (absolute_time_diff_us(get_absolute_time(), end) &gt; 0) {
+        for (int i = 0; i &lt; n; i++) {
+            if (w[i] == 3 &amp;&amp; !gp3_free) continue;
+            bool v = gpio_get(w[i]);
+            if (v != last[i]) {
+                last[i] = v;
+                printf("BTN: GP%u went %s%s\r\n", w[i], v ? "HIGH" : "LOW",
+                       (w[i] == 12 || w[i] == 13) ? "  (encoder A/B - turning?)" : "");
+            }
+        }
+        sleep_ms(2);
+    }
+    input_init();
+    printf("BTN done.\r\n");
+}
+/* END AI GENERATED CODE */
+
+//Runs one full command typed in the serial monitor (H heat, C cool, O off, A auto, a number for power %, t for target, the pin finder
+//commands, etc). A single letter like w or m goes to handle_ui_key, anything else prints "Unknown command"
+//
+//How the parsing works: `line` is what you typed, with the Enter already taken off (see serial_input below).
+//It checks it against each command from top to bottom, the first one that matches runs and then `return`s, so nothing
+//under it runs. The C string tools we use here:
+//  strcmp(a, b)      compares two strings, gives back 0 if they're exactly the same (so !strcmp(line, "scan")
+//                    means "the line is exactly scan")
+//  strncmp(a, b, n)  same thing but only checks the first n characters (so !strncmp(line, "sck ", 4) means
+//                    "the line starts with sck and a space", whatever's after that is the pin number)
+//  strchr("Cc", ch)  looks for the letter ch inside "Cc", it's true (not NULL) if ch is C or c
+//  line[1] == '\0'   the 2nd character is the end of the string, so the line is only one character long
+//  line + 4          the text starting at the 5th character (skips the first 4 characters of the command)
+//  atoi(text)        turns text like "19" into the number 19 (gives 0 if it's not a number)
+//  strtol / strtof   also turn text into a whole number / decimal, but they also give back `end`, which points
+//                    to the first character they couldn't read (so we can check nothing extra was typed after the number)
+static void handle_serial_line(const char *line) {
+    /* BEGIN AI GENERATED CODE (2026-12-08 03:20): pin finder commands */
+    //"btn" or "btn free" watches every button pin and prints when one changes. line[3] is the character after "btn"
+    //(so it's only not zero for "btn free")
+    if (!strcmp(line, "btn") || !strcmp(line, "btn free")) { btn_watch(line[3] != 0); return; }
+    //"sckscan" tries each free pin as the screen clock (turns the peltier off first)
+    if (!strcmp(line, "sckscan")) { tec_stop(); tft_sck_scan(); return; }
+    //"sck 19" uses GP19 as the screen clock, atoi(line + 4) reads the number after "sck " and then the screen restarts
+    if (!strncmp(line, "sck ", 4)) {
+        tft_sck = (uint)atoi(line + 4); tft_init(); fill_rect(0, 0, TFT_W, TFT_H, C_BG);
+        printf("Display SCK set to GP%u and display restarted.\r\n", tft_sck);
+        return;
+    }
+    //The rest of the pin finder tests ("scan", "scan2", "pull", "lite" or "lite 18"). Turns the peltier off first since these
+    //drive the pins directly. For "lite 18", line[4] isn't the end of the string so atoi(line + 4) gives 18,
+    //just "lite" passes -1 which means all the pins
+    if (!strcmp(line, "scan") || !strcmp(line, "scan2") || !strcmp(line, "pull") || !strncmp(line, "lite", 4)) {
+        tec_stop();
+        if (!strcmp(line, "scan")) pf_scan();
+        else if (!strcmp(line, "scan2")) pf_scan2();
+        else if (!strcmp(line, "pull")) pf_pull_test();
+        else pf_lite(line[4] ? atoi(line + 4) : -1);
+        input_init();   /* AI EDIT (2026-12-08 05:00): give the button pins their pull-ups back */
+        return;
+    }
+    /* END AI GENERATED CODE */
+    /* BEGIN AI GENERATED CODE (2026-12-08 05:00): presentation commands.
+     * H heat, C cool, O off (also x), A auto (thermostat to the target), a number sets the power %,
+     * debug toggles the detailed output, ? or help shows status and commands. */
+    //"?" or "help" prints the status, which button pins are pressed (DOWN), and the list of commands
+    if (!strcmp(line, "?") || !strcmp(line, "help")) {
+        tec_print_status();
+        printf("Mode %s | Peltier %s %u%% | water %.1f F | target %.1f F | button pins:",
+               MODE_NAME[mode], tec_direction_name(tec_direction), tec_duty,
+               c_to_f(water_c), c_to_f(target_c));
+        for (int i = 0; i &lt; BTN_N; i++) printf(" GP%u=%s", BTN_PINS[i], gpio_get(BTN_PINS[i]) ? "up" : "DOWN");
+        printf("\r\n");
+        puts("Commands: H heat | C cool | O off | A auto | 0-100 power % | t 70 target F (t 21c for C) | w/s target +/-1 F | debug | ?");
+        return;
+    }
+    /* BEGIN AI GENERATED CODE (2026-12-08 05:20): type the target temperature, since the knob may not be connected.
+     * "t 70" or "t 70f" = 70 F, "t 21c" = 21 C. Limited to 41-113 F (5-45 C). */
+    //Starts with t or T, then a space or a number ("t 70", "t70", "t 21c")
+    if ((line[0] == 't' || line[0] == 'T') &amp;&amp; (line[1] == ' ' || (line[1] &gt;= '0' &amp;&amp; line[1] &lt;= '9'))) {
+        char *end;
+        float v = strtof(line + 1, &amp;end);           //read the number after the t, `end` points right after it
+        while (*end == ' ') end++;                  //skip any spaces after the number
+        bool celsius = (*end == 'c' || *end == 'C'); //a c after the number means Celsius, if not it's Fahrenheit
+        //Don't accept it if there was no number (end didn't move), or if something other than c/f comes after it
+        if (end == line + 1 || (*end &amp;&amp; !celsius &amp;&amp; *end != 'f' &amp;&amp; *end != 'F')) {
+            puts("Type the target like: t 70  (F)   or   t 21c  (C)");
+            return;
+        }
+        float c = celsius ? v : (v - 32.0f) * 5.0f / 9.0f;   //the code uses Celsius, so convert F to C
+        if (c &lt; TARGET_MIN) c = TARGET_MIN;
+        if (c &gt; TARGET_MAX) c = TARGET_MAX;
+        target_c = c;
+        model_step(0.0f);
+        printf("Target -&gt; %.1f F (%.1f C)%s\r\n", c_to_f(target_c), target_c,
+               (c != (celsius ? v : (v - 32.0f) * 5.0f / 9.0f)) ? "  (limited to 41-113 F)" : "");
+        return;
+    }
+    /* END AI GENERATED CODE */
+    //"debug" turns the detailed serial output on or off
+    if (!strcmp(line, "debug")) {
+        debug_mode = !debug_mode;
+        printf("Debug output %s.\r\n", debug_mode ? "ON (raw sensor, encoder clicks, button edges)" : "OFF");
+        return;
+    }
+    //Just one letter, O or X (upper or lower case), turns everything off
+    if (line[1] == '\0' &amp;&amp; strchr("OoXx", line[0])) {
+        tec_stop();
+        serial_override = false;
+        mode = M_OFF;
+        model_step(0.0f);
+        printf("Mode -&gt; OFF (Peltier off)\r\n");
+        return;
+    }
+    //Just one letter, A, auto mode (the thermostat heats or cools to the target at the set power)
+    if (line[1] == '\0' &amp;&amp; strchr("Aa", line[0])) {
+        encoder_duty_setting = serial_power;
+        encoder_select_mode(M_AUTO);
+        printf("AUTO: heats or cools toward %.1f F at %u%% power.\r\n", c_to_f(target_c), serial_power);
+        return;
+    }
+    //Just one letter, C or H, forces cooling or heating from the serial monitor (this overrides the knob)
+    if (line[1] == '\0' &amp;&amp; strchr("CcHh", line[0])) {
+        bool cool = strchr("Cc", line[0]) != NULL;   //true for C, false for H
+        if (!tec_can_run()) {
+            puts("Peltier blocked: check the probe reading and faults.");
+            return;
+        }
+        //If we were already going the other direction, stop first so tec_apply does its 500 ms changeover
+        if (serial_override &amp;&amp; requested_direction != (cool ? TEC_COOLING : TEC_HEATING)) tec_stop();
+        serial_override = true;
+        requested_direction = cool ? TEC_COOLING : TEC_HEATING;
+        requested_duty = serial_power;
+        mode = cool ? M_COOL : M_HEAT;
+        tec_poll();
+        printf("Mode -&gt; %s (Peltier %s at %u%%)\r\n", MODE_NAME[mode], tec_direction_name(requested_direction), serial_power);
+        return;
+    }
+    //Starts with a number, sets the peltier power in percent ("50" = 50%)
+    if (line[0] &gt;= '0' &amp;&amp; line[0] &lt;= '9') {
+        char *end;
+        long duty = strtol(line, &amp;end, 10);          //read a normal (base 10) whole number, `end` points right after it
+        //*end isn't the end of the string if something else was typed after the number ("50x", "5.5")
+        if (*end || duty &gt; 100) { puts("Enter a whole-number power from 0 to 100."); return; }
+        serial_power = (uint)duty;
+        encoder_duty_setting = serial_power;
+        if (serial_override) requested_duty = serial_power;
+        else if (mode != M_OFF) encoder_duty = serial_power;
+        tec_poll();
+        printf("Power set to %u%%%s\r\n", serial_power, mode == M_OFF ? " (used next time you press H, C or A)" : "");
+        return;
+    }
+    /* END AI GENERATED CODE */
+    //Just one letter and it's one of the knob/button shortcut keys, so send it to handle_ui_key
+    if (line[1] == '\0' &amp;&amp; strchr("w+ks-jmofbr", line[0])) {
+        handle_ui_key(line[0]);
+        return;
+    }
+    //Nothing above matched
+    puts("Unknown command. Enter ? for help.");
+}
+
+//Puts the typed characters together into a line, when you hit Enter it runs the line with handle_serial_line (Backspace works, and a line that's too long gets thrown out)
+static void serial_input(int ch) {
+    //static so these keep their values between calls (this function only gets one character at a time)
+    static char line[16];       //the line typed so far (15 characters max plus the '\0' that ends a C string)
+    static size_t length;       //how many characters are in it
+    static bool overflow;       //true if more than 15 characters were typed
+    if (ch == '\r' || ch == '\n') {                 //Enter, so the line is done
+        if (overflow) puts("Command too long.");
+        else if (length) {
+            line[length] = '\0';   //end the string so the str... functions know where it stops
+            handle_serial_line(line);
+        }
+        length = 0;            //start a new line
+        overflow = false;
+    } else if (ch == '\b' || ch == 127) {           //Backspace (terminals send either 8 or 127), delete the last character
+        if (length &amp;&amp; !overflow) --length;
+    } else if (length &lt; sizeof line - 1) {          //still room, add the character
+        line[length++] = (char)ch;
+    } else {                                        //no room, remember it overflowed and ignore the rest until Enter
+        overflow = true;
+    }
+}
+///Main code section is short on purpose given the simplicity of the program. Every 5 ms the loop just calls the functions that do the work
+///(read encoder and button, serial input, temperature sensor, compare the water temp to the target set by the encoder or serial
+///to pick heat, cool or stop, update power of peltier, show those changes on the display)
+int main(void) {
+    tec_init();
+    fan_init();
+    stdio_init_all();
+    tft_init();
+    ui_static();
+    input_init();
+    printf("\r\nThermal bottle UI, LIVE DS18B20 on GP%d. Encoder GP%d/%d, switch GP%d.\r\n"
+           "Keys: w/s target, m mode, o on/off, b sensor resolution, r re-detect sensor, f fault test\r\n", PIN_DS, PIN_ENC_A, PIN_ENC_B, PIN_ENC_SW);
+
+    /* BEGIN AI GENERATED CODE (2026-12-08 05:00) */
+    puts("Smart Thermal Bottle ready. Commands: H heat | C cool | O off | A auto | 0-100 power % | t 70 target F | w/s target | debug | ?");
+    printf("Button accepted on any of:");
+    for (int i = 0; i &lt; BTN_N; i++) printf(" GP%u", BTN_PINS[i]);
+    printf(" (other leg to GND)\r\n");
+    /* END AI GENERATED CODE */
+
+    absolute_time_t next = get_absolute_time();
+    uint32_t tick = 0, reads_at_last_sec = 0;
+    while (true) {                                    /* 5 ms loop: sensor is polled every pass */
+        for (int i = 0; i &lt; 32; ++i) {
+            int ch = getchar_timeout_us(0);
+            if (ch == PICO_ERROR_TIMEOUT) break;
+            serial_input(ch);
+        }
+        if (tick % 4 == 0) input_poll();              /* encoder + switch every 20 ms */
+        sensor_poll();
+        if (tick % 20 == 0) model_step(0.1f);   /* controller at 10 Hz */
+        tec_poll();
+        ui_draw();
+        if (++tick % 200 == 0) {                      /* once a second */
+            sn_hz = (float)(sn_reads - reads_at_last_sec);
+            reads_at_last_sec = sn_reads;
+            /* BEGIN AI GENERATED CODE (2026-12-08 05:00): normal mode prints a short line every 2 s; debug prints the raw line */
+            if (!debug_mode) {
+                if ((tick / 200) % 2 == 0)
+                    printf("Water %.1f F (%.1f C) | Mode %s | Peltier %s %u%% | Target %.1f F%s%s\r\n",
+                           c_to_f(water_c), water_c, MODE_NAME[mode], tec_direction_name(tec_direction),
+                           tec_duty, c_to_f(target_c),
+                           fault ? " | FAULT: " : "", fault ? FAULT_NAME[fault] : "");
+            } else
+            /* END AI GENERATED CODE */
+            printf("raw=0x%04X  C=%.4f  F=%.2f  | %.0f reads/s, %lu errors | state=%s mode=%s target=%.1fF\r\n",
+                   (uint16_t)sn_raw, water_c, c_to_f(water_c), sn_hz, (unsigned long)sn_errors,
+                   STATE_NAME[state], MODE_NAME[mode], c_to_f(target_c));
+        }
+        next = delayed_by_ms(next, 5);
+        sleep_until(next);
+    }
+}
+/* END AI GENERATED CODE */
+</pre>
+<h3 id="ds18b20_h">ds18b20.h</h3>
+<pre class="code">/*
+ * DS18B20 1-Wire digital thermometer driver for the Pico (bit-banged, single sensor on the bus).
+ *
+ * Wiring: DQ -&gt; the GPIO you pass to ds18b20_init(), with a 4.7 k pull-up to 3.3 V.
+ *         VDD -&gt; 3.3 V (or tie VDD to GND for "parasite power"; both modes are handled).
+ *         GND -&gt; GND.
+ *
+ * Use (non-blocking, call from a loop):
+ *     ds18b20_init(15);                 // finds the sensor, reads its ROM, detects its power mode
+ *     ds18b20_set_resolution(9);        // 9..12 bits = 0.5 / 0.25 / 0.125 / 0.0625 C per step
+ *     ds18b20_start();                  // begin a conversion
+ *     if (ds18b20_done()) {             // true when the conversion has finished
+ *         int16_t raw;
+ *         if (ds18b20_read_raw(&amp;raw)) c = ds18b20_raw_to_c(raw);   // CRC-checked
+ *         ds18b20_start();              // and go again
+ *     }
+ */
+#ifndef DS18B20_H
+#define DS18B20_H
+
+#include &lt;stdint.h&gt;
+#include &lt;stdbool.h&gt;
+#include "pico/stdlib.h"
+
+bool     ds18b20_init(uint pin);                 /* true if a DS18B20 answered and its ROM CRC is good */
+bool     ds18b20_set_resolution(int bits);       /* 9..12; verified by reading the scratchpad back */
+bool     ds18b20_start(void);                    /* Skip ROM + Convert T; false if the bus did not answer */
+bool     ds18b20_done(void);                     /* conversion finished (polls the sensor, or times it if parasite powered) */
+bool     ds18b20_read_raw(int16_t *raw);         /* read the 9-byte scratchpad, check CRC, return the raw 1/16 C count */
+float    ds18b20_raw_to_c(int16_t raw);          /* raw count -&gt; degrees Celsius (raw / 16) */
+uint32_t ds18b20_conv_ms(int bits);              /* datasheet conversion time for a resolution */
+int      ds18b20_resolution(void);
+bool     ds18b20_parasite(void);
+const uint8_t *ds18b20_rom(void);                /* 8-byte ROM code: family 0x28, 48-bit serial, CRC */
+
+static inline float c_to_f(float c) { return c * 9.0f / 5.0f + 32.0f; }
+static inline float f_to_c(float f) { return (f - 32.0f) * 5.0f / 9.0f; }
+
+#endif</pre>
+<h3 id="ds18b20_c">ds18b20.c</h3>
+<pre class="code">/// ===========================================================================
+/* BEGIN AI GENERATED CODE (2026-11-12 16:16, revised 16:28) */
+/*
+ * DS18B20 driver - see ds18b20.h. Timings follow the Maxim DS18B20 datasheet / 1-Wire app notes:
+ *   reset: low 480 us, release, sample the presence pulse at ~70 us, finish the 960 us slot
+ *   write 1: low 6 us, release 64 us        write 0: low 60 us, release 10 us
+ *   read   : low 6 us, release, sample at 15 us, finish the 70 us slot
+ * Each bit slot runs with interrupts off so the encoder interrupt cannot stretch it.
+ */
+/// NOTE: the timing list above is from the first version. The 16:28 fix changed
+/// write 1 to 10 us low, write 0 to 65 us low, and the read sample to 13 us (see code).
+#include "ds18b20.h"
+#include "hardware/gpio.h"
+#include "hardware/sync.h"
+
+#define CMD_SKIP_ROM    0xCC
+#define CMD_READ_ROM    0x33
+#define CMD_CONVERT_T   0x44
+#define CMD_READ_SCRATCH 0xBE
+#define CMD_WRITE_SCRATCH 0x4E
+#define CMD_READ_POWER  0xB4
+
+/* failure counters (inspect with a debugger, or print them): which step of the bus transaction failed */
+volatile uint32_t ds_dbg_stuck_low = 0, ds_dbg_no_presence = 0, ds_dbg_rom_bad = 0, ds_dbg_crc_bad = 0, ds_dbg_done_timeout = 0, ds_dbg_zero = 0, ds_dbg_poweron = 0;
+
+static uint     dq;
+static uint8_t  rom[8];
+static int      resolution = 12;      /* sensor power-up default */
+static bool     parasite = false;
+static bool     converting = false;
+static uint32_t conv_start_us;
+
+/* ---- bus: open-drain emulation (drive low, or release to the pull-up) ---- */
+static inline void bus_low(void)     { gpio_put(dq, 0); gpio_set_dir(dq, GPIO_OUT); }
+static inline void bus_release(void) { gpio_set_dir(dq, GPIO_IN); }
+static inline bool bus_get(void)     { return gpio_get(dq); }
+
+/// RESET: pull the wire low for 480 us, then listen. If the probe pulls the
+/// wire low by itself, it is there ("presence pulse").
+static bool ow_reset(void) {
+    bus_release();
+    busy_wait_us_32(5);
+    /* the line must be high before we start; a weak pull-up needs time to charge the cable */
+    for (int i = 0; i &lt; 100 &amp;&amp; !bus_get(); i++) busy_wait_us_32(5);
+    if (!bus_get()) { ds_dbg_stuck_low++; return false; }      /* stuck low: no pull-up or a short */
+    bus_low();
+    busy_wait_us_32(480);
+    uint32_t s = save_and_disable_interrupts();
+    bus_release();
+    busy_wait_us_32(70);
+    bool present = !bus_get();                  /* the sensor pulls the line low to say "here" */
+    restore_interrupts(s);
+    busy_wait_us_32(410);
+    if (!present) ds_dbg_no_presence++;
+    return present;
+}
+
+/// WRITE ONE BIT: a short low pulse means 1, a long low pulse means 0.
+/// Interrupts are paused so the knob interrupt cannot stretch the pulse.
+static void ow_write_bit(bool one) {
+    uint32_t s = save_and_disable_interrupts();
+    bus_low();
+    busy_wait_us_32(one ? 10 : 65);
+    gpio_put(dq, 1);                    /* actively drive high: a fast edge even if the pull-up is weak */
+    restore_interrupts(s);
+    busy_wait_us_32(one ? 55 : 5);
+}
+
+/// READ ONE BIT: pull low for 3 us, let go, look at the wire 13 us later.
+/// High = 1, low = 0 (the probe holds it low to send a 0).
+static bool ow_read_bit(void) {
+    uint32_t s = save_and_disable_interrupts();
+    bus_low();
+    busy_wait_us_32(3);
+    bus_release();
+    busy_wait_us_32(10);
+    bool v = bus_get();                 /* sampled 13 us after the falling edge */
+    restore_interrupts(s);
+    busy_wait_us_32(53);
+    return v;
+}
+
+static void ow_write_byte(uint8_t b, bool power) {
+    for (int i = 0; i &lt; 8; i++) { ow_write_bit(b &amp; 1); b &gt;&gt;= 1; }
+    if (!power) bus_release();          /* let the pull-up hold the line; power = keep driving it high */
+}
+static uint8_t ow_read_byte(void) {
+    uint8_t b = 0;
+    for (int i = 0; i &lt; 8; i++) b |= (uint8_t)ow_read_bit() &lt;&lt; i;
+    return b;
+}
+
+/* Dallas/Maxim CRC-8, polynomial x^8 + x^5 + x^4 + 1 (0x8C reflected) */
+/// CRC: a checksum the probe sends with its data. If our own sum does not
+/// match, the data was damaged on the wire and we throw it away.
+static uint8_t crc8(const uint8_t *d, int n) {
+    uint8_t crc = 0;
+    while (n--) {
+        uint8_t b = *d++;
+        for (int i = 0; i &lt; 8; i++) {
+            uint8_t mix = (crc ^ b) &amp; 1;
+            crc &gt;&gt;= 1;
+            if (mix) crc ^= 0x8C;
+            b &gt;&gt;= 1;
+        }
+    }
+    return crc;
+}
+
+uint32_t ds18b20_conv_ms(int bits) {
+    switch (bits) { case 9: return 94; case 10: return 188; case 11: return 375; default: return 750; }
+}
+int  ds18b20_resolution(void) { return resolution; }
+bool ds18b20_parasite(void)   { return parasite; }
+const uint8_t *ds18b20_rom(void) { return rom; }
+
+/// INIT: find the probe, read its 8-byte ID, and check that it is a DS18B20
+/// (family code 0x28). Tries 3 times. Called once at start-up with GP26.
+bool ds18b20_init(uint pin) {
+    dq = pin;
+    gpio_init(dq);
+    gpio_pull_up(dq);                   /* backup only: the external 4.7 k is what makes 1-Wire reliable */
+    bus_release();
+    converting = false;
+
+    for (int attempt = 0; attempt &lt; 3; attempt++) {
+        if (!ow_reset()) continue;
+        ow_write_byte(CMD_READ_ROM, false);
+        for (int i = 0; i &lt; 8; i++) rom[i] = ow_read_byte();
+        if (rom[0] != 0x28 || crc8(rom, 7) != rom[7]) { ds_dbg_rom_bad++; continue; }   /* 0x28 = DS18B20 family code */
+
+        /* Read Power Supply: a parasite-powered part pulls the line low during the read slot */
+        if (!ow_reset()) continue;
+        ow_write_byte(CMD_SKIP_ROM, false);
+        ow_write_byte(CMD_READ_POWER, false);
+        parasite = !ow_read_bit();
+        return true;
+    }
+    return false;
+}
+
+/// RESOLUTION: 9 bits = 0.5 C steps and fast (94 ms). 12 bits = 0.0625 C
+/// steps and slow (750 ms). The final firmware uses 9 bits.
+bool ds18b20_set_resolution(int bits) {
+    if (bits &lt; 9) bits = 9;
+    if (bits &gt; 12) bits = 12;
+    uint8_t cfg = 0x1F | (uint8_t)((bits - 9) &lt;&lt; 5);      /* config register: 0 R1 R0 1 1 1 1 1 */
+    if (!ow_reset()) return false;
+    ow_write_byte(CMD_SKIP_ROM, false);
+    ow_write_byte(CMD_WRITE_SCRATCH, false);
+    ow_write_byte(0x4B, false);                                  /* TH (alarm high, factory value) */
+    ow_write_byte(0x46, false);                                  /* TL (alarm low, factory value) */
+    ow_write_byte(cfg, false);
+
+    /* read it back to be sure */
+    uint8_t sp[9];
+    if (!ow_reset()) return false;
+    ow_write_byte(CMD_SKIP_ROM, false);
+    ow_write_byte(CMD_READ_SCRATCH, false);
+    for (int i = 0; i &lt; 9; i++) sp[i] = ow_read_byte();
+    if (crc8(sp, 8) != sp[8] || sp[4] != cfg) return false;
+    resolution = bits;
+    return true;
+}
+
+/// START: tell the probe to measure. This returns at once; the program keeps
+/// running the screen and knob while the probe works.
+bool ds18b20_start(void) {
+    if (!ow_reset()) return false;
+    ow_write_byte(CMD_SKIP_ROM, false);
+    ow_write_byte(CMD_CONVERT_T, parasite);      /* parasite: the line stays driven high (strong pull-up) while it converts */
+    conv_start_us = time_us_32();
+    converting = true;
+    return true;
+}
+
+/// DONE?: called every loop. Returns true when the measurement is ready.
+bool ds18b20_done(void) {
+    if (!converting) return false;
+    uint32_t elapsed = time_us_32() - conv_start_us;
+    if (parasite) {                                       /* cannot poll: wait out the datasheet time */
+        if (elapsed &lt; ds18b20_conv_ms(resolution) * 1000u) return false;
+        bus_release();
+        converting = false;
+        return true;
+    }
+    if (elapsed &lt; 20000u) return false;                   /* nothing converts in under ~20 ms */
+    if (ow_read_bit()) { converting = false; return true; }          /* reads 1 when finished */
+    if (elapsed &gt; ds18b20_conv_ms(resolution) * 1000u * 2u + 50000u) { /* never finished: give up */
+        converting = false;
+        ds_dbg_done_timeout++;
+        return true;                                      /* let read_raw fail its CRC / sanity check */
+    }
+    return false;
+}
+
+/// READ: get the 9 bytes, check them, and return the temperature in 1/16 C.
+/// Rejects: all zeros (wire stuck low), bad CRC, and 85 C (the power-on value).
+bool ds18b20_read_raw(int16_t *raw) {
+    uint8_t sp[9];
+    for (int attempt = 0; attempt &lt; 3; attempt++) {           /* the scratchpad can simply be read again */
+        if (!ow_reset()) continue;
+        ow_write_byte(CMD_SKIP_ROM, false);
+        ow_write_byte(CMD_READ_SCRATCH, false);
+        for (int i = 0; i &lt; 9; i++) sp[i] = ow_read_byte();
+        ow_reset();                                           /* end the transaction */
+
+        bool all_zero = true;
+        for (int i = 0; i &lt; 9; i++) if (sp[i]) all_zero = false;
+        if (all_zero) { ds_dbg_zero++; continue; }            /* a bus stuck low reads 00..00, which has a valid CRC */
+        if (crc8(sp, 8) != sp[8]) { ds_dbg_crc_bad++; continue; }
+        if (sp[0] == 0x50 &amp;&amp; sp[1] == 0x05 &amp;&amp; sp[6] == 0x0C) { ds_dbg_poweron++; return false; }   /* the 85 C power-on value */
+
+        int16_t r = (int16_t)((sp[1] &lt;&lt; 8) | sp[0]);
+        int undefined_bits = 12 - resolution;                 /* low bits are undefined below 12-bit */
+        r &amp;= (int16_t)~((1 &lt;&lt; undefined_bits) - 1);
+        *raw = r;
+        return true;
+    }
+    return false;
+}
+
+/// CONVERT: raw count / 16 = degrees C.
+float ds18b20_raw_to_c(int16_t raw) { return raw / 16.0f; }
+/* END AI GENERATED CODE */</pre>
+<h2 id="appendix_c_schematics">Appendix C. Schematics</h2>
+<p>The final wiring as built on Dec 8. Our firmware (bottle_ui.c) is the record of the pins, and every row below matches it.</p>
+<figure><a href="images/block_diagram.svg"><img src="images/block_diagram.svg" alt="Block diagram of the system"></a></figure>
+<h3 id="appc_pins">Pico pins</h3>
+<div class="table"><table>
+<tr><th>Part</th><th>Signal</th><th>Pico GPIO</th><th>Pico pin</th><th>Notes</th></tr>
+<tr><td>VNH5019 motor driver</td><td>INA</td><td>GP0</td><td>1</td><td>Direction (high = cooling)</td></tr>
+<tr><td>VNH5019 motor driver</td><td>INB</td><td>GP1</td><td>2</td><td>Direction</td></tr>
+<tr><td>VNH5019 motor driver</td><td>PWM</td><td>GP2</td><td>4</td><td>10 kHz, the duty sets the Peltier power</td></tr>
+<tr><td>DS18B20 probe</td><td>Data (DQ)</td><td>GP26</td><td>31</td><td>4.7 kΩ pull-up to 3.3 V</td></tr>
+<tr><td>Rotary encoder</td><td>A / B</td><td>GP12 / GP13</td><td>16 / 17</td><td>Internal pull-ups, common to GND</td></tr>
+<tr><td>Encoder push switch</td><td>SW</td><td>GP14</td><td>19</td><td>Other leg to GND. The code also accepts GP5, 8 to 11, 15, 27 and 28</td></tr>
+<tr><td>ILI9340 screen</td><td>SCK</td><td>GP19</td><td>25</td><td>Software SPI</td></tr>
+<tr><td>ILI9340 screen</td><td>MOSI</td><td>GP18</td><td>24</td><td>Software SPI</td></tr>
+<tr><td>ILI9340 screen</td><td>CS / D/C / RESET</td><td>GP22 / GP20 / GP21</td><td>29 / 26 / 27</td><td></td></tr>
+<tr><td>ILI9340 screen</td><td>Backlight</td><td>GP16</td><td>21</td><td>High = on</td></tr>
+<tr><td>ILI9340 screen</td><td>MISO</td><td>GP17</td><td>22</td><td>Wired but not used</td></tr>
+</table></div>
+<h3 id="appc_power">Power</h3>
+<div class="table"><table>
+<tr><th>From</th><th>To</th><th>Notes</th></tr>
+<tr><td>12 V supply (HF100W-SF-12, 8.5 A)</td><td>VNH5019 VIN and GND</td><td>Heavy wires</td></tr>
+<tr><td>VNH5019 OUTA / OUTB</td><td>DFRobot FIT0797 Peltier</td><td>Swapping these two wires swaps heating and cooling</td></tr>
+<tr><td>12 V supply</td><td>RECOM R-78K5.0-1.0 regulator</td><td>Its 5 V output feeds Pico VSYS (pin 39). Unplug the 5 V before plugging in USB.</td></tr>
+<tr><td>Pico 3V3 (pin 36)</td><td>VNH5019 VDD and probe VDD</td><td>3.3 V logic</td></tr>
+<tr><td>12 V supply</td><td>Sunon 80 mm fan, 2 wires</td><td>Always full speed</td></tr>
+<tr><td>All grounds</td><td>Common ground</td><td>Supply, driver, regulator, Pico, probe and screen</td></tr>
+</table></div>
+<p><strong>Planned but not built:</strong> the 60 °C thermal switch (attached but never mounted), a fan transistor on GP6, the fan speed wire on GP7, an HW-503 thermistor on GP27, and the driver fault sense on GP4.</p>
+<p><strong>No diode:</strong> the regulator feeds VSYS directly, so unplug the 5 V before plugging in USB.</p>
+
+<h2 id="appendix_d_cad_files">Appendix D. CAD files</h2>
+<p>These STL files can be opened in any 3D-printing program. Units are millimeters.</p>
+<div class="table"><table>
+<tr><th>File</th><th>Plastic</th><th>Print</th><th>Note</th></tr>
+<tr><td><a href="cad/base_shell.stl">base_shell.stl</a></td><td>ABS</td><td>1</td><td>Cut off the two inner flaps after printing</td></tr>
+<tr><td><a href="cad/insulation_disc.stl">insulation_disc.stl</a></td><td>ABS</td><td>1</td><td></td></tr>
+<tr><td><a href="cad/base_plate.stl">base_plate.stl</a></td><td>PLA</td><td>1</td><td>Still has the square duct. Remove it for the HP heatsink.</td></tr>
+<tr><td><a href="cad/sleeve.stl">sleeve.stl</a></td><td>PLA</td><td>1</td><td></td></tr>
+<tr><td><a href="cad/collar.stl">collar.stl</a></td><td>PLA</td><td>1</td><td></td></tr>
+<tr><td><a href="cad/collar_pin.stl">collar_pin.stl</a></td><td>PLA</td><td>2</td><td></td></tr>
+<tr><td><a href="cad/screen_housing.stl">screen_housing.stl</a></td><td>PLA</td><td>1</td><td></td></tr>
+<tr><td><a href="cad/front_cover.stl">front_cover.stl</a></td><td>PLA</td><td>1</td><td></td></tr>
+<tr><td><a href="cad/encoder_clip.stl">encoder_clip.stl</a></td><td>PLA</td><td>1</td><td></td></tr>
+<tr><td><a href="cad/probe_plug.stl">probe_plug.stl</a></td><td>PLA</td><td>1</td><td></td></tr>
+</table></div>
+<h2 id="appendix_e_who_did_what">Appendix E. Who did what</h2>
+<div class="table"><table>
+<tr><th>Person</th><th>Tasks</th></tr>
+<tr><td>Morgan Hardjadinata</td><td>CAD for v2, v3, and v4. Print files. Mechanical section of this page. Rewire for aesthetic purposes to fit the hardware in the housing.</td></tr>
+<tr><td>Luke Rattanavijai</td><td>v1 CAD in Autodesk Fusion. Soldered the point-to-point wiring to the Pico with Morgan, and helped wire and test the electronics: the 12 V supply, the R-78K 5 V regulator, the VNH5019 motor driver and the Peltier. Mapped the soldered lines while debugging. Wrote the electronics section (Section 4).</td></tr>
+<tr><td>Antranig Baghdassarian</td><td><strong>Final firmware: joined the Peltier PWM control with the screen program, and added the safety checks, USB commands (including the typed target), debug output and the multi-pin button input. Traced the braided screen wires with test code and moved the screen to software SPI. Firmware bench tests and thermal-camera video review. Heat-test logger and v5 shell (not used in the final unit). Software parts of this report and Appendix B.</strong></td></tr>
+</table></div>
+<figure><a href="images/team.jpg"><img src="images/team.jpg" alt="The three team members pointing at the finished unit on a shelf in the lab" loading="lazy"></a></figure>
+<p><em>The team with the finished unit, early on Dec 8.</em></p>
+<h2 id="appendix_f_references">Appendix F. References</h2>
+<ul>
+<li><a href="https://vanhunteradams.com/Pico/CourseMaterials/Final_Project.html">ECE 5730 final project page</a></li>
+<li>CAD and printing software: SolidCraft, Autodesk Fusion, Bambu Studio</li>
+<li>Raspberry Pi Pico C SDK (source and license): <a href="https://github.com/raspberrypi/pico-sdk">https://github.com/raspberrypi/pico-sdk</a></li>
+<li>RP2350 datasheet, including erratum RP2350-E9 on pull-down resistors: <a href="https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf">https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf</a></li>
+<li>DS18B20 temperature probe datasheet: <a href="https://cdn.sparkfun.com/datasheets/Sensors/Temp/DS18B20.pdf">https://cdn.sparkfun.com/datasheets/Sensors/Temp/DS18B20.pdf</a></li>
+<li>ILI9340 screen controller datasheet: <a href="https://cdn-shop.adafruit.com/datasheets/ILI9340.pdf">https://cdn-shop.adafruit.com/datasheets/ILI9340.pdf</a></li>
+<li>Adafruit GFX library, source of the 5 x 7 font table: <a href="https://github.com/adafruit/Adafruit-GFX-Library">https://github.com/adafruit/Adafruit-GFX-Library</a></li>
+<li>Adafruit ILI9341 library, source of the screen startup settings: <a href="https://github.com/adafruit/Adafruit_ILI9341">https://github.com/adafruit/Adafruit_ILI9341</a></li>
+<li>Bruce Land, ECE 4760 VGA graphics library (where our copy of the font file came from): <a href="https://people.ece.cornell.edu/land/courses/ece4760/pi_pico/vga16_v3/index_vga16_v3.html">https://people.ece.cornell.edu/land/courses/ece4760/pi_pico/vga16_v3/index_vga16_v3.html</a></li>
+<li>Bruce Land, ECE 4760 TFT display library for the PIC32 (our reference for the screen): <a href="https://people.ece.cornell.edu/land/courses/ece4760/PIC32/index_TFT_display.html">https://people.ece.cornell.edu/land/courses/ece4760/PIC32/index_TFT_display.html</a></li>
+<li>Pololu VNH5019 motor driver carrier, product page and pinout: <a href="https://www.pololu.com/product/1451">https://www.pololu.com/product/1451</a></li>
+<li>OneWire library for Arduino, by Paul Stoffregen (used by our bench-test logger; its timings guided our Pico 1-Wire driver): <a href="https://github.com/PaulStoffregen/OneWire">https://github.com/PaulStoffregen/OneWire</a></li>
+<li>DallasTemperature library for Arduino, by Miles Burton (used by our bench-test logger): <a href="https://github.com/milesburton/Arduino-Temperature-Control-Library">https://github.com/milesburton/Arduino-Temperature-Control-Library</a></li>
+<li>Raspberry Pi Pico 2 datasheet: <a href="https://datasheets.raspberrypi.com/pico/pico-2-datasheet.pdf">https://datasheets.raspberrypi.com/pico/pico-2-datasheet.pdf</a></li>
+<li>ST VNH5019A-E motor driver datasheet: <a href="https://www.st.com/resource/en/datasheet/vnh5019a-e.pdf">https://www.st.com/resource/en/datasheet/vnh5019a-e.pdf</a></li>
+<li>Pololu VNH5019 carrier schematic: <a href="https://www.pololu.com/file/0J503/VNH5019_carrier_schematic.pdf">https://www.pololu.com/file/0J503/VNH5019_carrier_schematic.pdf</a></li>
+<li>RECOM R-78K5.0-1.0 regulator datasheet: <a href="https://recom-power.com/pdf/Innoline/R-78K-1.0.pdf">https://recom-power.com/pdf/Innoline/R-78K-1.0.pdf</a></li>
+<li>DFRobot FIT0797 Peltier module (12 V, 3 A), the one we used: <a href="https://www.dfrobot.com/product-2317.html">https://www.dfrobot.com/product-2317.html</a></li>
+<li>MTDELE TEC1-12706 Peltier 4-pack, the 6 A module we first planned to use: <a href="https://www.amazon.com/dp/B0D7BLTF3W">https://www.amazon.com/dp/B0D7BLTF3W</a></li>
+<li>HP 577493-001 heatsink (used, eBay): <a href="https://www.ebay.com/itm/184683167022">https://www.ebay.com/itm/184683167022</a></li>
+<li>Neihepal 32 oz single-wall stainless steel bottle (Walmart): <a href="https://www.walmart.com/ip/Neihepal-32oz-Single-Wall-Stainless-Steel-Water-Bottle-with-Handle-BPA-Free-1-Pack/20218204296">https://www.walmart.com/ip/Neihepal-32oz-Single-Wall-Stainless-Steel-Water-Bottle-with-Handle-BPA-Free-1-Pack/20218204296</a></li>
+<li>Arctic MX-4 thermal paste: <a href="https://www.arctic.de/en/MX-4/ACTCP00002B">https://www.arctic.de/en/MX-4/ACTCP00002B</a></li>
+<li><a href="https://github.com/milesburton/Arduino-Temperature-Control-Library">HF100W-SF-12 12 V, 8.5 A power supply. Sunon EE80251S1-000U-A99 80 mm fan, borrowed from Prof. Joseph Skovira (no vendor link).</a></li>
+<li>Background: NIH StatPearls, “Dehydration” (29.5% of U.S. adults dehydrated): <a href="https://www.ncbi.nlm.nih.gov/books/NBK555956/">https://www.ncbi.nlm.nih.gov/books/NBK555956/</a></li>
+<li>Background: Szlyk et al. (1990), “Patterns of human drinking: effects of exercise, water temperature, and food consumption”: <a href="https://pubmed.ncbi.nlm.nih.gov/2302126/">https://pubmed.ncbi.nlm.nih.gov/2302126/</a></li>
+<li>Background: Szlyk et al. (1989), “Effects of water temperature and flavoring on voluntary dehydration in men”: <a href="https://pubmed.ncbi.nlm.nih.gov/2756057/">https://pubmed.ncbi.nlm.nih.gov/2756057/</a></li>
+<li><a href="https://github.com/milesburton/Arduino-Temperature-Control-Library">Patents: US 5,720,171, US 6,732,533, US 9,163,863, US 9,717,114 and US 10,443,908 (linked in Section 2)</a></li>
+<li>Thunderf00t, “Worlds First SELF-COOLING water bottle! -demo” (2017): <a href="https://www.youtube.com/watch?v=SNxoQovoX-s">https://www.youtube.com/watch?v=SNxoQovoX-s</a></li>
+<li>Technology Connections, “Thermoelectric cooling: it’s not great.”: <a href="https://www.youtube.com/watch?v=CnMRePtHMZY">https://www.youtube.com/watch?v=CnMRePtHMZY</a></li>
+<li>Fadzly et al. (2020), portable thermoelectric cooler and heater: <a href="https://iopscience.iop.org/article/10.1088/1757-899X/864/1/012216">https://iopscience.iop.org/article/10.1088/1757-899X/864/1/012216</a></li>
+<li>Vendor pages</li>
+</ul>
+</main>
+</div>
+</body>
+</html>

@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ScoPi — A Digital Oscilloscope</title>
+  <style>
+    :root {
+      --ink: #202a35;
+      --muted: #617080;
+      --accent: #236b67;
+      --accent-soft: #e8f2ef;
+      --line: #dce4e7;
+      --paper: #ffffff;
+      --page: #f3f6f6;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: 24px; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--page);
+      font: 16px/1.65 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .layout { display: grid; grid-template-columns: 245px minmax(0, 1fr); min-height: 100vh; }
+    aside {
+      position: sticky; top: 0; height: 100vh; overflow-y: auto;
+      padding: 28px 18px; background: #172b35; color: #edf4f3;
+    }
+    .site-name { margin: 0 0 5px; font-size: 1.05rem; font-weight: 700; }
+    .site-subtitle { margin: 0 0 25px; color: #b7c8c8; font-size: .85rem; }
+    nav .nav-heading {
+      margin: 22px 0 8px; color: #91b9b2; font-size: .72rem;
+      font-weight: 700; letter-spacing: .1em; text-transform: uppercase;
+    }
+    nav a {
+      display: block; padding: 5px 9px; border-radius: 6px;
+      color: #d9e5e4; text-decoration: none; font-size: .88rem;
+    }
+    nav a:hover, nav a:focus { background: #29434a; color: white; outline: none; }
+    nav a.sub { padding-left: 19px; color: #b9ccca; font-size: .82rem; }
+    main { width: min(100%, 1050px); margin: 0 auto; padding: 42px clamp(20px, 5vw, 64px) 80px; }
+    .hero {
+      padding: 42px clamp(22px, 5vw, 52px); margin-bottom: 30px;
+      background: #e4efec; border: 1px solid #d2e1dc; border-radius: 14px;
+    }
+    .eyebrow { color: var(--accent); font-size: .78rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+    h1 { margin: 8px 0 10px; font-size: clamp(2rem, 4vw, 3.1rem); line-height: 1.12; }
+    .byline { margin: 0; color: var(--muted); }
+    .summary {
+      margin-top: 24px; max-width: 760px; padding: 16px 19px;
+      background: rgba(255,255,255,.72); border-left: 4px solid var(--accent); border-radius: 5px;
+    }
+    section {
+      margin: 0 0 28px; padding: 28px clamp(18px, 3.5vw, 38px);
+      background: var(--paper); border: 1px solid var(--line); border-radius: 12px;
+    }
+    h2 { margin: 0 0 16px; padding-bottom: 9px; border-bottom: 1px solid var(--line); font-size: 1.65rem; }
+    h3 { margin: 26px 0 8px; color: #254f50; font-size: 1.18rem; }
+    h4 { margin: 18px 0 6px; font-size: 1rem; }
+    p { margin: 9px 0 13px; }
+    ul, ol { padding-left: 24px; }
+    li { margin: 5px 0; }
+    .note { padding: 12px 15px; background: var(--accent-soft); border-radius: 7px; }
+    .figure-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 18px; }
+    .figure-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    @media (max-width: 600px) {
+      .figure-grid.cols-2 { grid-template-columns: 1fr; }  /* stack on phones */
+    }
+
+    .figure-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    @media (max-width: 600px) {
+      .figure-grid.cols-3 { grid-template-columns: 1fr; }  /* stack on phones */
+    }
+    figure { margin: 20px auto; max-width: 760px; text-align: center; }
+    figure img { display: block; width: auto; max-width: 100%; max-height: 390px; height: auto; margin: 0 auto; object-fit: contain; }
+    figcaption { margin-top: 8px; color: var(--muted); font-size: .88rem; line-height: 1.45; }
+    .figure-grid figure { margin: 8px 0; }
+    .video-wrap { position: relative; width: min(100%, 760px); margin: 20px auto 8px; aspect-ratio: 16 / 9; background: #e8eeee; border-radius: 9px; overflow: hidden; }
+    .video-wrap iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+    .table-wrap { width: 100%; overflow-x: auto; margin: 16px 0 22px; }
+    table { width: 100%; max-width: 820px; margin: 0 auto; border-collapse: collapse; font-size: .9rem; line-height: 1.45; }
+    th, td { padding: 9px 11px; border: 1px solid #cbd6d9; text-align: left; vertical-align: top; }
+    th { background: #eaf1f0; color: #244648; }
+    .small-table table { max-width: 650px; }
+    .add { color: #1a7f37; }  /* green */
+    .del { color: #cf222e; }  /* red */
+    a { color: #176b83; text-decoration: underline; text-underline-offset: 2px; }
+    a:hover { color: #104b5b; }
+    aside a { text-decoration: none; }
+    code { padding: 2px 5px; background: #edf1f2; border-radius: 4px; font-size: .9em; }
+    footer { padding: 18px 5px; color: var(--muted); text-align: center; font-size: .85rem; }
+    @media (max-width: 800px) {
+      .layout { display: block; }
+      aside { position: relative; width: 100%; height: auto; padding: 18px; }
+      nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 2px 8px; }
+      nav .nav-heading { grid-column: 1 / -1; margin-top: 12px; }
+      main { padding: 20px 14px 50px; }
+      .hero { padding: 28px 22px; }
+    }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <aside>
+    <p class="site-name">ScoPi</p>
+    <p class="site-subtitle">ECE 4760 · Final Project</p>
+    <nav aria-label="Table of contents">
+      <div class="nav-heading">Contents</div>
+      <a href="#introduction">1. Project Introduction</a>
+      <a href="#high-level">2. High Level Design</a>
+      <a class="sub" href="#motivation">2.1 Motivation</a>
+      <a class="sub" href="#background-math">2.2 Background Math</a>
+      <a class="sub" href="#logical-structure">2.3 Logical Structure</a>
+      <a class="sub" href="#tradeoffs">2.4 Tradeoffs &amp; Limitations</a>
+      <a class="sub" href="#copyright">2.5 Copyright</a>
+      <a href="#hardware-software">3. Program / Hardware Design</a>
+      <a class="sub" href="#hardware">3.1 Hardware Design</a>
+      <a class="sub" href="#software">3.2 Software Design</a>
+      <a href="#failures">4. Points of Failure</a>
+      <a href="#results">5. Results</a>
+      <a class="sub" href="#dc-results">5.1 DC Testing</a>
+      <a class="sub" href="#ac-results">5.2 AC Testing</a>
+      <a class="sub" href="#accuracy">5.3 Accuracy</a>
+      <a class="sub" href="#speed">5.4 Speed</a>
+      <a class="sub" href="#safety">5.5 Safety</a>
+      <a class="sub" href="#usability">5.6 Usability</a>
+      <a href="#conclusion">6. Conclusion</a>
+      <a href="#ai">7. AI Acknowledgements</a>
+      <a class="sub" href="#ai-programming">7.1 Programming</a>
+      <a class="sub" href="#prompt-log">7.2 Prompt Log</a>
+      <a class="sub" href="#ai-additional">7.3 Additional</a>
+      <a href="#appendix">8. Appendix</a>
+    </nav>
+  </aside>
+
+  <main>
+    <header class="hero">
+      <div class="eyebrow">ECE 4760 · Final Project</div>
+      <h1>ScoPi: Open-Source Digital Oscilloscope</h1>
+      <p class="byline">Richard Wang (rzw2)</p>
+      <h3>Project Demonstration</h3>
+      <div class="video-wrap">
+        <iframe src="https://www.youtube.com/embed/sK72VhCZZVk"
+          title="ScoPi project demonstration" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          allowfullscreen loading="lazy"></iframe>
+      </div>
+    </header>
+
+    <section id="introduction">
+      <h2>1. Project Introduction</h2>
+      <p><strong>Project overview:</strong> ScoPi is an open-source digital oscilloscope with auto-ranging analog front end, DMA-based sampling, VGA waveform display, and rotary encoders to adjust trigger, position, scale, and measurements
+      </p>
+    </section>
+
+    <section id="high-level">
+      <h2>2. High Level Design</h2>
+      <div id="motivation">
+        <h3>2.1. Rationale and Motivation</h3>
+        <p>I wanted my final project to be a culmination of the skills I’ve learned as an ECE student at Cornell. I wanted to combine software and hardware into a system that can both be continually improved upon and have future applications for my other work here. Coupled with my frugality, I wanted a system that was at least somewhat portable and inexpensive to recreate. I landed on emulating an oscilloscope, an instrument that has been and will continue to be fundamental to my journey to be an engineer. </p>
+        <p>I was especially inspired by the previous lab 2 and 3 ECE 4760/5730 students completed in the semester. I used the same control interface in lab2 with rotary encoders to adjust parameters and a similar serial peripheral interface in lab3 to constantly print ADC and voltage values. Working on this project successfully allowed me to apply my learned knowledge from coursework such as ECE 3150 - Microelectronics, ECE 3140 - Embedded Systems, and of course ECE 4760 - Microelectronics. Eventually, I want to iterate on this project by swapping the breadboard circuit for a PCB and adding a second oscilloscope, microcontroller-based logic analyzer and signal generator to replicate a basic test bench. </p>
+      </div>
+
+      <div id="background-math">
+        <h3>2.2. Background Math</h3>
+        <h4>2.2.1. ADC Resolution</h4>
+        <p> The RP2350 produces 12-bit ADC samples and can only read voltages from ground 0 to ADC reference voltage (3.3V supply). This gives 4096 (2^12) possible unique codes. This is why this system biases 0 V to 2048 ADC (read negative voltages)  and uses voltage dividers to shrink voltage.</p>
+        <h4>2.2.2. Nyquist–Shannon Sampling Theorem</h4>
+        <p> This theorem says  a continuous signal must be sampled at more than twice its maximal frequency to capture all signal information and accurately reconstruct it. </p>
+        <p class="note"><strong>Sampling condition:</strong> F_s &gt; 2F_max</p>
+        <p>If the above condition is false, aliasing occurs. A high-frequency signal appears to be low frequency. We attenuate this in hardware via an anti-alias/low-pass filter and rotary encoders that increase sampling frequency. </p>
+        <h4>2.2.3. Loading Effect and Buffers</h4>
+        <p>When a measurement device or another circuit is connected to a signal/the output terminals of a voltage divider, it often draws some current as a load resistor in parallel. This reduces effective resistance and decreases the measured voltage (between measured terminals).  However, a load can be negligible if its resistance is very high ( 1/Req = 1/R + 1/RL), giving the intuition for a buffer. </p>
+        <h4>2.2.4. Parasitic Capacitance and Compensation</h4>
+        <p>A capacitor is two conductors separated by an insulator. Any two pieces of metal that are close in space can inadvertently form a capacitor, leading to parasitic capacitance. Some common sources that are relevant to this system include a breadboard (uses metal strips separated by plastic), chip or switch pins to ground, wires, diodes (the junction inside can act as a tiny capacitor), an op-amp’s input, and a cable. Each contribution is tiny (scale of pf), but they cannot be removed at nodes. This is harmless with slow signals or when source resistance to a node is small. However, with large resistance and fast edges, this will round edges as capacitance has to charge/discharge through said resistance. From its datasheet, the 74HC4053’s common pin adds 8 pf and a breadboard likely adds ~25 pf. 
+
+Cp forms a RC filter with the divider output node’s source resistance. For the 2:1 range, Rth = 455 kΩ (910 kΩ resistors in parallel) and Fc = 1/(2π(455 kΩ)Cp). If Cp ~= 33pf, Fc = ~10.6 kHz and RC = 15us.
+
+ v(t) = V_final × (1 − e^(−t/τ)), where τ = R × C
+
+The 10-90% rise time is the time to get from 10% of the final value to 90%.
+10% and 90% are reached 0.105τ and 2.305τ, giving a rise time of 2.2τ = 33 us.
+
+The fastest timebase of this system is 60 us/div, meaning rise time can span ~0.55 of a horizontal division (The pico’s ADC limit is 500 ksps and the corresponding sample rate is samples / (div * time div) = 255 / (10 * 60 us) = 425 ksps ).  
+
+Since parasitic capacitance cannot be eliminated or ignored, I account for it via compensation capacitors. 
+</p>
+      </div>
+
+      <div id="logical-structure">
+        <h3>2.3. Logical Structure</h3>
+        <figure>
+          <img src="images/fig1.jpg" alt="ScoPi system block diagram" onerror="this.closest('figure').hidden=true">
+          <figcaption>Figure 1: System block diagram</figcaption>
+        </figure>
+        <div class="figure-grid">
+          <figure>
+            <img src="images/fig2.jpg" alt="Circuit schematic" onerror="this.closest('figure').hidden=true">
+            <figcaption>Figure 2: Circuit schematic</figcaption>
+          </figure>
+          <figure>
+            <img src="images/fig3.jpg" alt="ScoPi breadboard" onerror="this.closest('figure').hidden=true">
+            <figcaption>Figure 3: Breadboard; exposed wires are the input and output probes</figcaption>
+          </figure>
+        </div>
+        <ol>
+          <li><strong>Conditioning input:</strong>  the analog front end biases the incoming signal so that ADC can read it safely. The analog switch selects the 2:1 or 10:1 input ranges while the op-amp buffers the signal and the anti-alias filter removes high-frequency content (mostly). </li>
+          <li><strong>Acquiring samples:</strong>  the RP2350’s ADC samples the incoming conditioned signal safely while DMA continuously writes samples into a circular buffer.</li>
+          <li><strong>Finding and displaying the waveform:</strong> using Bruce Land’s version of the VGA driver, the system uses two frame buffers. One writes while the other displays to the screen, so that we avoid screen tearing and always keep a consistent snapshot of the sample buffer. Software will search for a trigger crossing, select the display window, and draw the corresponding waveform. </li>
+          <li><strong>User input:</strong>  interacting with the rotary encoders triggers interrupts that update parameters like timebase, voltage scale, trigger level, and cursor position. Software waits until samples with new settings fill the sample buffer to redraw trace and calculate cursor measurements. </li>
+        </ol>
+        <p class="note"><strong>Note:</strong> The VGA frame buffers and the ADC/DMA sample buffers are not the same!</p>
+      </div>
+
+      <div id="tradeoffs">
+        <h3>2.4. Tradeoffs and Limitations</h3>
+        <p>SThis system prioritizes an accessible, low-cost build over a typical, commercial oscilloscope. DMA captures the ADC while PIO and a separate DMA chain generate the VGA display. At the cost of RAM, GPIOs, and a monitor, this achieves continuous acquisition and a double-buffered display. The 2:1 input range allows finer resolution, ~1.6 mV per ADC count, while the 10:1 range extends that to ~7.8 mV per count. ScoPi can only accurately represent a 212.5 kHz signal (half of 425 ksps max sample rate). Behavior is undefined for signals with Vpp higher than 32V (max of 10:1 range; adding another divider with larger step-down could fix). Constructing the system on a breadboard made the circuit easy to change/build, but loose connections and parasitic capacitance made it difficult to reproduce results over time (and debug/isolate issues). I tuned the trimmer capacitors manually by looking at the VGA display since I had no instrument to measure capacitance (they may/may not be near designed values). A PCB would greatly improve mechanical stability and decrease variance, but I did not have time to design one.</p>
+      </div>
+
+      <div id="copyright">
+        <h3>2.5. Copyright</h3>
+        <p>This system uses the Protothreads library by Adam Dunkels, the VGA graphics library by Hunter Adams, and VGA/double-buffering and <code>pt_cornell</code> additions by Bruce Land.</p>
+        <p>License:
+Copyright (c) 2004-2005, Swedish Institute of Computer Science. All rights reserved.
+ 
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+3. Neither the name of the Institute nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+</p>
+      </div>
+    </section>
+
+    <section id="hardware-software">
+      <h2>3. Program / Hardware Design</h2>
+      <div id="hardware">
+        <h3>3.1. Hardware Design</h3>
+        <h4>3.1.1. Voltage Dividers</h4>
+        <p>A voltage divider is a simple circuit that steps down an input voltage Vin to Vout by some factor. In our case, this is done by wiring resistors in series across a voltage source, splitting voltage between them. Additionally, the bottom end of the divider is tied to a bias voltage instead of ground so that 0V at the input produces ADC at mid-scale (1.65V or 2048), accounting for negative voltages. The 74HC4053 switch (driven by GPIO 15) selects the bottom resistor and its bias. </p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Parameter</th><th>2:1 range</th><th>10:1 range</th></tr></thead>
+            <tbody>
+              <tr><td>Top resistor R1</td><td>910 kΩ</td><td>910 kΩ</td></tr>
+              <tr><td>Bottom resistor</td><td>910 kΩ to 3.3 V</td><td>100 kΩ to Vb</td></tr>
+              <tr><td>Input span</td><td>About ±3.2 V</td><td>About ±16 V (32 Vpp)</td></tr>
+              <tr><td>Input resistance</td><td>About 1.8 MΩ</td><td>About 1.0 MΩ</td></tr>
+              <tr><td>Input voltage per ADC count</td><td>About 1.6 mV</td><td>About 7.8 mV</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The 2:1 divider passes half of input voltage so the other half can simply come from the pico’s nominal 3.3V (measured to be 3.21 V). The 10:1 divider passes only a tenth of the input voltage. Since the remaining contribution (90% of bias voltage) must contribute 2048 counts (1.605 V), Vb = 1.605 V/ 0.9 = 1.78V. This bias voltage is generated using yet another voltage divider with ((7.5 kΩ + 510 Ω) || 10 kΩ ~= 4.45 kΩ)</p>
+        <h4>3.1.2. Anti-alias Filter</h4>
+        <p>This simple filter is a 220Ω resistor connected in series between the signal buffer op amp output and ADC input and 2.2nF capacitor connected between ADC input and ground . A capacitor’s impedance is dependent on frequency.</p>
+        <p> XC = 1/2πfC -> as frequency increases, impedance -> 0 
+Effectively low frequency signals have high impedance, so less current flows through the capacitor to ground and most of the signal reaches ADC. . Conversely, high frequency signals have low impedance, so most of the signal is diverted to ground. For this filter in particular, the cut-off frequency is 1/2π(220 Ω * 2.2nF) = ~329 kHz (at this frequency, output is 70.7% of input). </p>
+        <h4>3.1.3. Buffers</h4>
+        <p>A buffer isolates one circuit stage from the next while keeping signal voltage constant (ideally). It uses a high input impedance to draw minimal source current, reducing the effect of loading. Its low output impedance can drive a load (ADC input or Vb in our case). This system uses 2 buffers as a unity-gain follower with output tied to inverting input.</p>
+        <p>U1A (signal buffer): As mentioned above, the divider output node A sees 455 kΩ in the 2:1 range. In the 10:1 range, it will see 90 kΩ (910 kΩ || 100 kΩ). ADC draws current each sample through these resistances, lowering the reading without a buffer. This buffer allows the anti-alias filter to set bandwidth. Its low output impedance charges the ADC’s sampling capacitor quickly. </p>
+        <p>U1B (bias buffer) Recall that the bias divider sets Vb ~= 1.78 V, with a source resistance of 4.45 kΩ. In the worst case where node A voltage is 0 and Vb is 1.78 V, the max current is 1.78 V/ 100 kΩ = 17.8 uA. Without a buffer, current flows through the thevenin 4.45 kΩ resistance, resulting in a voltage drop of 79 mV(17.8 uA * 4.45 kΩ ~= 79 mV). This may be initially small, but the 10:1 range will amplify this error by 9x, scaling it up to ~0.7 V. </p>
+        <h4>3.1.4. Compensation Capacitors</h4>
+        <p>Previously, it was derived that node A has ~33pF to ground. Node A is in parallel with a resistor divider (R1 and R2)  and a capacitor divider (C1 and Cp + C2). When signals are slow, capacitor impedance is huge and the resistor divider decides how much of the signal reaches A. When signals are fast, they pass through the capacitors. </p>
+        <p> @ low f: VA dominated by resistor divider </p>
+        <p> @ high f: VA dominated by capacitor divider </p>
+
+        <p>Each divider passes a fraction of the signal to A (R2/( R1 + R2) or C1/(C1 + CP + C2)). If these ratios match, every frequency is scaled the same. Otherwise, scaling is dependent on frequency. Setting the fractions equal gives R1 * C1 = R2 * (CP + C2. )This warrants the theoretical C1 and C2 values of 33pF and 267 pF.</p>
+
+        <p>Capacitor ratio too low -> rounded corners; ratio too high -> fast edges overshoot</p>
+        <h4>3.1.5. MCP6022</h4>
+        <p>This chip contains 2 CMOS op-amps with 10 MHz bandwidth and 2.5-5.5V supply range. In this system, each half ties its output back to inverting input (output follows non-inverting input; avoid loading node A or bias divider). </p>
+        <h4>3.1.6. 74HC4053</h4>
+        <p>This analog switch contains 3 SPDT switches (one common pin, two output pins) and an active-low enable (wired to ground). Each switch connects its common pin based on its select input (S0, S1, S2 for switches A, B, C). Leaving switch C unused in our system, switch A selects the bottom input range divider (910 kΩ or 100 kΩ) and switch B connects/disconnects C2 from the circuit. S0 and S1 are both tied to GPIO 15, so that a switch to the 10:1 range automatically connects C2 as well. </p>
+        <h4>3.1.7. Rotary Encoders</h4>
+        <p>One one side, the rotary encoder has 3 pins: A, COM and B. The rotary encoder contains a spinning disk with grounded, metal contact pads. The stationary A and B pins rub against the disk as it turns. When either pin contacts a pad, they are grounded. If between pads, they are pulled high via pull-up resistors. The pins are offset so that turning CW first ensures A contacts a metal pad first and vice versa. The rotary encoder can also function as a switch upon pressing and configuring its 2 pins on the opposite side. Because this encoder uses mechanical contacts, 10nF capacitors are connected to each pin for debouncing (one turn/press does not register as multiple). </p>
+        <figure>
+          <img src="images/fig4.png" alt="Rotary encoder operation diagram" onerror="this.closest('figure').hidden=true">
+          <figcaption>Figure 4: Rotary encoder operation (reference image from Hunter Adams’ rotary encoder webpage)</figcaption>
+        </figure>
+        <h4>3.1.8. VGA Display and Connector</h4>
+        <p>The VGA display uses HSYNC and VSYNC timing pulses to start a new row and frame. It uses 3 color lines (red, green, blue ranging from 0 to 0.7V) to set each pixel's brightness. According to Hunter Adams’ webpage, the monitor used has a 70 Ω resistor to ground inside on each color line.  A 330 Ω resistor between each color GPIO and the connector forms a divider, stepping down  the pico’s 3.3 V to ~0.58 V (safely under 0.7 V).</p>
+        <figure>
+          <img src="images/fig5.png" alt="VGA connector pinout" onerror="this.closest('figure').hidden=true">
+          <figcaption>Figure 5: VGA plug and signal connections (reference image from Hunter Adams’ VGA driver webpage)</figcaption>
+        </figure>
+      </div>
+
+      <div id="software">
+        <h3>3.2. Software Design</h3>
+        <h4>3.2.1. ADC and DMA with Snapshots</h4>
+        <p>While ADC samples continuously, DMA writes each count into a 512-sample circular buffer without blocking. Sample rate is set by the ADC clock divider. 
+set_sample_rate()ensures that the 255 display samples always span the entirety of the 10 horizontal divisions (2500us/div to 60 us/div =10 ksps to 425 ksps; reminder that ADC limit is 500 ksps). Each frame, the DMA’s write address is read to search for the oldest sample to overwrite. The entire ring is copied into a separate snapshot so drawing is uninterrupted while DMA writes. Auto-ranging also uses this snapshot. If 8 samples in 3 consecutive windows are close to ADC min/max, the system switches from the 2:1 to 10:1 divider. </p>
+        <h4>3.2.2. Controls and Drawing/Display</h4>
+        <p>The five rotary encoder trigger <code>trigger_isr</code> upon an A or SW pin falling edge (arbitrarily choose A over B, A goes from high to low when initiating contact with metal pad; SW_PIN held high initially -> press to ground). Rotation adjusts parameters like trigger level; a CW rotation will increment. A button presses toggles between modes like Auto and Normal for trigger. The VGA driver uses 2 frame buffers, drawing a hidden one while displaying the other. They are swapped via a DMA chain at the end of a displayed frame. The 10x8 grid, axes, label, trigger marker, and 256 samples are drawn (draw 256 instead of full 512 so the trigger has “extra” data around trace -> horizontal scroll) . Each sample is converted from ADC to an estimated voltage (using equation for VA given current input divider) to a coordinate using current volts/div and position of 0V . The draw thread yields to the  LED/serial thread with PT_YIELD_UNTIL(draw_start_signal()) until a swap. Maintaining a stable display was definitely the hardest task. Each update to the program involved more drawing and integration/synchronization between ADC, DMA, and VGA. For example, configuring the rotary encoder to change the timebase required allowing the sample ring to refill completely at a new rate. A range switch had to invalidate old traces and redraw the signal with a new trigger. Cursor measurements and different trigger modes had to freeze the trace entirely. Adding new functionality always involved  more complexity. </p>
+        <h4>3.2.3. Trigger and Cursors</h4>
+        <p><code>trigger_search</code> checks the snapshot for a rising edge (previous sample voltage lower than trigger level while next sample voltage is greater), picking the one closest to the middle of the buffer (guarantees samples before and after). The display window starts a fixed distance from the best crossing. For a periodic signal, the same rising edge will appear at the same point on the screen every frame, keeping the waveform steady instead of scrolling. Auto mode keeps drawing a trace even if no trigger is detected, normal mode displays the most recent trace with a trigger until a new trigger appears, and single mode freezes the trace until the trigger button is pressed again. </p>
+        <p>The cursor button traverses states: off, cursor1, cursor2, and locked. Adjusting the knob displaces a cursor horizontally. When the locked state is entered, the program considers the window of samples between the two cursors. Three measurements are performed: Vpp (max - min), mean, and frequency. </p>
+      </div>
+    </section>
+
+    <section id="failures">
+      <h2>4. Points of Failure</h2>
+      <p>Breadboard connections were the biggest issues and caused variation. Known-voltage readings would shift often, so I would have to always check that every component was pushed down into through-holes and not touching anything they should not be. I tested ScoPi under a 250 kHz signal (see Results section). It correctly captured the shape, Vpp, and mean, but could not measure frequency as expected. I could not perfectly tune the trimmer capacitors, so ScoPi is unable to perfectly display/represent fast edges. I had to abandon some ideas I thought of throughout the design process like configuring a second oscilloscope, channel, a button for autoset, and a PCB. I simply ran out of time and GPIOs to accomplish these. </p>
+    </section>
+
+    <section id="results">
+      <h2>5. Results</h2>
+      <div id="dc-results">
+        <h3>5.1. Comparison Using DC Power Supply</h3>
+        <p>To compare the accuracy of the ScoPi, I connected the input and ground probes of a DC power supply. I verified that the input voltage very nearly matched the serial monitor’s Vin estimate (5 messages). To quantify, I will perform a simpler  percent error analysis (|experimental - accepted|/|accepted| * 100%) . These were just some of the voltages I tested. I tested more for verification to similar results. </p>
+        <figure>
+          <img src="images/fig6.png" alt="Sample serial monitor output" onerror="this.closest('figure').hidden=true">
+          <figcaption>Figure 6: Sample serial monitor output</figcaption>
+        </figure>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Supply</th><th>Range</th><th>ScoPi mean (5 readings)</th><th>Absolute error</th><th>Percent error</th></tr></thead>
+            <tbody>
+              <tr><td>0.02 V</td><td>2:1</td><td>−0.042 V</td><td>−0.062 V</td><td>Not meaningful near 0 V</td></tr>
+              <tr><td>2.98 V</td><td>2:1</td><td>2.946 V</td><td>−0.034 V</td><td>1.14%</td></tr>
+              <tr><td>4.99 V</td><td>10:1</td><td>5.046 V</td><td>+0.056 V</td><td>1.12%</td></tr>
+            </tbody>
+          </table>
+          <p>Figure 7: DC testing results (table shown above)</p>
+        </div>
+        <div class="figure-grid cols-2">
+          <figure><img src="images/fig8.jpg" alt="Zero volt input signal" onerror="this.closest('figure').hidden=true"><figcaption>Figure 8: 0 V signal</figcaption></figure>
+          <figure><img src="images/fig9.jpg" alt="Five volt input signal" onerror="this.closest('figure').hidden=true"><figcaption>Figure 9: 5 V signal</figcaption></figure>
+          <figure><img src="images/fig10.jpg" alt="Floating input signal" onerror="this.closest('figure').hidden=true"><figcaption>Figure 10: Floating input (biased to mid-rail)</figcaption></figure>
+          <figure><img src="images/fig11.jpg" alt="Pico PWM signal" onerror="this.closest('figure').hidden=true"><figcaption>Figure 11: Pico PWM</figcaption></figure>
+        </div>
+        <p>Across this first set of tests, ADC readings only varied 1-2 counts per voltage level (excluding PWM). Still there is a constant error: ~20-40 counts for the 2:1 range and ~7 counts on the 10:1 range. This can likely be attributed to resistor tolerance and small differences between the voltages that the software expects and the real voltages. </p>
+      </div>
+
+      <div id="ac-results">
+        <h3>5.2. Comparison Using an Oscilloscope and Signal Generator</h3>
+        <p>To quantify ScoPi’s accuracy in capturing AC signals, I tested it against an oscilloscope using a signal generator. These were just some of the signals I tested. I tested more for verification to similar results(switching settings like frequency, Vpp, DC offset).</p>
+        <div class="figure-grid cols-2">
+          <figure><img src="images/fig12.jpg" alt="Tektronix sine wave display" onerror="this.closest('figure').hidden=true"><figcaption>Figure 12: Tektronix display for sine wave</figcaption></figure>
+          <figure><img src="images/fig13.jpg" alt="ScoPi sine wave display" onerror="this.closest('figure').hidden=true"><figcaption>Figure 13: ScoPi display for sine wave</figcaption></figure>
+          <figure><img src="images/fig14.jpg" alt="Tektronix square wave display" onerror="this.closest('figure').hidden=true"><figcaption>Figure 14: Tektronix display for square wave</figcaption></figure>
+          <figure><img src="images/fig15.jpg" alt="ScoPi square wave display" onerror="this.closest('figure').hidden=true"><figcaption>Figure 15: ScoPi display for square wave</figcaption></figure>
+          <figure><img src="images/fig16.jpg" alt="Tektronix ramp wave display" onerror="this.closest('figure').hidden=true"><figcaption>Figure 16: Tektronix display for ramped wave</figcaption></figure>
+          <figure><img src="images/fig17.jpg" alt="ScoPi ramp wave display" onerror="this.closest('figure').hidden=true"><figcaption>Figure 17: ScoPi display for ramped wave</figcaption></figure>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Signal</th><th>Measurement</th><th>ScoPi</th><th>Percent error</th></tr></thead>
+            <tbody>
+              <tr><td rowspan="3">Sine, 1.97 kHz, ~2.1 Vpp</td><td>Mean</td><td>−0.021 V</td><td>9.9% (about 2 mV, one count)</td></tr>
+              <tr><td>Frequency</td><td>1980.6 Hz</td><td>0.39%</td></tr>
+              <tr><td>Vpp</td><td>1.925 V</td><td>7.5%</td></tr>
+              <tr><td rowspan="3">Square, 3.98 kHz, ~3.1 Vpp</td><td>Mean</td><td>−1.091 V</td><td>0.82%</td></tr>
+              <tr><td>Frequency</td><td>3987.7 Hz</td><td>0.17%</td></tr>
+              <tr><td>Vpp</td><td>2.458 V</td><td>18.6%</td></tr>
+              <tr><td rowspan="3">Ramp, 250 kHz, 3.6 V offset, ~7.2 Vpp</td><td>Mean</td><td>3.585 V</td><td>0.59%</td></tr>
+              <tr><td>Frequency</td><td>1073.7 Hz</td><td>Invalid (above Nyquist)</td></tr>
+              <tr><td>Vpp</td><td>7.782 V</td><td>8.1%</td></tr>
+            </tbody>
+          </table>
+          <p>Figure 18: AC testing results (table shown above)</p>
+        </div>
+      </div>
+
+      <div id="accuracy">
+        <h3>5.3. Accuracy</h3>
+        <p>As a whole, frequency was within 0.4% for both signals below the Nyquist limit, and mean was within 1% except near 0 V (not enough ADC resolution). Vpp reads low by 7-19% on the two slower signals. The causes are likely incorrect compensation.The highest percent error was observed with the square wave, which is expected since the ScoPi struggles the most with capturing fast edges. Here, narrow peaks between samples could be missed.. To test the signal frequency limit, at 250 kHz, the fastest signal aliases, but the mean and approximate amplitude survived. </p>
+      </div>
+      <div id="speed">
+        <h3>5.4. Speed</h3>
+        <p>DMA writes a 512-sample ring according to sample rate (~10.2ksps - 425 ksps; adjustable via rotary encoder). Of the samples, display draws using half–256 samples for each trace. VGA output uses PIO, DMA, and double buffering to refresh at 60 fps with minimal flicker and tearing. Still, there can be a slight delay when settings change. A timebase change has to wait for the full 512-sample buffer to refill (512 / sample rate). The automatic input range switch also waits for repeated clipping followed by a settling delay ( circuitry) for insurance. Rotary encoders and buttons are tied to GPIO interrupts (responsive when drawing) to change trigger, time scale, voltage scale, position, cursors, and measurements. <code>protothread_toggle25</code> (LED & serial) and <code>protothread_draw</code> run together as threads on core0. A serial message is printed 10 times a second while DMA captures ADC and VGA displays. </p>
+      </div>
+      <div id="safety">
+        <h3>5.5. Safety</h3>
+        <p>Safety is enforced mainly via hardware. The 2:1 and 10:1 input ranges, high magnitude series resistor (R1), clamp diodes, and op-amp all bias and condition the signal for ADC to safely read. 
+On the software side, repeated ADC clipping in the 2:1 range  is detected and causes a switch to the 10:1 range. The main protection mechanism is the 910 kΩ resistor as it prevents large current draw. Still, it is unsafe to connect ScoPi to unknown high-energy circuits. There is no established maximum safe input. It is best to adhere to the nominal 32Vpp range. </p>
+      </div>
+      <div id="usability">
+        <h3>5.6. Usability</h3>
+        <p>This project was meant to be extremely accessible to myself and other users. It is intended for supporting the development of other projects. Thus, it can only handle up to 32 Vpp.  However, in hindsight, there are some barriers to usage. The system requires a VGA driver, VGA cable, and a monitor. Excluding this, all necessary components are inexpensive and accessible. In the future, I may create a different version of the system that uses a smaller, more portable and accessible screen such as an OLED or SPI TFT. Still, I believe the control interface is very intuitive due to its simplicity (5 rotary encoders). To measure a desired signal, the user simply has to wire the signal’s to the input and ground probes (row 24 and 7 of the breadboard). I have included the programs, expected behavior, and LTspice files I used to incrementally build the system. </p>
+      </div>
+    </section>
+
+    <section id="conclusion">
+      <h2>6. Conclusion</h2>
+      <p>What I would do differently (start earlier): design and use a PCB, removing variation due to the breadboard (I definitely should have trimmed the through-hole components regardless). I would tune the compensation against a known test signal with a capacitance meter and use precision resistors. I would add support for an autoset and screenshot features and a second channel to match traditional oscilloscopes. I would try to design a holder for the PCB and VGA plug so the project looks more aesthetic. I would have also tried to style the website myself if I had more time rather than use AI. </p>
+      <p>The VGA display follows standard 640×480 at 60 Hz timing.  ScoPi was not designed with any measurement safety standard like IEC 61010 in mind. </p>
+      <p>For intellectual property,  I reused the VGA driver by Hunter Adams, the double-buffering and <code>pt_cornell</code> additions by Bruce Land, Adam Dunkels' protothreads library (called macros without modification), Pico SDK, and my own code from Labs 2 and 3. I signed no non-disclosure agreements, did not reverse-engineer a design, and used no public-domain code that required special handling. Oscilloscopes have been around for decades, and there have been many projects that replicate one’s functionality, so I do not see any patent opportunities here. </p>
+    </section>
+
+    <section id="ai">
+      <h2>7. AI Acknowledgements</h2>
+      <div id="ai-programming">
+        <h3>7.1. Programming</h3>
+        <p >Claude was used to suggest alternative design choices and as a coding assistant. All AI-generated code was modified, understood, and tested before integration. </p>
+      </div>
+      <div id="prompt-log">
+        <h3>7.2. Prompt Log</h3>
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>Prompt</th>
+        <th>Edits</th>
+        <th>Date</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Implement copying a snapshot</td>
+        <td><code>copy_adc_ring_snapshot</code>  (<span class="add">+15</span> / <span class="del">−3</span>)</td>
+        <td>11/20</td>
+      </tr>
+      <tr>
+        <td>How to implement horizontal position (do not write code)</td>
+        <td>N/A. Suggested using a separate display buffer with half the 512 ADC samples</td>
+        <td>11/29</td>
+      </tr>
+      <tr>
+        <td>Implement freezing a trace</td>
+        <td><span class="add">+72</span> / <span class="del">−7</span></td>
+        <td>12/1</td>
+      </tr>
+      <tr>
+        <td>What would the pseudocode be for setting sample rate</td>
+        <td>N/A. Provided pseudocode (reference for <code>set_sample_rate</code> function)</td>
+        <td>12/1</td>
+      </tr>
+      <tr>
+        <td>Implement waiting to refill buffer after a change in param</td>
+        <td><span class="add">+50</span> / <span class="del">−15</span></td>
+        <td>12/2</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+      </div>
+      <div id="ai-additional">
+        <h3>7.3. Additional</h3>
+        <p>Claude was used to draw the schematic seen in the demo (I designed the circuit in LTspice prior)</p>
+        <p>Claude was used to format and stylize this webpage (all written content was produced by myself)</p>
+        <p>Claude was used to better understand the MCP6022 and 74HC4053 (e.g. pin functions)</p>
+
+      </div>
+    </section>
+
+    <section id="appendix">
+      <h2>8. Appendix</h2>
+      <h3>8.1. Permissions</h3>
+      <p>Course Website Inclusion: I approve the report for inclusion on the course website.</p>
+      <p>YouTube Channel Inclusion: I approve the demo for inclusion on the course YouTube Channel.</p>
+      <h3>8.2. Code References</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Source</th><th>Usage</th></tr></thead>
+          <tbody>
+            <tr><td><a href="https://github.com/vha3/Hunter-Adams-RP2040-Demos/tree/master/VGA_Graphics" target="_blank" rel="noopener">Hunter Adams VGA_Graphics Library</a></td><td>Helper functions to draw to VGA display</td></tr>
+            <tr><td><a href="https://github.com/vha3/Hunter-Adams-RP2040-Demos/tree/master/ADC/Simple_Demo" target="_blank" rel="noopener">Hunter Adams ADC Library</a></td><td>Intuition of using ADC to read voltage </td></tr>
+            <tr><td><a href="https://github.com/vha3/Hunter-Adams-RP2040-Demos/tree/master/Audio/e_DMA_Demo" target="_blank" rel="noopener">Hunter Adams DMA demo</a></td><td>Configuration of DMA channel </td></tr>
+            <tr><td><a href="https://github.coecis.cornell.edu/snt38/ECE4760Lab2" target="_blank" rel="noopener">ECE 4760 Lab 2</a></td><td>Rotary Encoder Interrupt Interface (<code>button_isr</code> & <code>rotary_isr</code>)</td></tr>
+            <tr><td><a href="https://github.coecis.cornell.edu/snt38/ECE4760Lab3" target="_blank" rel="noopener">ECE 4760 Lab 3</a></td><td>VGA Display trace drawing (protothread_draw) & PWM configuration (for testing)  </td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>8.3. Datasheets</h3>
+      <ul>
+        <li><a href="https://pip-assets.raspberrypi.com/categories/1214-rp2350/documents/RP-008373-DS-4-rp2350-datasheet.pdf" target="_blank" rel="noopener">RP2350 Datasheet</a></li>
+        <li><a href="https://ww1.microchip.com/downloads/aemDocuments/documents/MSLD/ProductDocuments/DataSheets/MCP6021-Data-Sheet-DS20001685.pdf" target="_blank" rel="noopener">MCP6022 Datasheet</a></li>
+        <li><a href="https://www.ti.com/lit/ds/symlink/cd74hc4053.pdf?ts=1797110663719&amp;ref_url=https%253A%252F%252Fwww.ti.com%252Fproduct%252FCD74HC4053" target="_blank" rel="noopener">74HC4053 Datasheet</a></li>
+        <li><a href="https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/8929/Gkgxxx15%20Specs%20and%20Kit-April%202026.pdf" target="_blank" rel="noopener">GKG40015 Datasheet</a></li>
+        <li><a href="https://cdn-shop.adafruit.com/datasheets/pec11.pdf" target="_blank" rel="noopener">Pec11 Datasheet</a></li>
+      </ul>
+      <h3>8.4. Hardware References and Pinouts</h3>
+      <ul>
+        <li><a href="https://vanhunteradams.com/Pico/Galton/Rotary_Encoder.html" target="_blank" rel="noopener">Hunter Adams Rotary Encoder Webpage</a></li>
+        <li><a href="https://vanhunteradams.com/Pico/VGA/VGA.html" target="_blank" rel="noopener">Hunter Adams VGA Driver Webpage</a></li>
+        <li><a href="https://people.ece.cornell.edu/land/courses/ece4760/pi_pico/vga16_v3/index_vga16_v3.html" target="_blank" rel="noopener">Bruce Land VGA Driver Webpage</a></li>
+        <li><a href="https://drive.google.com/drive/folders/1WdmAuQeUQBO4HhmAPcSsRO9s2Rx3KtLY?usp=sharing" target="_blank" rel="noopener">LTspice Simulation</a></li>
+      </ul>
+      <div class="figure-grid">
+        <figure><img src="images/fig19.png" alt="RP2350 pinout" onerror="this.closest('figure').hidden=true"><figcaption>Figure 19: RP2350 pinout</figcaption></figure>
+        <figure><img src="images/fig20.png" alt="MCP6022 pinout" onerror="this.closest('figure').hidden=true"><figcaption>Figure 20: MCP6022 pinout (datasheet)</figcaption></figure>
+        <figure><img src="images/fig21.png" alt="74HC4053 pinout" onerror="this.closest('figure').hidden=true"><figcaption>Figure 21: 74HC4053 pinout (datasheet)</figcaption></figure>
+      </div>
+      <h3>8.5. List of Components</h3>
+      <table class="bom">
+  <caption>Bill of Materials</caption>
+  <thead>
+    <tr>
+      <th>Component</th>
+      <th>Functionality</th>
+      <th>Quantity</th>
+      <th>Estimated Cost</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Dell 22 Monitor (640 x 480 Resolution)</td>
+      <td>VGA display for waveform, grid, measurements</td>
+      <td>1</td>
+      <td>$100.00</td>
+    </tr>
+    <tr>
+      <td>VGA Connector</td>
+      <td>Connect Pico to VGA display for necessary timing and RGB signals</td>
+      <td>1</td>
+      <td>$10.00</td>
+    </tr>
+    <tr>
+      <td>Solderless Breadboards</td>
+      <td>Wiring circuit</td>
+      <td>2</td>
+      <td>$10.00</td>
+    </tr>
+    <tr>
+      <td>Raspberry Pi Pico 2 (RP2350)</td>
+      <td>Microcontroller: GPIO signals and power, samples ADC, drives VGA, switches input ranges</td>
+      <td>1</td>
+      <td>$5.00</td>
+    </tr>
+    <tr>
+      <td>        <a href="https://www.digikey.ie/en/products/detail/ew-electronics/GKG40015/21723494" target="_blank" rel="noopener">GKG40015 (7-40 pF Trimmer Capacitor)</a>
+</td>
+      <td>One is used as C1 across R1; second is part of C2</td>
+      <td>2</td>
+      <td>$3.10</td>
+    </tr>
+    <tr>
+  <td>Raspberry Pi Debugger Probe</td>
+  <td>Serial monitor to print ADC &amp; voltages</td>
+  <td>1</td>
+  <td>$12.00</td>
+</tr>
+<tr>
+  <td>        <a href="https://www.digikey.ca/en/products/detail/microchip-technology/MCP6022-I-P/417828" target="_blank" rel="noopener">MCP6022</a> 
+</td>
+  <td>Dual op amp for buffers: U1A buffers divider output for ADC, U1B keeps bias voltage steady</td>
+  <td>1</td>
+  <td>$3.02</td>
+</tr>
+<tr>
+  <td><a href="https://www.digikey.ca/en/products/detail/texas-instruments/CD74HC4053E/376767" target="_blank" rel="noopener">74HC4053</a> 
+</td>
+  <td>Switch selects 2:1 range or 10:1 range with C2</td>
+  <td>1</td>
+  <td>$1.83</td>
+</tr>
+<tr>
+  <td><a href="https://www.digikey.com/en/products/detail/bourns-inc/PEC11R-4220F-S0012/4499661?gclsrc=aw.ds&amp;gad_source=1&amp;gad_campaignid=20232005509&amp;gbraid=0AAAAADrbLlgv4_7RlEh2KRLL5pVufcpCv&amp;gclid=Cj0KCQiAionZBhDdARIsAF_NKo1q90eMz1-Rix3Zg9hz7OOOL8w1_P8D39NT0JisZeL0-ul3pL9KtWMaAsLDEALw_wcB" target="_blank" rel="noopener">Pec11 Rotary Encoder</a>
+</td>
+  <td>Capture user input; each can also be used as a button (only 1 is used as just a button)</td>
+  <td>5</td>
+  <td>$13.75</td>
+</tr>
+<tr>
+  <td><a href="https://www.digikey.ca/en/products/detail/diotec-semiconductor/1N4148/13164514" target="_blank" rel="noopener">1N4148 Diodes</a>
+</td>
+  <td>Clamp node A to rail voltages to protect circuit</td>
+  <td>2</td>
+  <td>$0.34</td>
+</tr>
+
+<!-- Resistors -->
+<tr>
+  <td>910 kΩ Resistor</td>
+  <td>One is top of input divider, other is bottom of 2:1 range divider</td>
+  <td>2</td>
+  <td>$0.40</td>
+</tr>
+<tr>
+  <td>100 kΩ Resistor</td>
+  <td>Bottom of 10:1 range divider</td>
+  <td>1</td>
+  <td>$0.20</td>
+</tr>
+<tr>
+  <td>10 kΩ Resistor</td>
+  <td>Bottom of bias divider</td>
+  <td>1</td>
+  <td>$0.20</td>
+</tr>
+<tr>
+  <td>7.5 kΩ Resistor</td>
+  <td>Combine with 510 Ω in series to form top of bias divider</td>
+  <td>1</td>
+  <td>$0.20</td>
+</tr>
+<tr>
+  <td>510 Ω Resistor</td>
+  <td>Combine with 7.5 kΩ in series to form top of bias divider</td>
+  <td>1</td>
+  <td>$0.20</td>
+</tr>
+<tr>
+  <td>220 Ω Resistor</td>
+  <td>Anti-alias filter resistor</td>
+  <td>1</td>
+  <td>$0.20</td>
+</tr>
+
+<!-- Capacitors -->
+<tr>
+  <td>100 nF Capacitor</td>
+  <td>Decoupling capacitors for 74HC4053 &amp; MCP6022</td>
+  <td>2</td>
+  <td>$0.40</td>
+</tr>
+<tr>
+  <td>10 nF Capacitor</td>
+  <td>Decoupling capacitors for rotary encoder pins (2 for each that uses rotation, 1 for each that uses switch)</td>
+  <td>13</td>
+  <td>$2.60</td>
+</tr>
+<tr>
+  <td>2.2 nF Capacitor</td>
+  <td>Anti-alias filter capacitor</td>
+  <td>1</td>
+  <td>$0.20</td>
+</tr>
+<tr>
+  <td>150 pF Capacitor</td>
+  <td>Part of C2 (wired in parallel)</td>
+  <td>1</td>
+  <td>$0.20</td>
+</tr>
+<tr>
+  <td>100 pF Capacitor</td>
+  <td>Part of C2 (wired in parallel)</td>
+  <td>1</td>
+  <td>$0.20</td>
+</tr>
+  </tbody>
+  <tfoot>
+    <tr>
+      <th colspan="3" scope="row">Total</th>
+      <td>$164.04</td>
+    </tr>
+  </tfoot>
+</table>
+
+<p class="note">
+  **Resistor and capacitor costs generalized to $0.20 per unit.<br>
+  **Total expense can be decreased by swapping/removing components
+  (e.g., swapping VGA for an SPI TFT saves ~$100; debugger not strictly required).
+</p>
+      <h3>8.6. Project Repository and Program Listings</h3>
+      <p><a href="https://github.com/richy88gg/ScoPi" target="_blank" rel="noopener">Github Repository</a> (includes testing suite and Pico PWM configuration for testing).</p>
+    </section>
+
+    <footer>ECE 4760 Final Project · ScoPi</footer>
+  </main>
+</div>
+</body>
+</html>

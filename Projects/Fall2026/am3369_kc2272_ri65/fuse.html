@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Fuse & Power | Bomb Defusal Manual</title>
+  <link rel="icon" href="images/tag.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="logo-link" href="index.html" title="Home"><img src="images/logo.png" alt="Bomb Defusal Manual logo (home)"></a>
+      <button class="menu-toggle" aria-expanded="false">&#9776; Menu</button>
+      <nav class="main-nav" aria-label="Main">
+        <ul>
+        <li><a href="introduction.html">Introduction</a></li>
+        <li><a href="high-level-design.html">High Level Design</a></li>
+        <li class="has-menu current">
+          <button class="submenu-btn" aria-expanded="false">Modules &#9662;</button>
+          <ul class="submenu">
+            <li><a href="timer.html">The Timer</a></li>
+            <li><a href="rfid.html">The Tags (RFID)</a></li>
+            <li><a href="lcd.html">The Screen (LCD)</a></li>
+            <li><a href="buttons.html">The Buttons</a></li>
+            <li><a href="morse-code.html">Morse Code</a></li>
+            <li><a href="fuse.html" aria-current="page">The Fuse &amp; Power</a></li>
+          </ul>
+        </li>
+        <li><a href="integration.html">Integration</a></li>
+        <li><a href="conclusions.html">Conclusions</a></li>
+        <li><a href="appendices.html">Appendices</a></li>
+        <li><a href="manual.html">Manual</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="page">
+      <h1 class="subject">On the subject of the fuse</h1>
+      <p class="subtitle">The fuse burns down as time runs out. Inside the box, the power harness feeds every module.</p>
+
+      <div class="module-top">
+        <figure class="photo">
+          <img src="images/box-back.jpg" alt="Inside the base of the box: power board, wiring and the fuse spool">
+          <figcaption>Inside the box: power board, wiring harness and the fuse spool.</figcaption>
+        </figure>
+        <aside class="spec-card">
+          <span class="stamp">MODULE 6</span>
+          <h3>Module spec</h3>
+          <dl>
+            <dt>Built by</dt><dd>Keira, Aish, Raidul</dd>
+            <dt>Parts on the panel</dt><dd>Parallax continuous-rotation servo, sprag clutch and gear, limit switch, spool, string fuse; power board</dd>
+            <dt>Microcontroller</dt><dd>Pico W</dd>
+            <dt>Manual</dt><dd>&mdash;</dd>
+          </dl>
+        </aside>
+      </div>
+      <figure class="photo" style="max-width:520px">
+        <img src="images/modules/fuse.jpg" alt="The fuse string and paper flame on the outside of the box">
+        <figcaption>The fuse, as seen from the outside.</figcaption>
+      </figure>
+    <nav class="toc" aria-label="On this page">
+      On this page:
+      <ol>
+        <li><a href="#overview">Overview</a></li>
+        <li><a href="#hardware">Hardware details</a></li>
+        <li><a href="#power">Power harnessing</a></li>
+        <li><a href="#program">Program details</a></li>
+        <li><a href="#tricky">What was tricky</a></li>
+        <li><a href="#didnt-work">Things that did not work</a></li>
+        <li><a href="#borrowed">Code and designs from others</a></li>
+        <li><a href="#ai">AI use</a></li>
+      </ol>
+    </nav>
+
+      <section id="overview">
+        <h2>Overview</h2>
+        <p>
+          The fuse is an extra feature we added to the game: a mechanical system that starts the timer. We call it the
+          &ldquo;fuse&rdquo; for dramatic effect, but it works more like a pulley that we designed. It is made of a limit
+          switch and a servo motor. Pulling the fuse presses the limit switch, which tells the central Pico to start the
+          countdown. The servo then slowly turns the fuse so it &ldquo;burns down&rdquo; in step with the timer, and it
+          stops as soon as the game is won or lost. Unlike the other modules, the fuse is not a puzzle: it never gives
+          strikes and is never solved.
+        </p>
+      </section>
+
+      <section id="hardware">
+        <h2>Hardware details</h2>
+        <p>
+          The module uses a Pico W, a limit switch and a continuous-rotation servo. The limit switch connects GP14 to
+          ground, with the Pico's internal pull-up turned on, so the pin reads low when the fuse is pulled. The servo's
+          signal comes from GP15 through a 330 &Omega; resistor, and the servo runs from the 5 V supply because it draws
+          more current than the Pico's 3.3 V output can give.
+        </p>
+        <table>
+          <tr><th>Part</th><th>Pico pin(s)</th><th>Notes</th></tr>
+          <tr><td>Limit switch</td><td>GP14</td><td>Other side to GND; internal pull-up on, reads low when pressed</td></tr>
+          <tr><td>Continuous-rotation servo</td><td>GP15</td><td>Signal through 330 &Omega;; powered from 5 V</td></tr>
+        </table>
+
+        <h3>Mechanism</h3>
+        <p>
+          The fuse uses a sprag clutch, a one-way clutch that turns freely in one direction and locks in the other. The
+          clutch sits on the servo shaft and carries a gear with a long arm sticking out of it.
+        </p>
+        <p>
+          When the player pulls the fuse, the gear turns in the clutch's free direction, so it spins without moving the
+          servo. Once the fuse is pulled far enough, the arm presses the limit switch, which starts the game. During the
+          game, the servo turns the other way. In that direction the clutch locks, so the clutch and gear turn with the
+          servo and the fuse slowly winds back in as the countdown runs.
+        </p>
+        <p>
+          With this one clutch, the player can pull the fuse by hand without fighting the servo, and the servo can still
+          drive the fuse back, with no extra motor or switch.
+        </p>
+      </section>
+
+      <section id="power">
+        <h2>Power harnessing</h2>
+        <p>
+          The power harness inside the box feeds every module from a single 5 V, 2 A adapter, through butt splices, ring
+          terminals and banana jacks. It is described in full on the
+          <a href="integration.html#electrical">Integration page</a>.
+        </p>
+      </section>
+      <section id="program">
+        <h2>Program details</h2>
+        <p>
+          The fuse runs one main loop every 10 ms instead of protothreads. It debounces the limit switch (three matching
+          reads in a row), and on a press it sends <code>MSG_START</code> to the central Pico every 100 ms for up to 2 s,
+          until the game is running. Otherwise, it sends its usual status packet, always &ldquo;active&rdquo; with no
+          strikes, since the fuse is never solved.
+        </p>
+        <p>
+          The continuous-rotation servo has no position sensor, so the fuse turns in bursts: a 1400 &micro;s pulse spins
+          it for 32 ms, then it stops. The game is split into 15 steps that together turn the fuse about 340&deg;. The fuse
+          keeps no clock of its own. Each reply from the central says how much of the countdown has passed, and the
+          module does one burst whenever it is behind. So the fuse always matches the timer, and it stops when the game
+          is won or lost.
+        </p>
+      </section>
+
+      <section id="tricky">
+        <h2>What was tricky</h2>
+        <p>
+          Keeping the fuse in step with the timer. A continuous-rotation servo can only be told how fast to spin, not
+          where to stop, so we could not set an angle directly. Using the countdown progress from the central, instead of
+          a separate clock on the fuse, kept the two in sync even when we changed the game length.
+        </p>
+      </section>
+
+
+      <section id="borrowed">
+        <h2>Code and designs from others</h2>
+        <ul>
+          <li><strong>Servo control:</strong> the burst method and pulse settings come from Aish's servo code
+            (<code>servo/servo.c</code>).</li>
+          <li><strong>Servo PWM:</strong> the <code>pico_servo</code> library by markushi
+            (<a href="https://github.com/markushi/pico-servo">github.com/markushi/pico-servo</a>), used to set up the
+            50 Hz PWM signal on GP15.</li>
+          <li><strong>Wi-Fi:</strong> the course's Pico W UDP example, as described on the
+            <a href="integration.html">Integration page</a>.</li>
+        </ul>
+      </section>
+
+      <nav class="pager" aria-label="Module navigation">
+        <a href="morse-code.html">&larr; Morse Code</a>
+        <span></span>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    Bomb Defusal Manual &middot; a project by aish, keira, and raidul &middot; ECE 4760, Cornell University
+  </footer>
+
+  <script src="js/main.js"></script>
+</body>
+</html>

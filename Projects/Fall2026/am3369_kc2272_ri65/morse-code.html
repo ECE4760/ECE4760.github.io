@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Morse Code | Bomb Defusal Manual</title>
+  <link rel="icon" href="images/tag.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="logo-link" href="index.html" title="Home"><img src="images/logo.png" alt="Bomb Defusal Manual logo (home)"></a>
+      <button class="menu-toggle" aria-expanded="false">&#9776; Menu</button>
+      <nav class="main-nav" aria-label="Main">
+        <ul>
+        <li><a href="introduction.html">Introduction</a></li>
+        <li><a href="high-level-design.html">High Level Design</a></li>
+        <li class="has-menu current">
+          <button class="submenu-btn" aria-expanded="false">Modules &#9662;</button>
+          <ul class="submenu">
+            <li><a href="timer.html">The Timer</a></li>
+            <li><a href="rfid.html">The Tags (RFID)</a></li>
+            <li><a href="lcd.html">The Screen (LCD)</a></li>
+            <li><a href="buttons.html">The Buttons</a></li>
+            <li><a href="morse-code.html" aria-current="page">Morse Code</a></li>
+            <li><a href="fuse.html">The Fuse &amp; Power</a></li>
+          </ul>
+        </li>
+        <li><a href="integration.html">Integration</a></li>
+        <li><a href="conclusions.html">Conclusions</a></li>
+        <li><a href="appendices.html">Appendices</a></li>
+        <li><a href="manual.html">Manual</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="page">
+      <h1 class="subject">On the subject of morse code</h1>
+      <p class="subtitle">Players decode a morse code message and type in the answer on the keypad.</p>
+
+      <div class="module-top">
+        <figure class="photo">
+          <img src="images/modules/morse-code.jpg" alt="Morse Code module">
+          <figcaption>Morse Code module, as built.</figcaption>
+        </figure>
+        <aside class="spec-card">
+          <span class="stamp">MODULE 5</span>
+          <h3>Module spec</h3>
+          <dl>
+            <dt>Built by</dt><dd>Raidul Islam</dd>
+            <dt>Parts on the panel</dt><dd>3&times;4 keypad, small vibration motor, green &ldquo;solved&rdquo; LED</dd>
+            <dt>Microcontroller</dt><dd>Pico W</dd>
+            <dt>Manual</dt><dd><a href="manual.html#page-4">Page 4</a></dd>
+          </dl>
+        </aside>
+      </div>
+
+    <nav class="toc" aria-label="On this page">
+      On this page:
+      <ol>
+        <li><a href="#overview">Overview</a></li>
+        <li><a href="#hardware">Hardware details</a></li>
+        <li><a href="#program">Program details</a></li>
+        <li><a href="#tricky">What was tricky</a></li>
+        <li><a href="#didnt-work">Things that did not work</a></li>
+        <li><a href="#borrowed">Code and designs from others</a></li>
+        <li><a href="#ai">AI use</a></li>
+        <li><a href="#manual">From the manual</a></li>
+      </ol>
+    </nav>
+
+      <section id="overview">
+        <h2>Overview</h2>
+        <p>
+          The keypad module is one of our puzzle modules for the bomb defusal game. In this module, when we press * on a 3x4 keypad, a vibration motor will buzz a secret digit (0-9) in Morse code, and the player has to type the digit back in the keypad. A wrong digit is a strike and the right one solves the module. This also communicates with the central pico using Wi-Fi.
+        </p>
+        
+      </section>
+
+      <section id="hardware">
+        <h2>Hardware details</h2>
+                <p>
+          Similar to other modules, this also uses a Pico W along with a 3x4 keypad, a coin vibrator motor and a green LED. A GPIO can only supply up to a few milliamps, while the motor needs much more. So the motor is switched by an NPN transistor driven from a GPIO through a 1 k&Omega; resistor. The motor coil is an inductor, so turning it off produces a reverse voltage spike. For that we use a diode across the motor that gives that current a safe path.
+        </p>
+        <p>
+The keypad is a 4-row by 3-column matrix, similar to the one we used in Lab 1 for this course. The rows are driven one at a time and the columns are read. A 330 &Omega; resistor on each row protects the pins if two keys in the same column are pressed together. The schematic for this module is given below:
+        </p>
+
+        <figure class="photo">
+          <img src="images/modules/circuit.svg" alt="Morse Code module schematic">
+          <figcaption>Schematic.</figcaption>
+        </figure>
+
+        <p>
+          The table along with all the components and their purposes are given below:
+        </p>
+        <table>
+          <tr><th>Component</th><th>Purpose</th></tr>
+          <tr><td>Keypad</td><td>Player input</td></tr>
+          <tr><td>Vibration Motor</td><td>Buzzes the morse code</td></tr>
+          <tr><td>2N3904 transistor</td><td>Switches the motor current</td></tr>
+          <tr><td>1N4148 diode</td><td>Absorbs the motor’s turn-off spike</td></tr>
+          <tr><td>Green LED</td><td>Lights when the module is solved.</td></tr>
+        </table>
+      </section>
+
+      <section id="program">
+        <h2>Program details</h2>
+        <h3>Top Level</h3>
+        <p>
+          The program runs four protothreads on core 0, each with its own job:
+        </p>
+        <ul>
+          <li><strong>Keypad thread</strong> (every 30 ms): scans the keypad, debounces presses, starts a Morse playback when * is pressed, and checks the digit the player types.</li>
+          <li><strong>Morse thread</strong>: buzzes the secret digit on the vibration motor as dots and dashes.</li>
+          <li><strong>LED thread</strong> (every 20 ms): drives the green LED and the onboard LED to show strikes, solved, and the win or loss.</li>
+          <li><strong>Network thread</strong> (every 100 ms): sends the module's status to the central Pico over Wi-Fi and follows the game state the central sends back.</li>
+        </ul>
+        <p>
+          We used protothreads so that buzzing the motor never blocks the keypad or the Wi-Fi heartbeat: each thread yields while it waits. The threads and the network callback share volatile flags and counters, each with a single writer, so no locks are needed.
+        </p>
+
+        <figure class="photo">
+          <img src="images/modules/morse_software_top.png" alt="Morse Code Software Top Level">
+          <figcaption>Software Top Level</figcaption>
+        </figure>
+
+        <p>
+Every 30ms the keypad thread drives each row high in turn and reads the three columns, giving a code that is looked up in a table of the 12 keys. A four-state debouncing machine reports a key only after two matching scans, and only once per press. The scanning code is adapted from Hunter Adams' keypad example, and the debouncing comes from our Lab 1 code, modified for this module.
+        </p>
+
+        <p>
+Each round a random digit is picked. Pressing * wakes the Morse thread, which turns the motor on for each dot (200 ms) or dash (600 ms) with a 200ms gap, yielding instead of sleeping. Keys are ignored while it buzzes as part of the game mechanic. After the code has been played, a wrong digit adds a strike. The right digit solves the module and turns on the green LED. 
+        </p>
+        </section>
+
+      <section id="tricky">
+        <h2>What was tricky</h2>
+        <p>This module required debouncing the keypad which is a somewhat tricky algorithm. But we were able to reuse our code from Lab 1 which allowed us to implement it quickly. </p>
+      </section>
+
+      <section id="didnt-work">
+        <h2>Things that did not work</h2>
+        <p>We first tried to drive the motor straight from a GPIO pin, but it could not supply enough current. So we powered it from 5 V instead and used a transistor to switch it.</p>
+      </section>
+
+      <section id="borrowed">
+        <h2>Code and designs from others</h2>
+        <ul>
+          <li>
+            <strong>Keypad scanning:</strong> adapted from the ECE 4760 keypad example by V. Hunter Adams
+            (<a href="https://vanhunteradams.com/Pico/Keypad/Keypad.html">Keypad</a>). We kept its approach of driving
+            the four row pins one at a time and reading the three column pins with pull-downs, using the same pins
+            (GP9&ndash;GP15), and its table of keycodes for each key.
+          </li>
+          <li>
+            <strong>Debouncing:</strong> the keypad thread uses the four-state debouncing state machine from the same page
+            (<a href="https://vanhunteradams.com/Pico/Keypad/Keypad.html">Keypad, Debouncing section</a>): <em>not pressed</em>,
+            <em>maybe pressed</em>, <em>pressed</em> and <em>maybe not pressed</em>. A key only counts as pressed after it
+            reads the same on two scans in a row, 30 ms apart, so a bouncing contact is never read as two presses.
+          </li>
+        </ul>
+      </section>
+
+      <section id="manual">
+        <h2>From the manual</h2>
+        <p>The page players read to solve this module (<a href="manual.html#page-4">open in the manual viewer</a>):</p>
+        <figure class="photo manual-ref">
+          <img src="manual/page-4.jpg" alt="Manual page: on the subject of morse code">
+          <figcaption>Manual, page 4.</figcaption>
+        </figure>
+      </section>
+      <nav class="pager" aria-label="Module navigation">
+        <a href="buttons.html">&larr; The Buttons</a>
+        <a href="fuse.html">The Fuse &amp; Power &rarr;</a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    Bomb Defusal Manual &middot; a project by aish, keira, and raidul &middot; ECE 4760, Cornell University
+  </footer>
+
+  <script src="js/main.js"></script>
+</body>
+</html>

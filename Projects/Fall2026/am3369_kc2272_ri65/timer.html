@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Timer | Bomb Defusal Manual</title>
+  <link rel="icon" href="images/tag.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="logo-link" href="index.html" title="Home"><img src="images/logo.png" alt="Bomb Defusal Manual logo (home)"></a>
+      <button class="menu-toggle" aria-expanded="false">&#9776; Menu</button>
+      <nav class="main-nav" aria-label="Main">
+        <ul>
+        <li><a href="introduction.html">Introduction</a></li>
+        <li><a href="high-level-design.html">High Level Design</a></li>
+        <li class="has-menu current">
+          <button class="submenu-btn" aria-expanded="false">Modules &#9662;</button>
+          <ul class="submenu">
+            <li><a href="timer.html" aria-current="page">The Timer</a></li>
+            <li><a href="rfid.html">The Tags (RFID)</a></li>
+            <li><a href="lcd.html">The Screen (LCD)</a></li>
+            <li><a href="buttons.html">The Buttons</a></li>
+            <li><a href="morse-code.html">Morse Code</a></li>
+            <li><a href="fuse.html">The Fuse &amp; Power</a></li>
+          </ul>
+        </li>
+        <li><a href="integration.html">Integration</a></li>
+        <li><a href="conclusions.html">Conclusions</a></li>
+        <li><a href="appendices.html">Appendices</a></li>
+        <li><a href="manual.html">Manual</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="page">
+      <h1 class="subject">On the subject of the timer</h1>
+      <p class="subtitle">Counts down the time left, beeps, and lights a red LED for each strike.</p>
+
+      <div class="module-top">
+        <figure class="photo">
+          <img src="images/modules/timer.jpg" alt="The Timer module">
+          <figcaption>The Timer module, as built.</figcaption>
+        </figure>
+        <aside class="spec-card">
+          <span class="stamp">MODULE 1</span>
+          <h3>Module spec</h3>
+          <dl>
+            <dt>Built by</dt><dd>Keira Chen</dd>
+            <dt>Parts on the panel</dt><dd>4-digit 7-segment display, speaker, 3 red strike LEDs</dd>
+            <dt>Microcontroller</dt><dd>Pico W</dd>
+            <dt>Manual</dt><dd><a href="manual.html#page-2">Page 2</a></dd>
+          </dl>
+        </aside>
+      </div>
+
+    <nav class="toc" aria-label="On this page">
+      On this page:
+      <ol>
+        <li><a href="#overview">Overview</a></li>
+        <li><a href="#hardware">Hardware details</a></li>
+        <li><a href="#program">Program details</a></li>
+        <li><a href="#tricky">What was tricky</a></li>
+        <li><a href="#didnt-work">Things that did not work</a></li>
+        <li><a href="#borrowed">Code and designs from others</a></li>
+        <li><a href="#ai">AI use</a></li>
+        <li><a href="#manual">From the manual</a></li>
+      </ol>
+    </nav>
+
+      <section id="overview">
+        <h2>Overview</h2>
+        <p>
+          The timer module, also called the central module, keeps track of the time limit on the player and shows it on
+          a four-digit seven-segment display. It also plays every sound in the game through its speaker, and keeps track
+          of the player's strikes, lighting a red LED for each one. Because it is the central node of the Wi-Fi network,
+          it also decides how the game progresses: every other module reports to it, and it decides when the game is won
+          or lost. Its circuitry has two main parts: the timer display and the speaker.
+        </p>
+      </section>
+
+      <section id="hardware">
+        <h2>Hardware details</h2>
+        <h3>The timer display</h3>
+        <table>
+          <tr><th>Component</th><th>Purpose</th></tr>
+          <tr><td>Four-digit seven-segment display</td><td>Shows the time remaining</td></tr>
+          <tr><td>Resistors (8 &times; 330 &Omega;, 4 &times; 1 k&Omega;)</td><td>Current limiting: the 330 &Omega; resistors set the brightness of each segment and the decimal point, and the 1 k&Omega; resistors protect each transistor's base-emitter junction</td></tr>
+          <tr><td>2N3904 NPN transistors (4)</td><td>Switch each digit on or off, as a mask for which digits are shown</td></tr>
+        </table>
+        <p>
+          The display has eight segment pins (A&ndash;G and the decimal point) that are shared by all four digits, and one
+          enable pin per digit. Driving a segment pin high lights that segment on every enabled digit; for example, driving
+          segment A high shows segment A on all the digits. The digit enable pins &ldquo;mask&rdquo; the digits that should
+          stay dark, and we switch them with transistors: in the same example, enabling only digits 1 and 2 shows segment A
+          on those two digits and nothing on digits 3 and 4. The digits are lit one at a time, but so quickly that they
+          look lit at once to the eye. All 12 pins connect to GPIO pins on the Pico W, each in series with its
+          current-limiting resistor.
+        </p>
+        <figure class="photo">
+          <img src="images/schematics/timer-display-wiring.png" alt="Timer display schematic">
+          <figcaption>Schematic.</figcaption>
+        </figure>
+        <h3>The speaker</h3>
+        <table>
+          <tr><th>Component</th><th>Purpose</th></tr>
+          <tr><td>1314 speaker</td><td>Plays the game audio: the wrong-answer buzzer, the countdown music for the last 30 seconds, the explosion and victory sounds, and the bird songs for the button puzzle</td></tr>
+          <tr><td>MCP4822 DAC</td><td>Converts the digital samples sent over the Pico's SPI pins into an analog signal</td></tr>
+          <tr><td>10 k&Omega; potentiometer</td><td>Scales the DAC output down into the amplifier's input range; turning it also changes the volume</td></tr>
+          <tr><td>LM386 audio power amplifier</td><td>Amplifies the signal to drive the speaker</td></tr>
+          <tr><td>Resistors</td><td>Filtering</td></tr>
+          <tr><td>Capacitors</td><td>Blocking the DC offset, bypass and decoupling, and filtering</td></tr>
+        </table>
+        <p>
+          The speaker needs an analog signal, so we used the MCP4822 DAC from Lab 1 to turn the audio clips stored on the
+          Pico (saved as <code>.h</code> files) into an analog waveform. A potentiometer between the DAC and the LM386
+          amplifier brings the signal into the amplifier's input range, and the amplifier provides the power to drive the
+          speaker.
+        </p>
+        <figure class="photo">
+          <img src="images/schematics/speaker-wiring.png" alt="Speaker circuit schematic">
+          <figcaption>Schematic.</figcaption>
+        </figure>
+
+        <h3>Other game controls</h3>
+        <table>
+          <tr><th>Component</th><th>Purpose</th></tr>
+          <tr><td>Pico W</td><td>Runs the countdown and the display, the speaker audio and the strike LEDs, and keeps track of every module's state to run the game</td></tr>
+          <tr><td>Red LEDs (3)</td><td>Show the strikes and the state of the bomb: flashing when it has exploded, steady otherwise</td></tr>
+        </table>
+      </section>
+
+      <section id="program">
+        <h2>Program details</h2>
+        <p>
+          The game's &ldquo;administrator&rdquo; (us) sets the length of the countdown in seconds in the code. We chose
+          10 minutes, enough for players to work through every puzzle without finishing too quickly. When time runs out,
+          or the bomb explodes after three strikes, the display flashes the time that was left to show the game is over.
+          The fuse's limit switch then resets the timer and starts a new game.
+        </p>
+        <p>
+          As the central node of the Wi-Fi network, the timer receives every module's state, including the player's
+          inputs, and processes them according to the game state: for example, a wrong answer makes the central play the
+          strike sound and light a red LED. The central also chooses the hints and correct answers for the button and
+          Morse code modules. This exchange of messages between the central and the modules is how the game progresses;
+          the protocol is described on the <a href="integration.html">Integration page</a>.
+        </p>
+        <p>
+          Audio is split across the RP2040's two cores. Core 0 runs the game and decides which sounds should play, and
+          sends those requests to core 1, which plays them. When two sounds are requested at the same time, core 1 mixes
+          them so both can be heard at once.
+        </p>
+
+        <h3>Testing</h3>
+        <p>
+          Because this module is so complex, we tested it step by step, using breadboarded buttons to simulate the inputs
+          from other modules. We first built the timer and speaker circuits on breadboards and tested each on its own
+          Pico, then combined them on one Pico and tested again. After soldering the circuits onto protoboards, laid out
+          so they would fit compactly into the module, we tested once more with the breadboarded buttons, and finally
+          tested the full system with the other modules. The software grew the same way: first the countdown and strike
+          LEDs, then the countdown and buzzer audio, then the hints and randomization for the other modules, and finally
+          the full Wi-Fi protocol.
+        </p>
+      </section>
+
+      <section id="tricky">
+        <h2>What was tricky</h2>
+        <p>
+          Playing two sounds at once. Starting the countdown music 30 seconds before the end went smoothly, but the bird
+          songs for the button module were harder. A bird song loops until the player presses the right button, so a
+          wrong press could ask for the buzzer while the bird song was still playing. We solved this by splitting the
+          audio across the two cores: core 0 sends the sound requests, and core 1 plays them, mixing the samples of both
+          sounds together so they play at the same time.
+        </p>
+      </section>
+
+      <section id="didnt-work">
+        <h2>Things that did not work</h2>
+        <p>
+          Our first, naive audio code let one sound interrupt the other instead of playing both, which is what led to the
+          two-core design above. On the hardware side, we accidentally put too high a voltage into the Pico during
+          testing and short-circuited it, which meant re-soldering the circuit with a new Pico. Fortunately, the
+          re-soldering went smoothly and needed no extra troubleshooting.
+        </p>
+      </section>
+
+      <section id="borrowed">
+        <h2>Code and designs from others</h2>
+        <ul>
+          <li><strong>DAC audio:</strong> the MCP4822 DAC circuit and SPI code from ECE 4760 Lab 1.</li>
+          <li><strong>Wi-Fi:</strong> the course's Pico W UDP example, as described on the
+            <a href="integration.html">Integration page</a>.</li>
+          
+        </ul>
+      </section>
+
+      <section id="manual">
+        <h2>From the manual</h2>
+        <p>The page players read to solve this module (<a href="manual.html#page-2">open in the manual viewer</a>):</p>
+        <figure class="photo manual-ref">
+          <img src="manual/page-2.jpg" alt="Manual page: on the subject of the timer">
+          <figcaption>Manual, page 2.</figcaption>
+        </figure>
+      </section>
+      <nav class="pager" aria-label="Module navigation">
+        <span></span>
+        <a href="rfid.html">The Tags (RFID) &rarr;</a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    Bomb Defusal Manual &middot; a project by aish, keira, and raidul &middot; ECE 4760, Cornell University
+  </footer>
+
+  <script src="js/main.js"></script>
+</body>
+</html>

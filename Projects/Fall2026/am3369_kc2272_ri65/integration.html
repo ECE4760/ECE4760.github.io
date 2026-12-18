@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Integration | Bomb Defusal Manual</title>
+  <link rel="icon" href="images/tag.png">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="vendor/katex/katex.min.css">
+  <script defer src="vendor/katex/katex.min.js"></script>
+  <script defer src="vendor/katex/contrib/auto-render.min.js"
+    onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="logo-link" href="index.html" title="Home"><img src="images/logo.png" alt="Bomb Defusal Manual logo (home)"></a>
+      <button class="menu-toggle" aria-expanded="false">&#9776; Menu</button>
+      <nav class="main-nav" aria-label="Main">
+        <ul>
+        <li><a href="introduction.html">Introduction</a></li>
+        <li><a href="high-level-design.html">High Level Design</a></li>
+        <li class="has-menu">
+          <button class="submenu-btn" aria-expanded="false">Modules &#9662;</button>
+          <ul class="submenu">
+            <li><a href="timer.html">The Timer</a></li>
+            <li><a href="rfid.html">The Tags (RFID)</a></li>
+            <li><a href="lcd.html">The Screen (LCD)</a></li>
+            <li><a href="buttons.html">The Buttons</a></li>
+            <li><a href="morse-code.html">Morse Code</a></li>
+            <li><a href="fuse.html">The Fuse &amp; Power</a></li>
+          </ul>
+        </li>
+        <li><a href="integration.html" aria-current="page">Integration</a></li>
+        <li><a href="conclusions.html">Conclusions</a></li>
+        <li><a href="appendices.html">Appendices</a></li>
+        <li><a href="manual.html">Manual</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="page">
+      <h1 class="subject">On the subject of integration</h1>
+      <p class="subtitle">How the modules become one bomb: software, mechanical and electrical.</p>
+    <nav class="toc" aria-label="On this page">
+      On this page:
+      <ol>
+        <li><a href="#software">Software integration</a></li>
+        <li><a href="#mechanical">Mechanical integration</a></li>
+        <li><a href="#electrical">Electrical integration</a></li>
+      </ol>
+    </nav>
+
+      <!-- ================================================================ SOFTWARE -->
+      <section id="software">
+        <h2>Software integration</h2>
+        <p>
+          Our modules are designed to be taken on and off the bomb easily, so we decided to connect them wirelessly,
+          and we chose Wi-Fi as the communication protocol. Every Pico W in our project joins one iPhone hotspot and
+          talks to a central Pico W over UDP. The central module is responsible for the entire game, which makes it
+          different from the other modules: it runs the countdown, counts strikes, plays audio and decides when the
+          game is won or lost (explained in more depth on <a href="timer.html">the timer page</a>). Each puzzle module
+          runs its own puzzle, sends its state to the central module about 10 times a second, and learns the game
+          state from the central's reply.
+        </p>
+
+        <h3>How does each module connect to Wi-Fi?</h3>
+        <p>
+          We built on the Pico W UDP example from the course website [ADD LINK], which showed how to start the CYW43
+          radio, join a network and open an lwIP UDP socket with a receive callback. That example links two boards
+          with fixed addresses. Our bomb, however, has one central module and a changing set of puzzle modules (part
+          of the game mechanic), and the hotspot assigns each board its address when it connects. So we fixed one
+          port, 4210, on which the central module always listens, and the modules find the central by broadcasting,
+          so no address is ever written into the code. To keep the communication standard, we also designed our own
+          shared message format that every module uses.
+        </p>
+        <p>
+          Every Pico W, the central included, runs the same start-up code before anything game-related happens. It
+          starts the CYW43 radio with the US country code and switches it to station mode, meaning it joins a network
+          rather than creating one. It then tries to join the hotspot named in a <code>wifi_config.h</code> file, along
+          with its password, waiting up to 30 seconds for each attempt. We chose this 30-second limit through trial
+          and error.
+        </p>
+        <p>
+          Once connected, a module opens a UDP socket. It binds to port 0, so the Pico picks any free port, and turns
+          on broadcast so it can search for the central module. The central binds to the fixed port 4210, so every
+          module knows where to send. Each board then registers a receive callback, which the Wi-Fi library calls in
+          the background whenever a packet arrives. Only after this does the module start its puzzle code.
+        </p>
+        <figure>
+          <img src="images/modules/wifi_top.png" alt="Top level software diagram of Wi-Fi inside a module" style="width:100%; max-width:900px; height:auto; display:block; margin:0 auto;">
+          <figcaption>Fig. I1 &mdash; Wi-Fi integration inside each module.</figcaption>
+        </figure>
+
+        <h3>What do the modules say to each other?</h3>
+        <p>
+          With every module on the hotspot, they still need to agree on what to send. To solve this, we designed a
+          shared packet format: every message is the same packed 8-byte struct, laid out below.
+        </p>
+        <table>
+          <caption>Table I1 &mdash; Packet format</caption>
+          <tr><th>Byte</th><th>Field</th><th>Meaning</th></tr>
+          <tr><td>0</td><td><code>type</code></td><td>Type of message: HELLO, STATUS, ACK or START</td></tr>
+          <tr><td>1</td><td><code>module_type</code></td><td>Which module sent it (keypad, fuse and so on)</td></tr>
+          <tr><td>2</td><td><code>seq</code></td><td>Sequence number, echoed in the reply</td></tr>
+          <tr><td>3</td><td><code>state</code></td><td>From a module: waiting, active or solved. From the central: the game state</td></tr>
+          <tr><td>4&ndash;7</td><td><code>value</code></td><td>Several numbers packed into 32 bits, explained below</td></tr>
+        </table>
+        <table>
+          <caption>Table I2 &mdash; Message types</caption>
+          <tr><th>Message</th><th>Direction</th><th><code>value</code> holds</th></tr>
+          <tr><td><code>MSG_HELLO</code></td><td>Module &rarr; everyone (broadcast)</td><td>N/A</td></tr>
+          <tr><td><code>MSG_STATUS</code></td><td>Module &rarr; central</td><td>Round number and total strikes</td></tr>
+          <tr><td><code>MSG_ACK</code></td><td>Central &rarr; module</td><td>Round number and countdown progress</td></tr>
+          <tr><td><code>MSG_START</code></td><td>Fuse &rarr; central</td><td>N/A</td></tr>
+        </table>
+        <p>
+          Packets carry state, not events. A module sends its strike <em>total</em> for the round, and the central
+          counts a strike whenever that total rises. A lost packet is therefore fixed by the next one 100 ms later,
+          and a repeated packet cannot count a strike twice.
+        </p>
+
+        <h3>What does the game look like?</h3>
+        <p>
+          Once the modules are linked, the central drives the whole bomb through three game states. It puts the
+          current state in every ACK message, so each module learns of a change within 100 ms. The finite state
+          machine is drawn below.
+        </p>
+        <figure>
+          <img src="images/modules/game_states_transparent.png" alt="Game state machine on the central Pico" style="width:100%; max-width:900px; height:auto; display:block; margin:0 auto;">
+          <figcaption>Fig. I2 &mdash; Game state machine on the central Pico.</figcaption>
+        </figure>
+        <table>
+          <caption>Table I3 &mdash; Game states</caption>
+          <tr><th>State</th><th>What the central does</th><th>What the modules do</th><th>Next state</th></tr>
+          <tr>
+            <td>Idle</td>
+            <td>Waits; the display shows 10:00</td>
+            <td>Ignore any input from the player</td>
+            <td>Running, when the fuse sends <code>MSG_START</code></td>
+          </tr>
+          <tr>
+            <td>Running</td>
+            <td>Counts down, adds a strike when a module's total rises, and runs the other game mechanics</td>
+            <td>Accept player input, report a strike for a wrong answer, and report solved when the puzzle is solved</td>
+            <td>Done, when all puzzles are solved, the timer runs out, or the third strike happens</td>
+          </tr>
+          <tr>
+            <td>Done</td>
+            <td>Freezes the display</td>
+            <td>N/A</td>
+            <td>Waits for the next fuse trigger</td>
+          </tr>
+        </table>
+        <p>
+          In this way, the central keeps every module in step with the game over Wi-Fi alone.
+        </p>
+      </section>
+
+      <!-- ============================================================== MECHANICAL -->
+      <section id="mechanical">
+        <h2>Mechanical integration</h2>
+        <p>
+          We designed the enclosure and every module in Autodesk Fusion 360 and 3D printed all the parts. Our goal was
+          to follow good engineering practice, so many of the design choices are specific to that goal. Our first
+          choice was one large enclosure for the whole game with a slot for each module. Following the basic structure
+          of the original game, the enclosure has six module slots. The rendered CAD of the enclosure is shown below.
+        </p>
+        <figure>
+          <img src="images/modules/bomb-enclosure (1).png" alt="Rendered CAD of the bomb enclosure with three modules slotted in" style="max-height:420px; max-width:100%; width:auto; display:block; margin:0 auto;">
+          <figcaption>Fig. I3 &mdash; Rendered CAD of our bomb enclosure, with three modules slotted in.</figcaption>
+        </figure>
+        <p>
+          From the top, three modules are shown slotted into the enclosure; to keep the render easy to read, only
+          three of the five puzzles are included. Each module connects to the enclosure through banana jacks, a single
+          design choice that solves two problems at once: holding the modules in place and powering them. Banana
+          plugs stick out of the back of each module, and the enclosure carries the matching female jacks. When a
+          module is pushed into its slot, the plugs seat into the jacks, which both locks the module into position and
+          connects it to the enclosure's power supply. As a result, the modules need no separate batteries or loose
+          cables, and since all communication happens over Wi-Fi, power is the only connection a module needs. A
+          module can be pulled out and plugged back in without any rewiring.
+        </p>
+        <div class="grid-2">
+          <figure>
+            <img src="images/modules/banana-plugs.jpeg" alt="Banana plugs sticking out of the back of a module" style="width:100%; height:320px; object-fit:cover; display:block;">
+            <figcaption>Fig. I4a &mdash; Banana plugs on the back of a module.</figcaption>
+          </figure>
+          <figure>
+            <img src="images/modules/female-banana-plugs.jpeg" alt="Female banana jacks inside an enclosure slot" style="width:100%; height:320px; object-fit:cover; display:block;">
+            <figcaption>Fig. I4b &mdash; Female banana jacks in an enclosure slot. Together they hold the module in place and carry its power.</figcaption>
+          </figure>
+        </div>
+        <p>
+          We also gave every module the same proportions. Since the puzzles differ only in their interface, only the
+          lid of each module has to be different; the rest of the module enclosure is identical, so modules can be
+          swapped between slots easily. The CAD of one module enclosure is shown below.
+        </p>
+        <figure>
+          <img src="images/modules/module-enclosure (1).png" alt="Rendered CAD of the timer module enclosure" style="max-height:420px; max-width:100%; width:auto; display:block; margin:0 auto;">
+          <figcaption>Fig. I5 &mdash; Rendered CAD of our timer module enclosure.</figcaption>
+        </figure>
+        <p>
+          All of these parts were printed on a Bambu Lab X1 Carbon, and its build volume of 256 &times; 256 &times; 256 mm
+          drove many of our dimensions: anything larger has to be printed in pieces. We sized each module at about a
+          120 mm cube, so two modules side by side come to about 240 mm and still fit on the bed. The enclosure was
+          too large to print in one piece, so we split it into three parts, printed them separately and joined them
+          together.
+        </p>
+      </section>
+
+      <!-- ============================================================== ELECTRICAL -->
+      <section id="electrical">
+        <h2>Electrical integration</h2>
+        <p>
+          The whole bomb runs from a single 5 V, 2 A wall adapter. The adapter plugs into a barrel jack mounted on the
+          enclosure, which brings 5 V and ground inside the case. From the barrel jack, the power and ground lines each
+          need to reach six module slots. To split them, we used butt splices: the 5 V wire from the barrel jack is
+          crimped into a splice together with six output wires, and the ground wire is spliced the same way. Crimped
+          splices hold the wires mechanically and electrically without soldering, so the joint will not work loose as
+          modules are pushed in and pulled out.
+        </p>
+        <figure>
+          <img src="images/modules/butt-splice.jpeg" alt="Butt splice joining the 5 V wire to six output wires" style="max-height:420px; max-width:100%; width:auto; display:block; margin:0 auto;">
+          <figcaption>Fig. I6 &mdash; Butt splice splitting the barrel jack's 5 V line into six wires.</figcaption>
+        </figure>
+        <p>
+          Each of the twelve output wires (six for 5 V and six for ground) ends in a crimped ring terminal. The ring
+          terminal fits over the threaded back of a female banana jack and is clamped down by the jack's nut, which
+          gives a solid connection that won't slip off. Every slot therefore has its own 5 V jack and ground jack.
+        </p>
+        <figure>
+          <img src="images/modules/ring-terminals.jpeg" alt="Ring terminals clamped to the back of the banana jacks" style="max-height:420px; max-width:100%; width:auto; display:block; margin:0 auto;">
+          <figcaption>Fig. I7 &mdash; Ring terminals clamped to the back of a slot's banana jacks.</figcaption>
+        </figure>
+        <p>
+          When a module's banana plugs are pushed into a slot, 5 V reaches the module's Pico W on its VSYS pin, which
+          accepts 1.8 V to 5.5 V, and the module powers up. Because one adapter feeds every module, no module needs
+          its own battery, and modules can be swapped or rearranged without any rewiring.
+        </p>
+        <p>
+          To make sure one adapter was enough, we powered each module from a bench supply before integration and
+          measured its current draw. With all the modules connected to the same supply and every puzzle being played,
+          the highest total current we measured was 0.3 A, well below the adapter's 2 A limit.
+        </p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    Bomb Defusal Manual &middot; a project by aish, keira, and raidul &middot; ECE 4760, Cornell University
+  </footer>
+
+  <script src="js/main.js"></script>
+</body>
+</html>

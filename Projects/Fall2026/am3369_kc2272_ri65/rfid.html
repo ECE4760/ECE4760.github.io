@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Tags (RFID) | Bomb Defusal Manual</title>
+  <link rel="icon" href="images/tag.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="logo-link" href="index.html" title="Home"><img src="images/logo.png" alt="Bomb Defusal Manual logo (home)"></a>
+      <button class="menu-toggle" aria-expanded="false">&#9776; Menu</button>
+      <nav class="main-nav" aria-label="Main">
+        <ul>
+        <li><a href="introduction.html">Introduction</a></li>
+        <li><a href="high-level-design.html">High Level Design</a></li>
+        <li class="has-menu current">
+          <button class="submenu-btn" aria-expanded="false">Modules &#9662;</button>
+          <ul class="submenu">
+            <li><a href="timer.html">The Timer</a></li>
+            <li><a href="rfid.html" aria-current="page">The Tags (RFID)</a></li>
+            <li><a href="lcd.html">The Screen (LCD)</a></li>
+            <li><a href="buttons.html">The Buttons</a></li>
+            <li><a href="morse-code.html">Morse Code</a></li>
+            <li><a href="fuse.html">The Fuse &amp; Power</a></li>
+          </ul>
+        </li>
+        <li><a href="integration.html">Integration</a></li>
+        <li><a href="conclusions.html">Conclusions</a></li>
+        <li><a href="appendices.html">Appendices</a></li>
+        <li><a href="manual.html">Manual</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="page">
+      <h1 class="subject">On the subject of tags</h1>
+      <p class="subtitle">Players place the right tags in the right slots, guided by the crossword in the manual.</p>
+
+      <div class="module-top">
+        <figure class="photo">
+          <img src="images/modules/rfid.jpg" alt="Tags module">
+          <figcaption>Tags module, as built.</figcaption>
+        </figure>
+        <aside class="spec-card">
+          <span class="stamp">MODULE 2</span>
+          <h3>Module spec</h3>
+          <dl>
+            <dt>Built by</dt><dd>Aishwarya Marieswaran</dd>
+            <dt>Parts on the panel</dt><dd>3 RFID readers, 3 tag slots, 3 green LEDs, 6 tags</dd>
+            <dt>Microcontroller</dt><dd>Raspberry Pi Pico W</dd>
+            <dt>Manual</dt><dd><a href="manual.html#page-5">Page 5</a></dd>
+          </dl>
+        </aside>
+      </div>
+
+    <nav class="toc" aria-label="On this page">
+      On this page:
+      <ol>
+        <li><a href="#how-it-works">How it works</a></li>
+        <li><a href="#program">Program details</a></li>
+        <li><a href="#hardware">Hardware details</a></li>
+        <li><a href="#manual">From the manual</a></li>
+      </ol>
+    </nav>
+
+      <section id="how-it-works">
+        <h2>How it works</h2>
+        <p>The RFID module was a simple puzzle where we have multiple readers and the player had to match the right tag to the right reader. We initially brainstormed a couple ideas like an actual jigsaw puzzle, or perhaps a chess game, or maybe something with playing cards. However, we couldn’t figure out a way to make them into a puzzle that could be combined with the manual. We also wanted to include references to our class and lectures in as many puzzles as we could. After some more brainstorming, since we love online word games, we came up with the idea that each tag represents a letter and the player has to guess the combination of letters. Naturally, this led to us thinking of a crossword puzzle, and we realized that the number for the crossword clue that is used could be given in the LCD module.</p>
+      </section>
+
+      <section id="program">
+        <h2>Program details</h2>
+        <p>Before all the puzzle brainstorming though, we configured the RFID readers and made sure they were fully working. For the software portion, we used a library that will be linked in the <a href="appendices.html#references">references section in the appendix</a>. This library essentially provided some basic macro functions that could obtain the UID of the  tag read by the reader,  and could check if there was a tag being read by the reader. Initially, we tested with just one RFID reader, and the code worked perfectly. Then, we moved on to integrating three readers, and this required changing the header files present in the library to add more hardware pins and configurations, and to also enable the macro functions to detect reads from different readers/pins. Once these configurations were completed, we ran into an error where the third reader was not detecting anything. However, the reader was clearly powered on since the onboard LED was on. We then realized that the struct that stored the readers was configured for only two readers, so we had to change the size to three, and then we were able to successfully read from the third one too. Now, the goal was to get all of them to correctly identify the tags. Throughout this process of adding two new readers, the most difficult part was understanding the existing library and the correlations between different functions. The exact requirements for each function (like if another function was supposed to be called first) was not clearly documented in the library’s files. This caused a lot of issues like the readers not identifying tags correctly, and sometimes just reading the wrong tag IDs completely. Eventually, we tried basically replicating the code for each RFID three times in order, so all the code for RFID 1 first, then all the code for RFID 2, and then all the code for RFID 3. The readers were now authenticating the IDs properly but they had to be accessed in a specific sequence, i.e. reader 1 would poll first, and if the player tried to put a tag on any other reader it wouldn’t be detected. This of course would be very bad for the gameplay because the user doesn’t necessarily need to present the tags in a specific sequence, and even otherwise, it would make more sense if the reader could detect a wrong tag/wrong sequence rather than not detecting anything at all. After some more digging, we realized that two functions were actually interconnected and had to called in a specific order, and additionally for one of those functions, calling it a second time would essentially reset the reader back to an IDLE state, and since all the readers shared the reset pin, they would all be reset. Once we realized this was the issue, we called that function only once and continuously polled every reader, and as soon as one of them detected a tag, only that reader would check the ID of the tag and compare with the expected ID.</p>
+        <p>If we want to change the tags accepted by each reader, we simply need to change the IDs which are stored in arrays corresponding to their respective readers. We can also add multiple IDs for each reader, so it accepts more than one tag, allowing for different combinations of the puzzle.</p>
+      </section>
+
+      <section id="hardware">
+        <h2>Hardware details</h2>
+        <p>The RFID uses SPI to communicate with the pico. Since each SPI channel only has two sets of pins, we connected the first RFID to SPI0, and the other two RFID readers shared the same pins on SPI1 for SCK, MOSI, MISO,  RST and had separate SDA pins.</p>
+        <figure class="photo">
+          <img src="images/schematics/rfid-wiring.png" alt="RFID module schematic">
+          <figcaption>Schematic.</figcaption>
+        </figure>
+      </section>
+
+      <section id="manual">
+        <h2>From the manual</h2>
+        <p>The page players read to solve this module (<a href="manual.html#page-5">open in the manual viewer</a>):</p>
+        <figure class="photo manual-ref">
+          <img src="manual/page-5.jpg" alt="Manual page: on the subject of tags">
+          <figcaption>Manual, page 5.</figcaption>
+        </figure>
+      </section>
+      <nav class="pager" aria-label="Module navigation">
+        <a href="timer.html">&larr; The Timer</a>
+        <a href="lcd.html">The Screen (LCD) &rarr;</a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    Bomb Defusal Manual &middot; a project by aish, keira, and raidul &middot; ECE 4760, Cornell University
+  </footer>
+
+  <script src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Screen (LCD) | Bomb Defusal Manual</title>
+  <link rel="icon" href="images/tag.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="logo-link" href="index.html" title="Home"><img src="images/logo.png" alt="Bomb Defusal Manual logo (home)"></a>
+      <button class="menu-toggle" aria-expanded="false">&#9776; Menu</button>
+      <nav class="main-nav" aria-label="Main">
+        <ul>
+        <li><a href="introduction.html">Introduction</a></li>
+        <li><a href="high-level-design.html">High Level Design</a></li>
+        <li class="has-menu current">
+          <button class="submenu-btn" aria-expanded="false">Modules &#9662;</button>
+          <ul class="submenu">
+            <li><a href="timer.html">The Timer</a></li>
+            <li><a href="rfid.html">The Tags (RFID)</a></li>
+            <li><a href="lcd.html" aria-current="page">The Screen (LCD)</a></li>
+            <li><a href="buttons.html">The Buttons</a></li>
+            <li><a href="morse-code.html">Morse Code</a></li>
+            <li><a href="fuse.html">The Fuse &amp; Power</a></li>
+          </ul>
+        </li>
+        <li><a href="integration.html">Integration</a></li>
+        <li><a href="conclusions.html">Conclusions</a></li>
+        <li><a href="appendices.html">Appendices</a></li>
+        <li><a href="manual.html">Manual</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="page">
+      <h1 class="subject">On the subject of the screen</h1>
+      <p class="subtitle">A joystick-driven scanner that lets players search the bomb&rsquo;s &ldquo;circuitry&rdquo; for a hidden code.</p>
+
+      <div class="module-top">
+        <figure class="photo">
+          <img src="images/modules/lcd.jpg" alt="The Screen module">
+          <figcaption>The Screen module, as built.</figcaption>
+        </figure>
+        <aside class="spec-card">
+          <span class="stamp">MODULE 3</span>
+          <h3>Module spec</h3>
+          <dl>
+            <dt>Built by</dt><dd>Aishwarya Marieswaran</dd>
+            <dt>Parts on the panel</dt><dd>TFT LCD screen, analog joystick, green LED</dd>
+            <dt>Microcontroller</dt><dd>Raspberry Pi Pico W</dd>
+            <dt>Manual</dt><dd><a href="manual.html#page-3">Page 3</a></dd>
+          </dl>
+        </aside>
+      </div>
+
+    <nav class="toc" aria-label="On this page">
+      On this page:
+      <ol>
+        <li><a href="#overview">Overview</a></li>
+        <li><a href="#program">Program details</a></li>
+        <li><a href="#hardware">Hardware details</a></li>
+        <li><a href="#manual">From the manual</a></li>
+      </ol>
+    </nav>
+
+      <section id="overview">
+        <h2>Overview</h2>
+        <p>This module consists of an LCD screen and a joystick that is used to navigate around the screen. The puzzle was inspired by a real-life bomb defusal tactic of using a thermal scanner to scan the internal mechanism of the bomb. Similarly, this puzzle was intended to mimic a scanner that allows the user to see the internal circuitry of the bomb.</p>
+      </section>
+
+      <section id="program">
+        <h2>Program details</h2>
+        <p>For the software, there are two main code files, one for the joystick and the other for the LCD. For the LCD, we used a library created by Parth Sharma, which is linked in the <a href="appendices.html#references">references section of this webpage</a>. We reused the main file from the library which was initially used to draw an assortment of colored shapes on the LCD. We kept the same initialization statements as the original file, and we used the function “tft_pushcolor” from the library which can print a colored pixel on the screen at the coordinates specified in its arguments. Using that function, we created another function called “draw_image” which would traverse the image array and print each pixel. The image array itself was converted by an online website that could convert JPG images to an RGB565 format which is essentially a C file containing an image array. This website is also linked in the <a href="appendices.html#references">references section of the appendix</a>. Using these tools, we were able to draw the image successfully on the LCD, and in order to change the image being used we just had to generate a new array and change the dimensions of the image which were defined as macro constants at the top of the main file.</p>
+        <p>The joystick was implemented and tested separately before being integrated with the LCD code. First, we wrote the code that reads the two ADC values, each for the x and y axes, and prints them out on the serial console. We wanted to calibrate the joystick by understanding what values it was outputting at specific orientations. However, since the code was constantly reading and printing the ADC values, it was very difficult to actually read the value at specific joystick orientations. Therefore, we decided to establish an x and y threshold and store the previous x and y values so that only values that changed significantly were printed out. In other words, we compare the difference between the current reads and the previous reads to the threshold, thereby only printing values when the joystick was moved a decent amount. This threshold was determined empirically by re-running the code until the values were only printed approximately once per joystick movement. Once this threshold was established, and we collected the ADC values at the extremes of the x and y axes, it was now time to integrate it with the LCD code.</p>
+        <p>For the integrated code, we had to now determine how much a joystick movement would shift the image by. To keep the code simple, the overall idea was that the joystick movements would be converted to a “step amount” and that amount would be added to the coordinates which were fed as arguments to the “draw_Image” function. This means the image would be redrawn completely every time the joystick was moved, but since we could adjust the step size, we made it large enough that a small joystick movement corresponded to an appropriately large shift of the image such that it wouldn’t feel slow for the user. The step size was mainly adjusted through play testing the module once the code was integrated. A problem we faced at first when integrating the code was that the joystick was not navigating the image correctly and would appear to shift the image arbitrarily. Then, we realized that since the ADC value at the center was not zero, the image would shift even if the joystick was idle. So, using our values from the initial joystick calibration, we subtracted the center x and y values from the ADC read to make them zero at the center. Now, the joystick was able to navigate the image accurately, but it did go out of bounds quite easily and it was hard to navigate back to the original image. Therefore, we had to establish boundary conditions for the coordinates passed to “draw_image”, by not allowing them to exceed the image width and height, or go negative. Finally, although everything was working properly, it seemed as though the direction the joystick was moving the image in was not intuitive to the player, i.e. it wasn’t natural scrolling. To change this, all we had to do was subtract the step value from the coordinates instead of adding them, and this made the joystick move the image in the opposite direction. Additionally, an element which might’ve made the experience smoother for the player, was continuous scrolling. That is, if the joystick was held all the way to the right, it would keep scrolling to the right. As of now, the player had to keep moving the joystick to the right to get the image to go right.</p>
+      </section>
+
+      <section id="hardware">
+        <h2>Hardware details</h2>
+        <p>The LCD comes with an eyeSPI breakout board, which is connected directly to the PICO. These were the exact pin connections, based on the connections specified in the library’s header file.</p>
+        <h3>The LCD Pins</h3>
+        <table>
+          <tr><th>LCD Pins</th><th>Pico Pins</th></tr>
+          <tr><td>CS</td><td>SPI0 CSn</td></tr>
+          <tr><td>MOSI</td><td>SPI0 TX</td></tr>
+          <tr><td>SCK</td><td>SPI0 SCK</td></tr>
+          <tr><td>DC</td><td>SPI0 RX</td></tr>
+          <tr><td>RST</td><td>GPIO 20</td></tr>
+        </table>
+        <h3>The Joystick Pins</h3>
+        <p>The joystick hardware was very simple to deal with, it only had 4 pins, Vin, GND, Vx and Vy. The Vx and Vy were ADC pins for the x and y axes. These connections are also specified in the header file of the code.</p>
+        <p>The main issue that we ran into later was with mechanical integration since the joystick had 90-degree header pins that were already soldered onto the board. These pins would’ve made the mechanical integration more difficult, so we tried to desolder the connectors, but were unable to do it, so we had to obtain a new joystick which had the same issue with the connectors.</p>
+        <figure class="photo">
+          <img src="images/schematics/lcd-wiring.png" alt="LCD and joystick module schematic">
+          <figcaption>Schematic.</figcaption>
+        </figure>
+      </section>
+
+      <section id="manual">
+        <h2>From the manual</h2>
+        <p>The page players read to solve this module (<a href="manual.html#page-3">open in the manual viewer</a>):</p>
+        <figure class="photo manual-ref">
+          <img src="manual/page-3.jpg" alt="Manual page: on the subject of the screen">
+          <figcaption>Manual, page 3.</figcaption>
+        </figure>
+      </section>
+      <nav class="pager" aria-label="Module navigation">
+        <a href="rfid.html">&larr; The Tags (RFID)</a>
+        <a href="buttons.html">The Buttons &rarr;</a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    Bomb Defusal Manual &middot; a project by aish, keira, and raidul &middot; ECE 4760, Cornell University
+  </footer>
+
+  <script src="js/main.js"></script>
+</body>
+</html>

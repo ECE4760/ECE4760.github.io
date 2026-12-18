@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Conclusions | Bomb Defusal Manual</title>
+  <link rel="icon" href="images/tag.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="logo-link" href="index.html" title="Home"><img src="images/logo.png" alt="Bomb Defusal Manual logo (home)"></a>
+      <button class="menu-toggle" aria-expanded="false">&#9776; Menu</button>
+      <nav class="main-nav" aria-label="Main">
+        <ul>
+        <li><a href="introduction.html">Introduction</a></li>
+        <li><a href="high-level-design.html">High Level Design</a></li>
+        <li class="has-menu">
+          <button class="submenu-btn" aria-expanded="false">Modules &#9662;</button>
+          <ul class="submenu">
+            <li><a href="timer.html">The Timer</a></li>
+            <li><a href="rfid.html">The Tags (RFID)</a></li>
+            <li><a href="lcd.html">The Screen (LCD)</a></li>
+            <li><a href="buttons.html">The Buttons</a></li>
+            <li><a href="morse-code.html">Morse Code</a></li>
+            <li><a href="fuse.html">The Fuse &amp; Power</a></li>
+          </ul>
+        </li>
+        <li><a href="integration.html">Integration</a></li>
+        <li><a href="conclusions.html" aria-current="page">Conclusions</a></li>
+        <li><a href="appendices.html">Appendices</a></li>
+        <li><a href="manual.html">Manual</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="page">
+      <h1 class="subject">On the subject of the conclusions</h1>
+      <p class="subtitle">What we built, what we learned, and whose shoulders we stood on.</p>
+    <nav class="toc" aria-label="On this page">
+      On this page:
+      <ol>
+        <li><a href="#expectations">Results vs. expectations</a></li>
+        <li><a href="#standards">Applicable standards</a></li>
+        <li><a href="#ip">Intellectual property</a></li>
+        <li><a href="#closing">Closing thoughts</a></li>
+      </ol>
+    </nav>
+
+      <section id="expectations">
+        <h2>Results vs. expectations</h2>
+        <p>
+          We set out to turn a screen-based party game into something you can hold: a bomb on the table, built from
+          modules that each work on their own and come together as one game. The finished bomb does that. A player pulls
+          the fuse, the countdown starts, and the fuse winds back in step with the timer while the other players race
+          through the keypad, button, RFID and screen puzzles. A wrong answer anywhere sounds a strike on the central;
+          three strikes or a timer at 0:00 ends the game, and solving every module wins it.
+        </p>
+        <p>
+          The decision that shaped everything was to keep the modules separate. Each module is its own Pico W, joined to
+          the others only by Wi-Fi for messages and by a pair of banana jacks for power. That choice paid off more than we
+          expected. Modules could be built, tested and debugged by different team members at the same time, then dropped
+          into the enclosure and joined the game with no rewiring. Because every packet carries the full state rather
+          than single events, a lost or repeated packet never caused a wrong strike count in our testing, and a module
+          that was unplugged and plugged back in simply found the central again.
+        </p>
+        <p>
+          The mechanical side met our goals too. The same module shell with a different lid for each puzzle let us print
+          one design many times, and sizing every part around the printer's bed meant the whole enclosure printed in
+          three pieces. The sprag-clutch fuse, which lets the player pull the fuse freely while the servo can still wind
+          it back, was the part we were least sure of and the part we are proudest of.
+        </p>
+        <h3>What we would do differently</h3>
+        <ul>
+          <li><strong>Agree on the protocol first.</strong> Our shared message format grew as modules were added. Writing
+            <code>protocol.h</code> before any module code would have saved rework and made each module simpler from the start.</li>
+          <li><strong>Depend less on a phone hotspot.</strong> The bomb needs an iPhone nearby with the right setting turned
+            on. Running the central Pico W as its own access point would make the bomb self-contained.</li>
+          <li><strong>Give the fuse a position sensor.</strong> The servo is timed open loop, in bursts. An encoder or a
+            second limit switch at the end of travel would let the fuse correct itself instead of relying on calibration.</li>
+          <li><strong>Design the power harness on a PCB.</strong> Butt splices and ring terminals work, but a small
+            distribution board would be neater, easier to service and less prone to a loose crimp.</li>
+          <li><strong>Playtest earlier.</strong> [ADD: what playtesting taught you, for example puzzle difficulty or the 10-minute game length.]</li>
+        </ul>
+      </section>
+
+      <section id="standards">
+        <h2>Applicable standards</h2>
+        <p>The bomb follows the standards that come with its parts rather than inventing its own.</p>
+        <ul>
+          <li><strong>Wireless:</strong> every board uses the Pico W's CYW43439 radio, which implements IEEE 802.11n on
+            the 2.4 GHz band. The Pico W is sold as a pre-certified radio module, and we used it without changing its radio
+            or antenna. We connect with WPA2, the standard security mode both the phone hotspot and the Pico W support.</li>
+          <li><strong>Networking:</strong> all messages travel as standard UDP over IPv4 through the lwIP stack in the Pico
+            SDK. Our own protocol sits on top: one packed 8-byte message format shared by every board.</li>
+          <li><strong>RFID:</strong> the MFRC522 reader and its tags use 13.56 MHz communication defined by ISO/IEC 14443
+            (Type A). The reader talks to the Pico over SPI.</li>
+          <li><strong>Morse code:</strong> the keypad module follows the timing of the ITU international Morse code standard:
+            a dash is three times the length of a dot (200 ms and 600 ms), with a one-dot gap (200 ms) between them.</li>
+          <li><strong>Electrical safety:</strong> nothing in the bomb touches mains voltage. A certified 5 V, 2 A wall adapter
+            feeds everything, and we measured a peak of 0.3 A, well within its rating. Every LED has a series resistor, and
+            the motor and servo are switched by a transistor or driven from the 5 V supply, never from a GPIO pin directly.
+            The &ldquo;fuse&rdquo; is only string and paper, and nothing in the game heats up or burns.</li>
+          <li><strong>Servo control:</strong> the servo is driven with the usual hobby-servo signal, a 50 Hz pulse whose
+            width sets its speed.</li>
+        </ul>
+      </section>
+
+      <section id="ip">
+        <h2>Intellectual property</h2>
+        <h3>Reused code or designs</h3>
+        <p>Most of the code is our own, but we built on several open sources, each credited on its module's page.</p>
+        <table>
+          <tr><th>What</th><th>Source</th><th>Licence / terms</th></tr>
+          <tr><td>Pico SDK, lwIP Wi-Fi stack, Pico W UDP example</td><td>Raspberry Pi; course website</td><td>Open source (BSD-3-Clause)</td></tr>
+          <tr><td>Keypad scanning and debouncing</td><td><a href="https://vanhunteradams.com/Pico/Keypad/Keypad.html">V. Hunter Adams, ECE 4760</a></td><td>Course material, used as intended</td></tr>
+          <tr><td>Protothreads 1.4</td><td>Bruce Land, ECE 4760</td><td>Course material, used as intended</td></tr>
+          <tr><td>Servo PWM library</td><td><a href="https://github.com/markushi/pico-servo">markushi/pico-servo</a></td><td>MIT</td></tr>
+        </table>
+        <p>
+          The permissive licences let us use and modify this code freely, as long as we keep the copyright notices, which
+          stay in the source files. We did not use any code with a licence that would restrict how we share the project.
+        </p>
+
+        <h3>Public domain code</h3>
+        <p>
+          We did not use any public domain code. Everything we reused is published under an open-source licence or shared
+          as course material, as listed above.
+        </p>
+
+        <h3>Reverse engineering</h3>
+        <p>
+          The idea comes from <em>Keep Talking and Nobody Explodes</em> by Steel Crate Games, but we did not reverse-engineer
+          it. We do not copy any of its code, art, sound or manual pages: every module, puzzle and manual page is our own
+          design, and the Morse, bird-song, RFID and fuse modules do not exist in the original. Game rules and ideas are not
+          protected by copyright, so a physical game inspired by it does not infringe. The game's name is a trademark, so we
+          use it only to credit the inspiration, never as the name of our project.
+        </p>
+
+        <h3>Non-disclosure agreements</h3>
+        <p>We did not sign any non-disclosure agreement. Every part is an off-the-shelf component bought from ordinary suppliers.</p>
+
+        <h3>Patent opportunities</h3>
+        <p>
+          We do not see a strong patent opportunity. The two ideas we are proudest of, banana jacks that both hold a module
+          and power it, and a sprag clutch that lets a fuse be pulled freely and then driven back by a servo, are clever
+          combinations of well-known parts. Similar mechanisms almost certainly exist as prior art. The project's value is
+          as an open design others can learn from and build on, not as something to protect.
+        </p>
+      </section>
+
+      <section id="closing">
+        <h2>Closing thoughts</h2>
+        <p>
+          This project began as a question: could a game that lives on a screen feel just as tense with a real box in
+          front of you? Building it took everything the course taught us: threads that never block, interrupts that do
+          only what they must, careful wiring and honest measurement. It also asked for things no single lab did: a
+          protocol that three people could build against at once, an enclosure that had to fit both a printer bed and a
+          player's hands, and a fuse that had to feel real. When the timer starts ticking and someone shouts out a Morse
+          digit across the table, it does.
+        </p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    Bomb Defusal Manual &middot; a project by aish, keira, and raidul &middot; ECE 4760, Cornell University
+  </footer>
+
+  <script src="js/main.js"></script>
+</body>
+</html>
