@@ -1,0 +1,3197 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+<!-- Jupyter nbconvert Classic export. Template license in style.css. --><meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Pegatonix | ECE 4760</title>
+<link href="style.css" rel="stylesheet"/>
+</head>
+<body>
+<main>
+<div class="border-box-sizing" id="notebook" tabindex="-1">
+<div class="container" id="notebook-container">
+<div class="cell border-box-sizing text_cell rendered" id="cell-id=65dbb66e"><div class="prompt input_prompt">
+</div><div class="inner_cell">
+<div class="text_cell_render border-box-sizing rendered_html">
+<h1 id="Pegatonix">Pegatonix<a class="anchor-link" href="#Pegatonix">&para;</a></h1><h3 id="Automatic-guitar-tuner">Automatic guitar tuner<a class="anchor-link" href="#Automatic-guitar-tuner">&para;</a></h3><p>ECE 4760 | Cornell University | Fall 2026</p>
+<p>Andrew Lin (ahl92)<br/>
+Aaron Goldgewert (ajg332)<br/>
+Neanth Suresh (ns976)</p>
+</div>
+</div>
+</div>
+<div class="cell border-box-sizing text_cell rendered" id="cell-id=d3f63fa1"><div class="prompt input_prompt">
+</div><div class="inner_cell">
+<div class="text_cell_render border-box-sizing rendered_html">
+<nav aria-label="Report contents">
+<hr/>
+<ul>
+<li><a href="#Project-Introduction">Project Introduction</a></li>
+<li><a href="#High-level-design">High level design</a></li>
+<li><a href="#Program/hardware-design">Program/hardware design</a></li>
+<li><a href="#Results-of-the-design">Results of the design</a>
+  <ul>
+    <li><a href="#Motor-calibration">Motor calibration</a></li>
+    <li><a href="#Tuning-results">Tuning results</a></li>
+    <li><a href="#SWIFT-vs.-FFT">SWIFT vs. FFT</a></li>
+  </ul>
+</li>
+<li><a href="#Conclusions">Conclusions</a></li>
+<li><a href="#Appendix-A-(permissions)">Appendix A (permissions)</a></li>
+<li><a href="#Appendix-B-(program-listings)">Appendix B (program listings)</a></li>
+<li><a href="#Appendix-C-(schematics)">Appendix C (schematics and CAD)</a></li>
+<li><a href="#Appendix-D-(team-contributions)">Appendix D (team contributions)</a></li>
+<li><a href="#References">References</a>
+  <ul><li><a href="#Parts">Parts and vendor links</a></li></ul>
+</li>
+</ul>
+</nav>
+</div>
+</div>
+</div>
+<div class="cell border-box-sizing text_cell rendered" id="cell-id=5b471405"><div class="prompt input_prompt">
+</div><div class="inner_cell">
+<div class="text_cell_render border-box-sizing rendered_html">
+<hr/>
+<h2 id="Project-Introduction">Project Introduction<a class="anchor-link" href="#Project-Introduction">&para;</a></h2>
+<p>Ever have a guitar go out of tune over time as you play it? Maybe you don’t want to spend a minute re-tuning every string yourself as you’re in the flow of music-making. Pegatonix serves as an automated guitar tuner that will tune your strings as quickly as possible so that you can go back to playing sooner.</p>
+<iframe title="Pegatonix automatic guitar tuner video"
+        src="https://www.youtube.com/embed/1JS1tVTVC5M"
+        class="project-video"
+        loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+<script>
+  // Local files lack the referrer expected by the YouTube player. Use the watch link instead.
+  if (location.protocol === "file:") {
+    document.querySelector(".project-video").remove();
+  }
+</script>
+<p class="video-link"><a href="https://www.youtube.com/watch?v=1JS1tVTVC5M">Pegatonix automatic guitar tuner video</a></p>
+<figure class="project-figure photo">
+  <div class="figure-images">
+    <a href="images/guitar_tuner_in_use.jpg"><img loading="lazy" src="images/guitar_tuner_in_use.jpg" width="4000" height="3000" alt="guitar tuner in use"/></a>
+  </div>
+  <figcaption>Tuning the B3 string. User places motor on peg, selects the B3 string using the up/down selection buttons, then presses the start/stop listen key.</figcaption>
+</figure>
+</div>
+</div>
+</div>
+<div class="cell border-box-sizing text_cell rendered" id="cell-id=14c0b936"><div class="prompt input_prompt">
+</div><div class="inner_cell">
+<div class="text_cell_render border-box-sizing rendered_html">
+<hr/>
+<h2 id="High-level-design">High level design<a class="anchor-link" href="#High-level-design">&para;</a></h2>
+<p>
+        The overall design of the project can be seen in the diagram below. We tested Pegatonix with a guitar equipped with a piezo pickup and used <a href="#Audio-cables">10-foot Pro Co TRS cables</a> for the audio connections. The signal from the guitar is sent to the ADC on the microcontroller, which samples the signal and performs a SWIFT algorithm to determine the frequency of the note being played. The frequency is then compared to the desired frequency for that string, and if it is too high or too low, a motor is activated to adjust the tuning peg accordingly. The process continues until the string is in tune.</p>
+<figure class="project-figure">
+  <div class="figure-images">
+    <a href="images/simple_block_diagram.png"><img loading="lazy" src="images/simple_block_diagram.png" width="2176" height="930" alt="simple block diagram"/></a>
+  </div>
+  <figcaption>Block diagram indicating program flow. User presses Listen key, plucks string, then SWIFT processes the audio from conditioned signal going into ADC, converts tuning error to a pulse length and actuates the motor to turn the peg. This process is then repeated once the user plucks the string again.</figcaption>
+</figure>
+<p>
+        To determine the frequency coming into the ADC, the traditional method would be to use a regular FFT, then filtering the FFT down to find the correct range of frequencies. This, we assumed, also came with fairly significant latency and memory constraints on the RP2350. Other designs on the internet also use autocorrelation or YIN, time-domain based periodicity matching methods. 
+</p>
+<p>
+        Instead, we used a relatively new algorithm called the Sliding Windowed Infinite Fourier Transform (SWIFT). The main difference is that instead of sampling as blocks like the FFT, SWIFT uses an exponential decay window to find the desired frequency window and thus is able to sample in real-time. SWIFT gives us the phase of each frequency bin at the end of every block of samples. If the string were exactly at a bin's centre frequency, that bin's phase would advance by a known amount from one block to the next. Any extra (or missing) phase advance tells us how far the string is from that frequency, which gives us its frequency in Hz:
+</p>
+<div class="cents-formula">
+  <h3>Phase Advance to Hz</h3>
+  <p>
+    &Delta;&phi; = wrap(( &phi;<sub>now</sub> &minus; &phi;<sub>prev</sub> ) &minus; 2&pi; &times; <em>f</em><sub>bin</sub> &times; <em>D</em> / <em>f</em><sub>s</sub>)
+  </p>
+  <p>
+    <em>f</em><sub>est</sub> = <em>f</em><sub>bin</sub> + &Delta;&phi; &times; <em>f</em><sub>s</sub> / (2&pi; &times; <em>D</em>)
+  </p>
+<p>Wrap in the equation above is used to ensure that the phase is in the correct band (within pi).</p>
+  <ul>
+    <li><strong>&phi;<sub>now</sub>, &phi;<sub>prev</sub></strong> = Phase of the loudest bin at the end of this block and the previous one, in radians</li>
+    <li><strong><em>f</em><sub>bin</sub></strong> = Centre frequency of that bin in Hz</li>
+    <li><strong><em>D</em></strong> = Samples per block (256)</li>
+    <li><strong><em>f</em><sub>s</sub></strong> = Sample rate (8000 Hz)</li>
+  </ul>
+</div>
+<p>
+        Once we have the frequency in Hz, converting it to cents (hundredths of a semitone) is straightforward:
+</p>
+<div class="cents-formula">
+  <h3>Hz to Cents Formula</h3>
+  <p>
+    <strong>Cents</strong> = 1200 &times; log<sub>2</sub>(<em>f</em><sub>est</sub> / <em>f</em><sub>target</sub>)
+  </p>
+  <ul>
+    <li><strong><em>f</em><sub>est</sub></strong> = Measured frequency of the string in Hz</li>
+    <li><strong><em>f</em><sub>target</sub></strong> = Target frequency for that string in Hz (e.g., 82.41 Hz for low E)</li>
+  </ul>
+  <p>
+    A positive result means the string is sharp, and a negative result means it is flat.
+  </p>
+</div>
+<p>We adapted the <a href="#SWIFT-sources">Cornell SWIFT implementation</a> for pitch detection. The <a href="https://people.ece.cornell.edu/land/courses/ece4760/RP2350/SWIFT/index_swift.html#math">RP2350 notes</a> explain how the exponential window weights recent samples.</p>
+</div>
+</div>
+</div>
+<div class="cell border-box-sizing text_cell rendered" id="cell-id=8039022a"><div class="prompt input_prompt">
+</div><div class="inner_cell">
+<div class="text_cell_render border-box-sizing rendered_html">
+<hr/>
+<h2 id="Program/hardware-design">Program/hardware design<a class="anchor-link" href="#Program/hardware-design">&para;</a></h2>
+<h3>Program Details</h3>
+<p>The conceptual design of the program is quite simple. All that needs to be done is to take the frequency from the ADC, calculate how far away the actual frequency is from the desired frequency, and move the motor the correct amount to account for the error. Of course, in practice, this is far more complicated.</p>
+<p>
+        The program is dual-core, with core 0 taking care of the control loop and user interface while core 1 performs pitch processing with SWIFT. Measurements are shared via two shared-memory mailboxes protected by critical sections, using sequence numbers to ensure that measurements are updated. After each motor movement, core 1 enforces a 300ms delay before listening for a new pluck to minimize motor noise from interfering.
+</p>
+<figure class="project-figure" id="System-diagram">
+  <div class="figure-images">
+    <a href="images/system_diagram.png"><img src="images/system_diagram.png" width="1840" height="1308" alt="Pico 2 automated guitar tuner system diagram"/></a>
+  </div>
+  <figcaption>Feedback loop is closed with the user plucking the string; audio is processed, then the peg moves via the motor.</figcaption>
+</figure>
+<h4>ADC -> SWIFT</h4>
+<p>
+  To get a good signal from the guitar into the Pico's ADC, we had to condition it. The circuit we built also allowed us to adjust the gain if we desired using a potentiometer. It also had anti-aliasing filters both before and after the bandpass filter, to ensure that frequencies with Nyquist rates above the sampling rate of the ADC get attenuated. Our bandpass filter had cutoffs at roughly 5Hz and 3.35kHz (varying slightly based on the gain of the potentiometer). This contains entirely the frequencies of the guitar strings, with a lot of room to spare. Here is our <a href="#Analog-input">circuit diagram</a>.
+</p>
+<figure class="project-figure">
+  <div class="figure-images">
+    <a href="images/guitar_output_jack.jpg"><img loading="lazy" src="images/guitar_output_jack.jpg" width="5712" height="4284" alt="guitar output jack"/></a>
+    <a href="images/audio_conditioning_breadboard.jpg"><img loading="lazy" src="images/audio_conditioning_breadboard.jpg" width="4000" height="3000" alt="audio conditioning breadboard"/></a>
+  </div>
+  <figcaption>A ¼-inch TRS cable carries the guitar signal to the conditioning circuit, which feeds the Pico 2’s ADC. We adapted the analog input stage from <a href="#Input-source">Guyrandy Jean-Gilles's automatic guitar tuner schematic</a>.</figcaption>
+</figure>
+<figure class="project-figure">
+  <div class="figure-images">
+    <a href="images/scope_guitar_pluck_envelope.png"><img loading="lazy" src="images/scope_guitar_pluck_envelope.png" width="480" height="292" alt="scope guitar pluck envelope"/></a>
+    <a href="images/scope_raw_and_conditioned_audio.png"><img loading="lazy" src="images/scope_raw_and_conditioned_audio.png" width="480" height="292" alt="scope raw and conditioned audio"/></a>
+  </div>
+  <figcaption>Left: a guitar pluck at the output of the conditioning circuit. Right: Channel 1 (yellow) is the raw signal coming directly out of the guitar; Channel 2 (blue) is the conditioned signal, offset to 1.65 V and clipped to the ADC’s input range, with visibly less high-frequency noise.</figcaption>
+</figure>
+<p>
+  When beginning the project, we learned that Bruce had conveniently written an implementation of SWIFT already, so we were able to repurpose his demo for our uses. The signal path is this: line in conditioning circuit -> ADC -> SWIFT processing. SWIFT takes the signal it sees from the ADC and applies the following transform:
+</p>
+<div class="cents-formula">
+  <h4>SWIFT Recursive Update</h4>
+  <p>
+    <em>X</em><sub><em>n</em></sub>(&omega;) = <em>e</em><sup>&minus;1/&tau;</sup> &times; <em>e</em><sup><em>j</em>&omega;</sup> &times; <em>X</em><sub><em>n</em>&minus;1</sub>(&omega;) + <em>x</em><sub><em>n</em></sub>
+  </p>
+  <p>
+    <em>X</em><sub><em>n</em></sub>(&omega;)<sub>&alpha;</sub> = <em>X</em><sub><em>n</em></sub>(&omega;)<sub>slow</sub> &minus; <em>X</em><sub><em>n</em></sub>(&omega;)<sub>fast</sub>
+  </p>
+  <ul>
+    <li><strong><em>X</em><sub><em>n</em></sub>(&omega;)</strong> = Complex estimate of the frequency bin's amplitude at sample <em>n</em></li>
+    <li><strong><em>x</em><sub><em>n</em></sub></strong> = Real input sample from the ADC at sample <em>n</em></li>
+    <li><strong>&omega;</strong> = 2&pi; &times; <em>F</em> / <em>F</em><sub>s</sub>, the bin frequency in radians per sample (<em>F</em> = bin frequency in Hz, <em>F</em><sub>s</sub> = sample rate). This is the main thing we changed per string to center the window around the desired string fundamental frequency.  </li>
+    <li><strong>&tau;</strong> = Decay time constant of the exponential window, in samples (larger &tau; gives a narrower bandwidth). This also changes depending on which string is being tuned, as the goal is to ensure that each string has the same resolution. We set the slow window to 20 periods of the target note and the fast window to a quarter of that:
+      <br/>&tau;<sub>slow</sub> = 20 &times; <em>F</em><sub>s</sub> / <em>F</em><sub>target</sub>, &nbsp; &tau;<sub>fast</sub> = 0.25 &times; &tau;<sub>slow</sub>
+      <br/>For example, at <em>F</em><sub>s</sub> = 8000 Hz this gives &tau;<sub>slow</sub> &asymp; 1942 samples (243 ms) for E2 (82.41 Hz) and &asymp; 485 samples (61 ms) for E4 (329.63 Hz).</li>
+    <li><strong>slow, fast</strong> = Two SWIFTs differing only in &tau; (&tau;<sub>slow</sub> &gt; &tau;<sub>fast</sub> &gt; 0); their difference (&alpha;-SWIFT) gives a window that rises then decays</li>
+  </ul>
+  <p>Source: <a href="https://people.ece.cornell.edu/land/courses/ece4760/RP2350/SWIFT/index_swift.html#math">ECE 4760 RP2350 SWIFT notes</a></p>
+</div>
+<p>This code would output the main frequency seen, the difference from the target frequency in cents. This frequency difference is then ready to be passed along to the motor control code.</p>
+<strong>Note Detection</strong>
+<p>An observed issue originally was that our voices would vibrate the piezo pickup inside the guitar, causing the tuner to trigger even if a string was not plucked. To solve this, we implemented a state machine that would only trigger the tuner if a strong enough pulse was detected. </p>
+<strong>Pluck removal</strong>
+<p>After testing, we observed that the transients right after the string was plucked were skewing our actual frequencies. Thus, we inserted a frequency-dependent delay to eliminate the attack transient on top of the first 150 ms, where the frequency-dependent aspect is simply two SWIFT time constants. The post-pluck delay is greater at lower frequencies since the period is longer and thus the SWIFT moving average takes more time to adapt to the new phase error.</p>
+<h4>Motor Control</h4>
+<p>
+    We were worried at first that a stepper motor would skip steps with the amount of torque required to turn the guitar peg. This led us to use a high torque encoderless DC motor with an H-Bridge. Similar to the motor control from lab 3, the motor would be controlled via PWM; the main difference is that our circuit did not require optical isolation, as the noise created by the motor was not nearly as bad.
+</p>
+<figure class="project-figure">
+  <div class="figure-images">
+    <a href="images/gearmotor_and_peg_coupler.jpg"><img loading="lazy" src="images/gearmotor_and_peg_coupler.jpg" width="4000" height="3000" alt="gearmotor and peg coupler"/></a>
+    <a href="images/tuning_peg_coupler_closeup.jpg"><img loading="lazy" src="images/tuning_peg_coupler_closeup.jpg" width="4000" height="3000" alt="tuning peg coupler closeup"/></a>
+  </div>
+  <figcaption>The Pololu hub fits the gearmotor’s 4 mm shaft. Our <a href="#Hex-adapter">hex adapter</a> connects the hub to the MusicNomad winder, which grips the guitar’s tuning peg.</figcaption>
+</figure>
+<p>Our original intention had been to use some sort of PID controller to move the motor to a desired state. After some consideration, however, we realized that the motor moved so slowly that PID was unnecessary. The better solution would be rather hacky, but would work: time the amount of time that the motor takes to move. The goal was to create a measurement of cents/ms, the amount of cents the frequency changed per millisecond.</p>
+<h4>Calibration Technique</h4>
+ <p>
+        The gain <em>G</em> measures how much the guitar string's pitch changes per millisecond of effective motor movement (cents/ms). This was measured experimentally for E2, D3, G3, and E4. To estimate the gain for A2, we interpolated the gains between E2 and D3 since it's between the two strings of the same wound material, producing an estimated gain of 0.090. We also estimated the gain for B3 by scaling by string stress. That is, since G3 is wound and B3 and E4 are plain steel strings, we cannot simply interpolate between G3 and E4 since B3 differs from G3's material. Thus, we estimate a gain of 0.080 cents/ms based on the relative string stress of B3 compared to E4. In firmware, we adjusted this to 0.1 cents/ms just to be conservative. You can learn more about the stress approximation and frequency to tension relation on this <a href="https://newt.phys.unsw.edu.au/jw/strings.html">website</a>.
+ </p>
+<div class="cents-formula">
+  <p><em>G</em><sub>B3</sub> &asymp; <em>G</em><sub>E4</sub> &times; (<em>f</em><sub>E4</sub> / <em>f</em><sub>B3</sub>)<sup>2</sup> &asymp; 0.045 &times; (329.63 / 246.94)<sup>2</sup> &asymp; 0.080 cents/ms.</p>
+  <p><em>G</em><sub>A2, start</sub> = round(1.2 &times; 0.090, 2) = 0.11 cents/ms<br/>
+     <em>G</em><sub>B3, start</sub> = round(1.2 &times; 0.080, 2) = 0.10 cents/ms</p>
+</div>
+<p>
+    Once the program has the difference between the actual and target frequencies, the program commands the motor to twist the peg to 80% of the difference to prevent overshoot. In fact, we previously had issues with B3 where the peg would overshoot by a tiny bit and then completely detune the string by nearly 25 cents before tuning back up again. It then asks for another string pluck, and fine tunes until the actual frequency is within 3 cents of the target. Our project goal was to have the program adjusting the tuning within 5 cents of the target, but we chose an absolute margin of 3 cents from the target to test the accuracy of the program. Once the program detects that you've fallen within the 3 cent margin, the program asks you to pluck the string again to ensure that the string pitch has settled before returning DONE.
+</p>
+<p>The pitch error <em>e</em> is the measured pitch minus the target pitch in cents. We tighten the string when <em>e</em> &lt; &minus;3 (flat), loosen it when <em>e</em> &gt; 3 (sharp), and stop when |<em>e</em>| &le; 3. Dividing |<em>e</em>| by <em>G</em> estimates the time needed for a full correction. We use 80% of that time to reduce the risk of overshoot if the pitch changes faster than expected, then measure the remaining error on the next pluck.</p>
+<p>
+We also measured startup dead time to be 20ms tightening and 10ms with loosening, based on experimental data. Dead time is the time in which the commanded signal produces no physical motor movement. The minimum the motor can be commanded to move is 50ms, which was determined experimentally. The max command time is 1000ms to ensure that the peg is not turned too far too quickly. There is also a slack time of 200ms added in the event that the tuner reverses direction, compensating for mechanical backlash in the motor's gearbox and guitar tuning peg.
+</p>
+<div class="cents-formula">
+  <p><em>t</em><sub>pulse</sub> = <em>t</em><sub>dead</sub> + <em>t</em><sub>slack</sub> + 0.8 &times; |<em>e</em>| / <em>G</em></p>
+</div>
+<figure class="project-figure scope">
+  <div class="figure-images">
+    <a href="images/scope_motor_control_pulse.png"><img loading="lazy" src="images/scope_motor_control_pulse.png" width="480" height="292" alt="scope motor control pulse"/></a>
+  </div>
+  <figcaption>We adapted <a href="#PWM-source">V. Hunter Adams’s PWM example</a> to drive the DRV8874. The controller uses the measured pitch error and <a href="#Motor-calibration">motor calibration</a> to choose how long to drive the motor.</figcaption>
+</figure>
+<div class="cents-formula">
+  <p>The initial tuning uses the estimated gains that we determined from experiments. However, the program recomputes the gain dynamically as a weighted moving average to ensure feasible movements after the initial pluck, replacing the estimated gain. This essentially acts as a dynamic feedback controller. There are conditions under which gain learning is not applied, such as when the pulse was interrupted, the pitch did not change as intended, or the tuning direction was reversed.</p>
+  <p><em>G</em><sub>measured</sub> = |<em>e</em><sub>after</sub> &minus; <em>e</em><sub>before</sub>| / (<em>t</em><sub>actual</sub> &minus; <em>t</em><sub>dead</sub>)</p>
+  <p><em>G</em><sub>new</sub> = 0.5 &times; <em>G</em><sub>old</sub> + 0.5 &times; <em>G</em><sub>measured</sub></p>
+</div>
+<h4>Screen and buttons</h4>
+<p>
+    This was arguably the simplest part of the project. The Pico LCD comes with its own library to control the LCD and integrated buttons, so we just used that to control the screen. As will be discussed in the AI use section, we used Claude to write a UI for the screen, which removed the necessity to write our own display driver.
+</p>
+<p>The buttons were wired as such:</p>
+<ul>
+    <li> Button 1: <i>String up</i></li>
+    <li>Button 2: <i>String down</i></li>
+    <li>DPAD push: <i>Listen/stop listening</i></li>
+  </ul>
+<figure class="project-figure">
+  <div class="figure-images">
+    <a href="images/tuner_electronics_overview.jpg"><img loading="lazy" src="images/tuner_electronics_overview.jpg" width="4000" height="3000" alt="tuner electronics overview"/></a>
+    <a href="images/lcd_high_e4_selected.jpg"><img loading="lazy" src="images/lcd_high_e4_selected.jpg" width="4000" height="3000" alt="lcd high e4 selected"/></a>
+  </div>
+  <figcaption>Keys A and B on the Waveshare LCD select the target string. We adapted <a href="#LCD-source">Waveshare’s display example</a> to show the selection, here high E (E4).</figcaption>
+</figure>
+  <p>
+    The LCD demo code had the buttons in a polling loop instead of on an interrupt. While an interrupt seemed to make more sense, for the sake of keeping the demo code from breaking we kept the polling loop.
+  </p>
+<p>
+  The bigger issue with the screen was actually the wiring. Since we used only what was available to us in the lab, the Pico LCD screen used was designed as a hat for the Pico, but did not have breakouts for the unused pins, nor were there conveniently placed labels. To use this LCD, we had to attach male to male headers to the LCD, and then carefully read off the wiring from the website. This led to some confusing issues with the wiring, as when placing the LCD in the up direction on the breadboard, the labels are upside down and backwards. A missing ground also led to many hours of fruitless troubleshooting.
+</p>
+<h3 id="Final-Design">Final Design</h3>
+<p>The final guitar input circuit consists of an audio conditioning circuit with a potentiometer that adjusted the input gain. The signal passes into an ADC for SWIFT processing, and then the tuning error is computed. This tuning error then drives the motor pulse duration, with larger errors producing a greater pulse duration.</p>
+<p>A Raspberry Pi Pico 2 (RP2350) samples the guitar signal and controls the gearmotor. The <a href="#Parts">parts list</a> links to the boards and mechanical components.</p>
+<h4>AI Use</h4>
+<p>We used Claude Code to help write the audio capture, display and motor control code. The <a href="#Appendix-B-(program-listings)">program listings</a> identify the generated sections. Much of the code was borrowed from demo code and refactored to align with our system's needs. Much of the test suites were also developed with the help of AI, generating ideas for test cases and variables for which to characterize. We used Autodesk Fusion's AI tools to model the <a href="#Hex-adapter">hex adapter</a> and Codex to prepare the CAD preview and organize the references. Claude Code was used to make the FFT tuning code. Claude was used in the creation of our schematics as well. Codex was then used to review the report and generate some of the figures and graphs in the report.</p>
+</div>
+</div>
+</div>
+<div class="cell border-box-sizing text_cell rendered" id="cell-id=1d143d0f"><div class="prompt input_prompt">
+</div><div class="inner_cell">
+<div class="text_cell_render border-box-sizing rendered_html">
+<hr/>
+<h2 id="Results-of-the-design">Results of the design<a class="anchor-link" href="#Results-of-the-design">&para;</a></h2>
+<h3>Testing Methodology</h3>
+<p>
+        To validate the reliability and accuracy of the guitar tuner, we tested our program's measurements against that of <a href="#Tuning-reference">TonalEnergy tuner</a> with A4 = 440 Hz. For testing, a Cort Earth NS-72 acoustic guitar with a custom piezoelectric guitar pickup was used. A pack of 12-53 light phosphor bronze guitar strings were used. The goal was to ensure that the string settles within 5 cents of the target, while having the program tune to within 3 cents of the target.
+</p>
+<h4>Setup</h4>
+<p>
+        During our initial calibration tests, we simply used the iPhone internal microphone for TE Tuner. During our characterization tests between SWIFT and FFT conducted later on and discussed in detail, we ended up daisy-chaining the signal across two 1/4" jacks, with a 1/4" jack taking the input from the 1/4" output of the guitar pickup and another 1/4" jack going into the Focusrite audio interface, serving as an audio input for TE Tuner on a laptop. This way, we can characterize the results while ensuring the same clean audio capture source. Alligator clips were used to take the signal from the guitar and feed it into the audio conditioning circuit.
+</p>
+<figure class="project-figure">
+  <div class="figure-images">
+    <a href="images/audio_splitter_test_connections.jpg"><img loading="lazy" src="images/audio_splitter_test_connections.jpg" width="5712" height="4284" alt="audio splitter test connections"/></a>
+    <a href="images/focusrite_scarlett_solo.jpg"><img loading="lazy" src="images/focusrite_scarlett_solo.jpg" width="5712" height="4284" alt="focusrite scarlett solo"/></a>
+  </div>
+  <figcaption>1/4" input from the guitar was split using two coupled 1/4" jacks, one serving as the input from the guitar and the other serving as the output to the reference tuner.</figcaption>
+</figure>
+<h4 id="Procedure">Procedure</h4>
+<p>
+        To see if the tuner really works, we detuned one guitar string and seated the motor coupler with the tuning peg, grasping the motor in one hand. We then selected the proper string using one of the arrow selection buttons, then pressed the listen key and plucked the string. The final reading of the string pitch is determined after a pluck is detected, ignoring the transient pluck from the recording and waiting for the pitch to settle below a certain threshold. This threshold is 3 cents/s on the initial reading, while subsequent readings where the error is less than 15 cents changes the settling threshold to 1 cent/s.
+</p>
+<h4>Criteria</h4>
+<p>
+        Once two consecutive readings settle within +/- 3 cents of the target string frequency, the program indicates that the tuning is done and the user can move on to the next string.
+</p>
+<h4>Timing</h4>
+<p>
+  We measured time to DONE from the first tuning message in the serial log to the DONE message. This includes motor movements and time spent waiting for the player to pluck again. We also measured settling time for each pluck, from detection to a stable pitch reading.
+</p>
+<figure class="project-figure photo">
+  <div class="figure-images">
+    <a href="images/laptop_autotune_serial_log.jpg"><img loading="lazy" src="images/laptop_autotune_serial_log.jpg" width="4000" height="3000" alt="laptop autotune serial log"/></a>
+  </div>
+  <figcaption>Serial log for the automatic tuning algorithm.</figcaption>
+</figure>
+</div>
+</div>
+</div>
+<div class="cell border-box-sizing text_cell rendered" id="cell-id=83187ff8"><div class="prompt input_prompt">
+</div><div class="inner_cell">
+<div class="text_cell_render border-box-sizing rendered_html">
+<h3 id="Motor-calibration">Motor calibration<a class="anchor-link" href="#Motor-calibration">&para;</a></h3>
+<p>
+        To calibrate the motor for the program, we developed a tool to capture the relationship between pitch change and motor drive time on the tuning peg. This tool exported CSV data which we then used to produce the graphs of pitch change per motor pulse as seen below.
+</p>
+<p>
+        The calibration tool allowed for testing variable pulse widths and motor duty cycles. Using 100% duty cycle made the most sense as we did not necessarily want to change the speed of the motor, but rather how long it ran for. Initially, we started off with pulse widths of less than 50 ms, which made negligible movements, so we ended up testing 100ms, 200ms, and 500ms to determine the slope. We also tested both tightening and loosening the string to observe whether there were any differences in tuning direction.
+</p>
+<p>
+        For 4 out of 6 strings, we decided to run this test and saw that the pitch change per motor pulse slope differed per string! For example, string E2 had a slope of 0.134 c/ms tightening whereas string G3 had a slope of 0.036 c/ms tightening. This calculated slope gives us the experimentally derived gain that is used on the initial tuning of the string for the automatic guitar tuner in production. A higher gain means a smaller pulse time, whereas a lower gain means a higher pulse time. We observed that the tightening/loosening slopes were also pretty similar. We decided to exclude 2 strings given our time constraint.
+</p>
+<figure class="project-figure plot">
+  <div class="figure-images">
+    <a href="figures/pulse_cal_all.png"><img loading="lazy" src="figures/pulse_cal_all.png" width="1260" height="1020" alt="Motor pulse calibration for E2, D3, G3 and E4"/></a>
+  </div>
+  <figcaption>Pitch change (cents) of strings 1, 3, 4 and 6 versus motor drive time (ms); each slope is that string’s gain in cents/ms.</figcaption>
+</figure>
+<h3 id="Tuning-results">Tuning results<a class="anchor-link" href="#Tuning-results">&para;</a></h3>
+<p>In total, we ran 15 trials of the tuning program evaluator. 13/13 independent trials passed. In the first two trials, we did not test against TonalEnergy since we were doing some initial tests on the software test bench we created.</p>
+<!-- BEGIN AI-GENERATED CONTENT (Codex, GPT-6, 2026-12-17). Reviewed by: ________ -->
+<!-- Source: main at c1211df, tools/data/at_compare.csv, front_end = SWIFT -->
+<p class="table-title" id="swift-trials">SWIFT tuning trials &middot; December 16, 2026</p>
+<div class="table-responsive" role="region" aria-labelledby="swift-trials" tabindex="0">
+  <table aria-labelledby="swift-trials">
+    <thead>
+      <tr>
+        <th scope="col">Trial</th>
+        <th scope="col">String</th>
+        <th scope="col">Start<br/>(cents)</th>
+        <th scope="col">Motor<br/>moves</th>
+        <th scope="col">Time to<br/>DONE (s)</th>
+        <th scope="col">Pico at DONE<br/>(cents)</th>
+        <th scope="col"><a href="#Tuning-reference">TonalEnergy</a><br/>(cents)</th>
+        <th scope="col">Result<br/>(&plusmn;5 cents)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><th scope="row">1</th><td>E2</td><td>&minus;4.2</td><td>2</td><td>67.73</td><td>&minus;0.9</td><td>&mdash;</td><td>No check</td></tr>
+      <tr><th scope="row">2</th><td>E2</td><td>&minus;105.9</td><td>2</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td>Stopped</td></tr>
+      <tr><th scope="row">3</th><td>E2</td><td>&minus;111.0</td><td>5</td><td>36.38</td><td>&minus;1.5</td><td>+1.2</td><td>Pass</td></tr>
+      <tr><th scope="row">4</th><td>E2</td><td>&minus;237.0</td><td>5</td><td>36.38</td><td>&minus;1.9</td><td>&minus;0.5</td><td>Pass</td></tr>
+      <tr><th scope="row">5</th><td>A2</td><td>&minus;61.1</td><td>4</td><td>24.89</td><td>&minus;2.2</td><td>+0.2</td><td>Pass</td></tr>
+      <tr><th scope="row">6</th><td>A2</td><td>&minus;201.6</td><td>5</td><td>32.48</td><td>&minus;2.2</td><td>+0.5</td><td>Pass</td></tr>
+      <tr><th scope="row">7</th><td>D3</td><td>&minus;113.8</td><td>4</td><td>22.04</td><td>&minus;1.9</td><td>+0.7</td><td>Pass</td></tr>
+      <tr><th scope="row">8</th><td>D3</td><td>&minus;88.3</td><td>6</td><td>30.43</td><td>+2.2</td><td>+4.0</td><td>Pass</td></tr>
+      <tr><th scope="row">9</th><td>D3</td><td>+196.2</td><td>6</td><td>34.24</td><td>&minus;1.5</td><td>+0.6</td><td>Pass</td></tr>
+      <tr><th scope="row">10</th><td>G3</td><td>&minus;91.1</td><td>4</td><td>24.83</td><td>&minus;2.6</td><td>+0.4</td><td>Pass</td></tr>
+      <tr><th scope="row">11</th><td>G3</td><td>&minus;18.2</td><td>3</td><td>13.94</td><td>&minus;1.7</td><td>+2.3</td><td>Pass</td></tr>
+      <tr><th scope="row">12</th><td>B3</td><td>&minus;141.0</td><td>15</td><td>67.60</td><td>&minus;3.0</td><td>+5.0</td><td>Pass</td></tr>
+      <tr><th scope="row">13</th><td>B3</td><td>+108.9</td><td>7</td><td>28.13</td><td>&minus;0.1</td><td>+0.3</td><td>Pass</td></tr>
+      <tr><th scope="row">14</th><td>E4</td><td>&minus;131.6</td><td>7</td><td>25.12</td><td>&minus;3.0</td><td>+1.5</td><td>Pass</td></tr>
+      <tr><th scope="row">15</th><td>E4</td><td>&minus;109.2</td><td>7</td><td>36.93</td><td>&minus;1.9</td><td>+1.3</td><td>Pass</td></tr>
+    </tbody>
+  </table>
+</div>
+<!-- END AI-GENERATED CONTENT -->
+<p>Across all 14 completed runs, tuning times ranged from 13.94 to 67.73 s, with a median of 31.5 s. For the 13 runs we independently checked, the median tuning time was 30.43 s.</p>
+<!-- BEGIN AI-GENERATED CONTENT (Codex, GPT-6, 2026-12-17). Reviewed by: ________ -->
+<figure class="project-figure" id="B3-convergence">
+  <div class="figure-images">
+    <a href="figures/b3_convergence.svg"><img loading="lazy" src="figures/b3_convergence.svg" width="880" height="608" alt="Trial 12 on B3. The Pico measured 141 cents flat at first and 4.6 cents flat after three moves. The motor reversed at 19.4 and 54.0 seconds. The last two readings were 2.7 and 3.0 cents flat."/></a>
+  </div>
+  <figcaption><strong>B3 tuning convergence (trial 12).</strong> Each point shows the Pico’s settled pitch estimate for one pluck. The lower plot enlarges the readings near the target. Orange diamonds mark motor reversals, and the shaded band shows the &plusmn;3-cent range required for two consecutive readings.</figcaption>
+</figure>
+<p>
+  The first three motor moves brought B3 from 141 cents flat to just 4.6 cents flat in 12.5 seconds. The next 12 moves took another 55.1 seconds as the pitch crossed the target twice. The Pico reported DONE at &minus;3.0 cents after 67.60 seconds. A separate TonalEnergy check about 22 seconds later read +5.0 cents, right at our acceptance limit.
+</p>
+<!-- END AI-GENERATED CONTENT -->
+<h3 id="SWIFT-vs.-FFT">SWIFT vs. FFT<a class="anchor-link" href="#SWIFT-vs.-FFT">&para;</a></h3>
+<p>
+        Both SWIFT and FFT were able to consistently achieve the target accuracy of +-5 cents, which we verified using TonalEnergy. While FFT required slightly fewer motor movements on average, the starting pitch offsets varied between trials, which made it difficult to characterize this difference to FFT itself. Additionally, the manual plucking on part of the user created a user-dependent response time, which affected the total tuning time. Thus, we don't see a practical advantage with SWIFT over FFT in our application.
+</p>
+<p>
+  We completed 12 of 13 FFT trials, two per string. TonalEnergy confirmed that all 12 finished within &plusmn;5 cents of the target. 1 of the FFT trials failed since we had detuned the E string too far.
+</p>
+<figure class="project-figure">
+  <div class="figure-images">
+    <a href="images/at_compare.png"><img loading="lazy" src="images/at_compare.png" width="2400" height="819" alt="SWIFT vs. FFT tuning comparison: final pitch error, motor moves per tuning, and time to a settled reading for each string"/></a>
+  </div>
+  <figcaption>Left: pitch after tuning in cents, showing distance from dead center. Middle: amount of times the motor had to turn before completion. Right: Time to settled reading after guitar pluck per string.</figcaption>
+</figure>
+<p>
+  As the figure shows, there is no meaningful difference between the FFT implementation and the SWIFT implementation in terms of practical performance. After analyzing the memory usage, we learned that the SWIFT implementation took only 1.5KB of available memory while the FFT version took over 100KB. Based on benchmarked estimates from compiled inner loops running at 150 MHz on the cores, SWIFT requires approximately 1.5ms of processing time per 32ms audio block whereas FFT requires approximately 7 ms. SWIFT is more efficient computationally, but both algorithms fit within the 32ms processing budget, so we see negligible difference in practical tuning performance. While the processing times are different, the measured settling times were lesser on FFT than SWIFT, but this is likely due to de-tuning closer to the target.
+</p>
+<p>We checked the pitch of each string with <a href="#Tuning-reference">TonalEnergy Tuner &amp; Metronome</a> set to A4 = 440 Hz.</p>
+<p>The following screenshots are examples of the TonalEnergy waveform and frequency analysis. These were taken from one of the trials of each string. TonalEnergy is showing cents relative to the nearest note.</p>
+<figure class="project-figure tuner-pair">
+  <div class="figure-images">
+    <a href="images/te_tuner_string_6_e2_153906.png"><img loading="lazy" width="1708" height="930" src="images/te_tuner_string_6_e2_153906.png" alt="te tuner string 6 e2 153906"/></a>
+    <a href="images/te_tuner_string_6_e2_153947.png"><img loading="lazy" width="1708" height="930" src="images/te_tuner_string_6_e2_153947.png" alt="te tuner string 6 e2 153947"/></a>
+  </div>
+  <figcaption>E2 string before and after.</figcaption>
+</figure>
+<figure class="project-figure tuner-pair">
+  <div class="figure-images">
+    <a href="images/te_tuner_string_5_a2_154008.png"><img loading="lazy" width="1708" height="930" src="images/te_tuner_string_5_a2_154008.png" alt="te tuner string 5 a2 154008"/></a>
+    <a href="images/te_tuner_string_5_a2_154035.png"><img loading="lazy" width="1708" height="930" src="images/te_tuner_string_5_a2_154035.png" alt="te tuner string 5 a2 154035"/></a>
+  </div>
+  <figcaption>A2 string before and after.</figcaption>
+</figure>
+<figure class="project-figure tuner-pair">
+  <div class="figure-images">
+    <a href="images/te_tuner_string_4_d3_154214.png"><img loading="lazy" width="1708" height="930" src="images/te_tuner_string_4_d3_154214.png" alt="te tuner string 4 d3 154214"/></a>
+    <a href="images/te_tuner_string_4_d3_154237.png"><img loading="lazy" width="1708" height="930" src="images/te_tuner_string_4_d3_154237.png" alt="te tuner string 4 d3 154237"/></a>
+  </div>
+  <figcaption>D3 string before and after.</figcaption>
+</figure>
+<figure class="project-figure tuner-pair">
+  <div class="figure-images">
+    <a href="images/te_tuner_string_3_g3_154300.png"><img loading="lazy" width="1708" height="930" src="images/te_tuner_string_3_g3_154300.png" alt="te tuner string 3 g3 154300"/></a>
+    <a href="images/te_tuner_string_3_g3_154316.png"><img loading="lazy" width="1708" height="930" src="images/te_tuner_string_3_g3_154316.png" alt="te tuner string 3 g3 154316"/></a>
+  </div>
+  <figcaption>G3 string before and after.</figcaption>
+</figure>
+<figure class="project-figure tuner-pair">
+  <div class="figure-images">
+    <a href="images/te_tuner_string_2_b3_154444.png"><img loading="lazy" width="1708" height="930" src="images/te_tuner_string_2_b3_154444.png" alt="te tuner string 2 b3 154444"/></a>
+    <a href="images/te_tuner_string_2_b3_154502.png"><img loading="lazy" width="1708" height="930" src="images/te_tuner_string_2_b3_154502.png" alt="te tuner string 2 b3 154502"/></a>
+  </div>
+  <figcaption>B3 string before and after.</figcaption>
+</figure>
+<figure class="project-figure tuner-pair">
+  <div class="figure-images">
+    <a href="images/te_tuner_string_1_e4_154517.png"><img loading="lazy" width="1708" height="930" src="images/te_tuner_string_1_e4_154517.png" alt="te tuner string 1 e4 154517"/></a>
+    <a href="images/te_tuner_string_1_e4_154547.png"><img loading="lazy" width="1708" height="930" src="images/te_tuner_string_1_e4_154547.png" alt="te tuner string 1 e4 154547"/></a>
+  </div>
+  <figcaption>E4 string before and after.</figcaption>
+</figure>
+</div>
+</div>
+</div>
+<div class="cell border-box-sizing text_cell rendered" id="cell-id=8bdaa641"><div class="prompt input_prompt">
+</div><div class="inner_cell">
+<div class="text_cell_render border-box-sizing rendered_html">
+<hr/>
+<h2 id="Conclusions">Conclusions<a class="anchor-link" href="#Conclusions">&para;</a></h2>
+<p>
+  We built a functional guitar tuner. Its function is fairly simple, only requiring users to attach a motor to the tuning peg, press a button, and pluck a string.
+</p>
+<p>
+  We set out to make the tuner as performant as possible, implementing the SWIFT algorithm, which is far less intensive (both computation-wise and memory-wise). While we learned that using SWIFT was not actually practically faster than a regular FFT implementation, learning to use SWIFT was a great learning experience, and as a group, we learned about new DSP chains and algorithms.
+</p>
+<p>
+        In the future, we may be able to improve our system by allowing the algorithm to automatically detect which string is being plucked and tune the string. This way, we make good use of SWIFT by focusing in on specific frequencies and perhaps avoiding the issues with FFT of analyzing the most powerful frequency, which can be an issue with guitar strings that contain many harmonics. In addition, we can potentially use a motor with an encoder or stepper motor to have more accuracy as to how much the motor turned instead of relying entirely on pulsing the motor. This way, we will have more granular control and perhaps could incorporate PID as an additional feedback layer for tuning the string quicker.
+</p>
+<h3 id="Societal-Impact">Societal Impact<a class="anchor-link" href="#Societal-Impact">&para;</a></h3>
+<p>For people who are not as musically inclined, but still want to pick up an instrument, tuning can be very difficult, especially by ear. Not knowing if your guitar is in tune while playing can make the experience much worse. Having to retune multiple times can be hard on the fingers, especially for people with limited finger mobility.</p>
+<p>We used A4 = 440 Hz as our reference pitch, following <a href="#Pitch-standard">ISO 16:1975</a>. In twelve-tone equal temperament, each ascending semitone multiplies frequency by 2<sup>1/12</sup>. We used that ratio to calculate the targets for E2, A2, D3, G3, B3 and E4.</p>
+<p>Overtightening can break a string. The <a href="#Appendix-B-(program-listings)">firmware</a> limits each motor pulse and the net tightening time. Peg shape also affects how securely the winder grips the guitar’s tuning key.</p>
+<h3 id="Intellectual-Property-and-Attribution">Intellectual Property and Attribution<a class="anchor-link" href="#Intellectual-Property-and-Attribution">&para;</a></h3>
+<p>We drew inspiration for Pegatonix from the <a href="#Roadie-3">Roadie 3</a> automatic tuner, while the tuning mechanism described in <a href="#Tuning-patent">U.S. Patent 4,889,029</a> was discovered in prior work. Our primary inspiration came from a tuner that Guyrandy Jean-Gilles developed, borrowing the analog conditioning circuit hardware design with a CC BY 4.0 license as well as some of the high-level program behavior. We also adapted Pololu's mounting hub CAD model to assist with coupling the peg winder hex bit to the motor shaft. As for the software, we reused Bruce Land's SWIFT implementation, Hunter Adams's PWM example, the Waveshare LCD library with an MIT-style license, and the Pico SDK with a BSD-3-Clause license. We did not reverse engineer any mechanisms or sign any nondisclosure agreements. We believe our distinguishing contribution is the application of SWIFT to automatic guitar tuning, as well as the tuning calibration method and state machines involved in detecting a pluck and processing the proper pitch.</p>
+</div>
+</div>
+</div>
+<div class="cell border-box-sizing text_cell rendered" id="cell-id=72956f4b"><div class="prompt input_prompt">
+</div><div class="inner_cell">
+<div class="text_cell_render border-box-sizing rendered_html">
+<hr/>
+<h2 id="Appendix-A-(permissions)">Appendix A (permissions)<a class="anchor-link" href="#Appendix-A-(permissions)">&para;</a></h2>
+</div>
+</div>
+</div>
+<div class="cell border-box-sizing text_cell rendered" id="cell-id=41083f5d"><div class="prompt input_prompt">
+</div><div class="inner_cell">
+<div class="text_cell_render border-box-sizing rendered_html">
+<p>The group approves this report for inclusion on the course website.</p>
+<p>The group approves the video for inclusion on the course youtube channel.</p>
+</div>
+</div>
+</div>
+<div class="cell border-box-sizing text_cell rendered" id="cell-id=de51b6f5"><div class="prompt input_prompt">
+</div><div class="inner_cell">
+<div class="text_cell_render border-box-sizing rendered_html">
+<hr/>
+<h2 id="Appendix-B-(program-listings)">Appendix B (program listings)<a class="anchor-link" href="#Appendix-B-(program-listings)">&para;</a></h2>
+<p>The production build uses <code>test/fw/fw_autotune/main.c</code>.</p>
+<details class="program-listing"><summary><code>test/fw/fw_autotune/main.c</code></summary>
+<pre tabindex="0"><code>/* ===================== BEGIN AI-GENERATED CODE =====================
+ * Generated by Claude Code (Claude Opus 5.5), 2026-12-04, for Aaron (P1), combining
+ * fw_pulse_cal and fw_swift_connect_dual. Reviewed by: ________
+ * Updated the same day to fw_pulse_cal&#39;s pluck rejection (commit 3793bd3); comments
+ * expanded on request (no code changes). 2026-12-06: pulses use the bench calibration
+ * (config.h &quot;Motor pulse calibration&quot;, tools/data/) instead of a single guessed gain.
+ * 2026-12-07 (for Neanth): listen key changed from hold-to-run to a start/stop toggle,
+ * with a 60 s no-pluck timeout; the interlock now checks the session, not the key.
+ * Later that day: sharp strings approached like flat ones (no undershoot).
+ * =================================================================== */
+/*
+ * fw_autotune -- first automatic tuning loop: pitch in, motor pulses out.
+ * Owner: P1 for now (it borrows P2&#39;s motor driver and stands in for P3&#39;s tuner.c).
+ *
+ * Provenance: original work by the pegatonix team (AI-assisted).
+ *   - SWIFT bank, DC removal, phase-advance estimate, pluck detection and rate-based
+ *     settling: from test/fw/fw_pulse_cal/main.c (itself from fw_swift_connect),
+ *     including its speech/knock rejection (commit 3793bd3, Andrew + Claude Code).
+ *   - Motor driver (20 kHz PWM on EN, alarm-ended pulses, nFAULT): from fw_pulse_cal,
+ *     which follows Motor_Control/motor_control.c (V. Hunter Adams, ECE 4760 PWM demo).
+ *   - Dual-core layout and mailboxes: from test/swift_connect/swift_connect_dual_core.
+ *   - Screen and keys A/B: Aaron&#39;s LCD_1in14_string_select_swift_connect.c (adapted from
+ *     Waveshare&#39;s LCD_1in14_test.c).
+ *   - Tuning rule &quot;get flat to get sharp&quot;: Fender article (docs/ATTRIBUTION.md); used
+ *     until 2026-12-07, when sharp strings started being approached like flat ones.
+ *
+ *   core 1:  ADC --DMA--&gt; SWIFT --&gt; per-block pitch --&gt; (on request) wait for a pluck,
+ *            skip the attack, wait until the pitch stops gliding --&gt; one settled reading
+ *   core 0:  listen key + keys A/B + LCD --&gt; tuner state machine --&gt; timed motor pulses
+ *            1 kHz interlock tick: stops a pulse when the session ends, on a stale
+ *            heartbeat or on nFAULT
+ *
+ * HOW TO USE
+ *   1. Keys A/B pick the string (A = higher, B = lower). Press the LISTEN key (joystick
+ *      centre, GP3) ONCE to start; both hands are then free to hold the device and pluck.
+ *      (2026-12-07: was hold-to-run; changed at the team&#39;s request for one-person use.)
+ *   2. Pluck when the screen says PLUCK. After each reading the tuner makes ONE pulse,
+ *      then asks for another pluck. Pressing the listen key again stops the motor at once.
+ *   3. Flat: tighten by most of the error (shrinking steps). Sharp: the same, loosening.
+ *      Within +/-TUNE_STOP_CENTS: pluck once more to confirm,
+ *      then DONE. Pick the next string and press the listen key again.
+ *
+ * PULSE LENGTH (calibrated model, config.h &quot;Motor pulse calibration&quot;, measured with
+ * fw_pulse_cal on 2026-12-04; data and fits in tools/data/):
+ *     cents moved = gain x (pulse ms - dead time), once the slack is taken up, so
+ *     pulse ms = dead time + cents to move / gain  (+ slack, see below)
+ *   - gain: cents per ms of drive, per string (TUNE_GAIN_DEFAULT_CPMS: E2 0.134,
+ *     D3 0.058, G3 0.037, E4 0.045 measured; A2 and B3 estimated ~20% high, so their
+ *     first pulses come out short). Kept per string and direction, and re-estimated
+ *     after every measured move (averaged 50/50; for the estimated strings the first
+ *     measurement replaces the estimate).
+ *   - dead time (MOTOR_DEAD_*_MS): the start of every pulse moves nothing.
+ *   - slack (SLACK_TAKEUP_MS): after a direction change, and on the first move after
+ *     a string is selected, the gears&#39; play must be taken up before the pitch moves.
+ *     It is added to that pulse (less than measured, so the move undershoots either
+ *     way), and the gain is not learned from such pulses.
+ *   - every pulse is clamped to [MOTOR_MIN_PULSE_MS, MOTOR_MAX_PULSE_MS] and runs at
+ *     CAL_DUTY_PCT, the duty the gains were measured at.
+ * tools/sim_autotune.py mirrors this logic against a model of the bench rig (gains off
+ * by up to +/-25%, dead time 0-40 ms, slack 200-650 ms): with sharp handled like flat,
+ * 100% of runs finished on every string in about 3.5-5 moves, within 4.0 cents
+ * (2026-12-07; the old undershoot rule took about 4-6 moves).
+ *
+ * SAFETY (CLAUDE.md invariants; this is a bench firmware, keep a hand near the supply)
+ *   - The motor runs only during a pulse, and only during a tuning session (started and
+ *     stopped by the listen key). Every pulse is &lt;= MOTOR_MAX_PULSE_MS and is ended by a
+ *     hardware alarm.
+ *   - A 1 kHz timer stops a pulse if the session ends, nFAULT goes low, or core 0&#39;s
+ *     loop stops calling motor_arm() for MOTOR_ARM_TIMEOUT_MS.
+ *   - A session ends on a second press of the listen key (at once, no debounce), a
+ *     string change, serial x/r, DONE, FAULT, or no pluck for LISTEN_IDLE_TIMEOUT_MS.
+ *   - The motor never moves while a reading is taken: readings start only after the
+ *     pulse has ended plus TUNE_SETTLE_MS.
+ *   - FAULT (motor stopped; press the listen key to try again) on: a pulse that moved the pitch the
+ *     wrong way (direction setting), a tightening that left the string more than
+ *     TUNE_SHARP_FAULT_CENTS sharp, no response (TUNE_NO_RESPONSE_*), more than
+ *     TUNE_MAX_MOVES moves, the net drive-time limits, the pitch out of the bank&#39;s range,
+ *     or nFAULT.
+ *
+ * DIRECTION: tighten = PH high for every string (MOTOR_TIGHTEN_DIR, confirmed on the
+ * bench 2026-12-04). If the tuner ever says &quot;wrong direction&quot;, press r (swaps which PH
+ * level tightens) and check the wiring.
+ *
+ * Serial keys: r swap tighten direction   g print gains   v live pitch view
+ *              x stop motor (press the listen key to start again)   ? help
+ */
+#include &lt;stdio.h&gt;
+#include &lt;math.h&gt;
+#include &lt;string.h&gt;
+#include &lt;stdlib.h&gt;
+#include &quot;pico/stdlib.h&quot;
+#include &quot;pico/multicore.h&quot;
+#include &quot;pico/critical_section.h&quot;
+#include &quot;pico/stdio_usb.h&quot;
+#include &quot;hardware/pwm.h&quot;
+#include &quot;hardware/clocks.h&quot;
+#include &quot;hardware/sync.h&quot;
+#include &quot;config.h&quot;
+#include &quot;board_pins.h&quot;
+#include &quot;audio/audio_adc.h&quot;
+#include &quot;audio/swift.h&quot;
+#include &quot;EPD_Test.h&quot;            /* LCD_1in14_init(), button_poll(), Paint, fonts, colours */
+#include &quot;LCD_1in14.h&quot;           /* LCD_1IN14_DisplayWindows() */
+
+/*
+ * FILE MAP (top to bottom)
+ *   constants ............ SWIFT bank, measurement, tuner, timing, screen layout
+ *   mailboxes ............ the only data shared between the cores
+ *   core 1 ............... retune(), settle_step(), core1_main(): audio -&gt; settled reading
+ *   core 0: motor ........ PWM + timed pulses + 1 kHz interlock (all the motor safety)
+ *   core 0: tuner ........ decide() picks the next pulse; on_reading() learns from the
+ *                          last one; tuner_step() is the state machine, run every 5 ms
+ *   core 0: screen/serial  status line on the LCD, serial keys
+ *   main() ............... init order, then the core 0 loop
+ *
+ * Units used throughout: cents (100 per semitone; + = sharp), ms of motor drive, and
+ * gain = cents of pitch change per ms of drive.
+ */
+
+/* ---------------- strings ---------------- */
+#define START_STRING_IDX   0         /* 0 = low E2 ... 5 = high E4; must match the LCD&#39;s idx */
+static const int tuning_midi[NUM_STRINGS] = STANDARD_TUNING_MIDI;
+static const char *const note_names[12] =
+    { &quot;C&quot;, &quot;C#&quot;, &quot;D&quot;, &quot;D#&quot;, &quot;E&quot;, &quot;F&quot;, &quot;F#&quot;, &quot;G&quot;, &quot;G#&quot;, &quot;A&quot;, &quot;A#&quot;, &quot;B&quot; };
+
+/* ---------------- SWIFT bank (as fw_swift_connect / fw_pulse_cal) ---------------- */
+#define BIN_CENTS          25.0f     /* bin spacing: a quarter of a semitone */
+#define N_BINS             29        /* +/-350 cents: the string may start ~3.5 semitones off */
+#define SLOW_CYCLES        20.0f     /* slow window = 20 periods of the target (same cents
+                                        resolution on every string) */
+#define FAST_FRACTION      0.25f     /* fast window as a fraction of the slow one */
+#define DC_ALPHA           0.001f    /* DC-removal low-pass, ~1.3 Hz corner at 8 kHz */
+#define PI_F               3.14159265f
+#define TWO_PI_F           6.28318531f
+#define BLOCK_MS           (1000.0f * (float)AUDIO_BLOCK_LEN / (float)AUDIO_FS_HZ)       /* 32 ms */
+#define BLOCK_US           ((uint64_t)AUDIO_BLOCK_LEN * 1000000u / AUDIO_FS_HZ)         /* 32000 */
+
+/* ---------------- measurement (as fw_pulse_cal) ---------------- */
+#define MIN_RMS            8.0f      /* ADC codes after DC removal; below = no usable signal */
+#define ONSET_RATIO        2.0f      /* block RMS jump (x2 = +6 dB) that starts a pluck CANDIDATE */
+/* Pluck vs. voice/knock (as fw_pulse_cal, commit 3793bd3): during the attack skip the
+ * candidate must prove tonal. From one slow time constant after the onset the in-band
+ * SWIFT peak must stay steady (jumps &gt; 1 bin at most MAX_BIN_JUMPS times) and strong
+ * (below HOLD_RATIO x the in-band background, learned while idle, at most
+ * MAX_WEAK_BLOCKS times), and end the skip above INBAND_RATIO x background. */
+#define INBAND_RATIO       4.0f      /* +12 dB over the in-band background */
+#define HOLD_RATIO         2.0f
+#define CHECK_MIN_BLOCKS   3         /* never check before this many blocks */
+#define MAX_BIN_JUMPS      1
+#define MAX_WEAK_BLOCKS    1
+#define FLOOR_RISE         0.02f     /* background follows increases slowly ... */
+#define FLOOR_FALL         0.2f      /* ... and decreases quickly */
+#define WAIT_PLUCK_MS      15000u    /* give up waiting for a pluck after this (core 0 asks again) */
+#define WIN_BLOCKS         32        /* settle window: 32 x 32 ms = 1 s */
+#define WIN_MIN_GOOD       24        /* usable blocks needed in the window to fit a line */
+#define SETTLE_TIMEOUT_MS  8000u     /* pluck -&gt; settled, or give up (core 0 asks for a re-pluck) */
+#define DEAD_BLOCKS        16        /* low-level blocks in a row = the string died */
+#define EDGE_BLOCKS        16        /* ringing blocks in a row peaking at a bank edge = out of range */
+
+/* ---------------- tuner (PLACEHOLDERS: tune on the bench) ---------------- */
+/* Starting gains: TUNE_GAIN_DEFAULT_CPMS in config.h (cents per ms, per string).
+ * Which of them were measured on the bench (1) and which are estimates (0): for an
+ * estimate, the first gain measured on this guitar replaces it instead of being averaged
+ * in. Keep in step with the comment above TUNE_GAIN_DEFAULT_CPMS. */
+#define CAL_GAIN_MEASURED  { 1, 0, 1, 1, 0, 1 }   /* E2 A2 D3 G3 B3 E4 */
+#define GAIN_MIN_CPMS      0.01f     /* learned gains are clamped to this range, so one bad */
+#define GAIN_MAX_CPMS      2.0f      /* reading cannot ask for an absurd pulse */
+#define STEP_FRACTION      0.8f      /* aim for this fraction of the error, flat or sharp: shrinking steps */
+/* Slack added to the first pulse after a direction change (or a string change), in BOTH
+ * directions. config.h&#39;s MOTOR_SLACK_LOOSEN_MS (400) deliberately overshoots flat, which
+ * was harmless when every finish was a tighten; with sharp approached like flat
+ * (2026-12-07) an overshoot either way costs a reversal, so both use the smaller value,
+ * below the 210-370 ms measured (undershoot). In tools/sim_autotune.py this finished
+ * 100% of runs; 400 ms for loosening left 0.2% of E2 runs stuck overshooting. */
+#define SLACK_TAKEUP_MS    MOTOR_SLACK_TIGHTEN_MS
+#define LEARN_MIN_CENTS    2.0f      /* smaller moves are mostly measurement noise: don&#39;t learn */
+#define DIR_FAULT_CENTS    8.0f      /* a pulse moving the pitch this far the WRONG way = fault */
+#define SETTLE_COARSE_CPS  3.0f      /* settle rate while far from the target (faster readings) */
+#define SETTLE_FINE_CPS    1.0f      /* near the target and for the confirm reading */
+#define FINE_BELOW_CENTS   15.0f     /* use SETTLE_FINE_CPS once the error is below this */
+#define MOTOR_DUTY_PCT     CAL_DUTY_PCT   /* every pulse runs at the duty the gains were measured at */
+#if CAL_DUTY_PCT &gt; MOTOR_MAX_DUTY_PCT
+#error &quot;calibration duty CAL_DUTY_PCT is above MOTOR_MAX_DUTY_PCT&quot;
+#endif
+
+/* ---------------- core 0 timing ---------------- */
+#define LOOP_MS            5u        /* core 0 loop period; far inside the 50 ms heartbeat */
+#define KEY_POLL_MS        30u       /* keys A/B: longer than bounce, so sampling debounces */
+/* Listen key = start/stop toggle (2026-12-07; was hold-to-run). A press counts only after
+ * the key has been up LISTEN_RELEASE_MS (so release bounce is ignored). Starting needs
+ * LISTEN_PRESS_MS of press; stopping happens on the first sample down (a stop must
+ * never wait for a debounce). */
+#define LISTEN_PRESS_MS    20u
+#define LISTEN_RELEASE_MS  20u
+#define LISTEN_IDLE_TIMEOUT_MS 60000u /* no pluck heard for this long: the session ends */
+
+/* ---------------- LCD status area (free space in the LCD file&#39;s layout) ---------------- */
+#define ST_X0              132       /* = INFO_X in the LCD file */
+#define ST_X1              204       /* = CONTENT_RIGHT */
+#define ST_Y0              76        /* below the frequency line (y 60..72) */
+#define ST_Y1              104       /* above the string strip (y 106) */
+
+/* ======================= cross-core mailboxes ======================= */
+/* Each guarded by its own critical_section_t (not PT_SEM: not multicore-safe).
+ * Pattern: the writer fills a local struct and copies it in under the lock; the reader
+ * copies it out under the lock and works on its copy. The lock is held only for the
+ * copy (a few hundred ns), so neither core ever waits long for the other.
+ *
+ * Handshake: core 0 never waits for core 1. It writes a request with a new seq number
+ * and carries on; core 1 sees the new seq at its next block (&lt;= 32 ms later), drops
+ * whatever it was doing and answers with req_seq = that seq. Core 0 ignores any report
+ * whose req_seq is not the request it is waiting on, so a stale answer can never be
+ * mistaken for a fresh one. */
+
+/* core 0 -&gt; core 1: what to do. A new seq cancels whatever core 1 was doing. */
+typedef struct {
+    uint32_t seq;
+    int      string_idx;     /* bank zoom */
+    bool     measure;        /* false = no measurement, just live pitch */
+    uint64_t not_before_us;  /* ignore audio from before this (move, then listen) */
+    float    settle_cps;     /* settled when |slope| &lt; this */
+} meas_req_t;
+static critical_section_t req_cs;
+static meas_req_t req_box = { .seq = 0, .string_idx = START_STRING_IDX, .measure = false };
+
+/* What core 1 is doing for the current request (core 0 shows these on the screen):
+ *   MS_IDLE          no measurement requested
+ *   MS_WAIT_QUIET    waiting for not_before (the motor has just moved)      -&gt; &quot;WAIT&quot;
+ *   MS_WAIT_PLUCK    listening for a pluck (also while checking a candidate) -&gt; &quot;PLUCK&quot;
+ *   MS_SETTLING      pluck confirmed; waiting for the pitch to stop gliding -&gt; &quot;LISTENING&quot;
+ *   MS_DONE          a settled reading is in cents/sd/slope/settle_ms
+ *   MS_NO_PLUCK      nothing within WAIT_PLUCK_MS           \
+ *   MS_DIED          the string faded before settling        &gt; core 0 asks again
+ *   MS_UNSETTLED     still gliding after SETTLE_TIMEOUT_MS  /
+ *   MS_OUT_OF_RANGE  the pitch is off the edge of the bank -&gt; core 0 faults */
+typedef enum {
+    MS_IDLE, MS_WAIT_QUIET, MS_WAIT_PLUCK, MS_SETTLING,        /* in progress */
+    MS_DONE, MS_NO_PLUCK, MS_DIED, MS_UNSETTLED, MS_OUT_OF_RANGE  /* final */
+} meas_status_t;
+
+/* core 1 -&gt; core 0: status of the current request + live pitch, every block. */
+typedef struct {
+    uint32_t      req_seq;   /* the request this answers */
+    meas_status_t status;
+    float         cents;     /* MS_DONE: settled reading vs the string&#39;s standard target */
+    float         sd;        /* scatter about the fitted line */
+    float         slope;     /* cents/s at the end */
+    int           settle_ms; /* pluck to reading */
+    uint32_t      blk_seq;   /* live, every block: */
+    float         live_cents;
+    float         rms;
+    bool          live_ok;
+    float         bg_ratio;  /* in-band peak / background (for tuning the pluck thresholds) */
+    uint32_t      rejects;   /* count of sounds rejected as not a pluck of this string */
+    uint8_t       reject_kind; /* last one: 1 = not tonal (voice? knock?), 2 = too weak in band */
+    float         reject_ratio; /* kind 2: in-band / background at the end of the skip */
+} meas_report_t;
+static critical_section_t rep_cs;
+static meas_report_t rep_box;
+
+/* ============================== core 1 ============================== */
+/* Everything in this section runs on core 1 only. Nothing here prints. */
+
+static swift_bank_t bank;            /* ~1 KB: static, not on core 1&#39;s small (2 KB) stack */
+static float freqs[N_BINS];          /* centre frequency of each bin, Hz */
+static float x[AUDIO_BLOCK_LEN];     /* one block of DC-removed samples */
+static float phase[N_BINS];          /* each bin&#39;s phase at the end of this block */
+static float prev_phase[N_BINS];     /* ... and at the end of the previous block */
+static float f_target;               /* Hz, of the string the bank is zoomed on */
+static int   min_attack_blocks;      /* blocks to skip after a pluck before measuring */
+static int   check_start_blocks;      /* tonal check starts after 1 slow time constant */
+
+/* The settle window: a ring buffer of the last WIN_BLOCKS per-block estimates.
+ * win_head is the next slot to write (so it is also the oldest entry once full). */
+typedef struct { float c; bool ok; } win_entry_t;   /* cents; usable? */
+static win_entry_t win[WIN_BLOCKS];
+static int win_head, win_fill;       /* write position; entries so far (&lt;= WIN_BLOCKS) */
+static int dead_run, edge_run;       /* consecutive quiet / at-the-bank-edge blocks */
+static int since_onset;              /* blocks since the pluck, for settle_ms */
+
+/* Wrap an angle into [-pi, pi): turns a phase step like 2*pi - 0.1 into the -0.1 it is. */
+static float wrap_pi(float a) { return a - TWO_PI_F * floorf((a + PI_F) / TWO_PI_F); }
+
+/* Zoom the bank on a new target note (MIDI number): target frequency, N_BINS bins
+ * BIN_CENTS apart, window lengths of SLOW_CYCLES target periods, then reset (the old
+ * bin values mean nothing at the new frequencies). Also works out, in blocks, how long
+ * to skip after a pluck: PITCH_ATTACK_SKIP_MS for the transient plus two slow-window
+ * time constants for the SWIFT output to catch up, and when the tonal check may start. */
+static void retune(int midi) {
+    const float fs = (float)AUDIO_FS_HZ;
+    f_target = A4_HZ * powf(2.0f, (float)(midi - 69) / 12.0f);
+    for (int k = 0; k &lt; N_BINS; k++) {
+        float cents = (float)(k - (N_BINS - 1) / 2) * BIN_CENTS;
+        freqs[k] = f_target * powf(2.0f, cents / 1200.0f);
+    }
+    const float tau_slow = SLOW_CYCLES * fs / f_target;
+    swift_config(&amp;bank, fs, freqs, N_BINS, tau_slow, FAST_FRACTION * tau_slow);
+    swift_reset(&amp;bank);
+    const float attack_ms = (float)PITCH_ATTACK_SKIP_MS + 2.0f * 1000.0f * tau_slow / fs;
+    min_attack_blocks = (int)ceilf(attack_ms / BLOCK_MS);
+    check_start_blocks = (int)ceilf(1000.0f * tau_slow / fs / BLOCK_MS);
+    if (check_start_blocks &lt; CHECK_MIN_BLOCKS) check_start_blocks = CHECK_MIN_BLOCKS;
+}
+
+/* One block of a measurement: push into the 1 s window, fit cents = a + b t, settled
+ * when |b| &lt; settle_cps. Returns MS_SETTLING to continue, else the final status (and on
+ * MS_DONE fills r). Same method as fw_pulse_cal&#39;s settle_step().
+ *
+ * Why a slope test: a plucked string starts sharp and glides flat for a few seconds.
+ * Reading too early gives a sharp answer; waiting a fixed time wastes time on strings
+ * that settle quickly. So we wait until the pitch has stopped moving: slope b (cents
+ * per second) of a straight line fitted to the last second of estimates.
+ * The fit is ordinary least squares from running sums over the n usable blocks:
+ *     b = (n*S_tc - S_t*S_c) / (n*S_tt - S_t^2)
+ * and the reading is that line&#39;s value at the newest block (not the window&#39;s mean,
+ * which sits half a second back while the pitch was still a little sharp). */
+static meas_status_t settle_step(bool ok, bool edge, float cents, float rms, float settle_cps,
+                                 meas_report_t *r) {
+    win[win_head] = (win_entry_t){ cents, ok };
+    win_head = (win_head + 1) % WIN_BLOCKS;
+    if (win_fill &lt; WIN_BLOCKS) win_fill++;
+    dead_run = (rms &lt; MIN_RMS) ? dead_run + 1 : 0;
+    edge_run = edge ? edge_run + 1 : 0;
+    const int settle_ms = (int)((float)since_onset * BLOCK_MS);
+
+    if (dead_run &gt;= DEAD_BLOCKS) return MS_DIED;
+    if (edge_run &gt;= EDGE_BLOCKS) return MS_OUT_OF_RANGE;
+    if (win_fill == WIN_BLOCKS) {
+        int   n = 0;
+        float st = 0, stt = 0, sc = 0, scc = 0, stc = 0;
+        /* sums over the usable entries: t = time in s from the oldest, c = cents */
+        for (int j = 0; j &lt; WIN_BLOCKS; j++) {            /* oldest first */
+            const win_entry_t *e = &amp;win[(win_head + j) % WIN_BLOCKS];
+            if (!e-&gt;ok) continue;
+            const float t = (float)j * BLOCK_MS / 1000.0f;
+            n++; st += t; stt += t * t; sc += e-&gt;c; scc += e-&gt;c * e-&gt;c; stc += t * e-&gt;c;
+        }
+        if (n &gt;= WIN_MIN_GOOD) {
+            const float fn = (float)n;
+            const float den = fn * stt - st * st;
+            const float slope = den &gt; 0.0f ? (fn * stc - st * sc) / den : 0.0f;
+            if (fabsf(slope) &lt; settle_cps) {
+                /* the fitted line at the newest block (see fw_pulse_cal) */
+                const float mean = sc / fn, mt = st / fn;
+                const float var_c = scc / fn - mean * mean, var_t = stt / fn - mt * mt;
+                const float var_res = var_c - slope * slope * var_t;   /* scatter about the line */
+                const float t_end = (float)(WIN_BLOCKS - 1) * BLOCK_MS / 1000.0f;
+                r-&gt;cents = mean + slope * (t_end - mt);
+                r-&gt;sd = sqrtf(var_res &gt; 0.0f ? var_res : 0.0f);
+                r-&gt;slope = slope;
+                r-&gt;settle_ms = settle_ms;
+                return MS_DONE;
+            }
+        }
+    }
+    if ((uint32_t)settle_ms &gt; SETTLE_TIMEOUT_MS) return MS_UNSETTLED;
+    return MS_SETTLING;
+}
+
+/* Core 1&#39;s measurement state machine (one step per audio block):
+ *
+ *   IDLE --request(measure)--&gt; WAIT_QUIET --audio after not_before--&gt; WAIT_PLUCK
+ *   WAIT_PLUCK --RMS jump (candidate)--&gt; ATTACK --skip done, candidate confirmed--&gt; EVAL
+ *       ^                                  |
+ *       +--- not tonal / too weak in band -+   (rejected: keep waiting)
+ *   EVAL --settled--&gt; IDLE (MS_DONE)    EVAL --died / unsettled / out of range--&gt; IDLE
+ *   WAIT_PLUCK --15 s, nothing--&gt; IDLE (MS_NO_PLUCK)
+ *   Any new request from core 0 restarts it from IDLE or WAIT_QUIET. */
+typedef enum { C1_IDLE, C1_WAIT_QUIET, C1_WAIT_PLUCK, C1_ATTACK, C1_EVAL } c1state_t;
+
+static void core1_main(void) {
+    int zoom = START_STRING_IDX;
+    retune(tuning_midi[zoom]);
+
+    audio_init();                    /* on core 1, so the DMA IRQ lands on core 1 */
+    audio_start();
+
+    c1state_t  st = C1_IDLE;
+    meas_req_t req = { 0 };          /* the request being worked on (a copy) */
+    uint32_t   cur_req = 0;          /* its seq */
+    meas_report_t rep = { 0 };       /* built here, copied to rep_box at the end of each block */
+    float    dc = 0.0f, prev_rms = 0.0f;   /* ADC DC level; last block&#39;s RMS (for onsets) */
+    bool     first = true, have_prev = false;   /* first block? prev_phase[] valid? */
+    uint32_t last_seq = 0;           /* previous block number (a gap = a lost block) */
+    uint64_t wait_start_us = 0;      /* when WAIT_PLUCK started (for WAIT_PLUCK_MS) */
+    int      skip_left = 0;          /* attack blocks still to skip */
+    float    mag_floor = -1.0f;      /* in-band background (SWIFT peak), learned while idle */
+    float    onset_floor = 0.0f;     /* background frozen at the onset */
+    int      attack_block = 0, check_prev_bin = -1, check_jumps = 0, check_weak = 0;
+
+    while (true) {
+        audio_block_t blk;
+        if (!audio_get_block(&amp;blk)) {
+            tight_loop_contents();
+            continue;
+        }
+
+        /* 1. New request from core 0? It cancels the current one. */
+        critical_section_enter_blocking(&amp;req_cs);
+        meas_req_t r = req_box;
+        critical_section_exit(&amp;req_cs);
+        if (r.seq != cur_req) {
+            cur_req = r.seq;
+            req = r;
+            if (r.string_idx &gt;= 0 &amp;&amp; r.string_idx &lt; NUM_STRINGS &amp;&amp; r.string_idx != zoom) {
+                zoom = r.string_idx;
+                retune(tuning_midi[zoom]);
+                have_prev = false;
+            }
+            st = r.measure ? C1_WAIT_QUIET : C1_IDLE;
+            rep.req_seq = cur_req;
+            rep.status  = r.measure ? MS_WAIT_QUIET : MS_IDLE;
+        }
+
+        /* 2. Per-block estimate (as fw_pulse_cal): DC removal + block RMS, SWIFT, the
+         * loudest bin, then its exact frequency from the phase advance since the
+         * previous block (see fw_swift_connect for the formula). */
+        if (first) { dc = (float)blk.samples[0]; first = false; }
+        float ss = 0.0f;
+        for (uint32_t i = 0; i &lt; AUDIO_BLOCK_LEN; i++) {
+            float s = (float)blk.samples[i];
+            dc += DC_ALPHA * (s - dc);
+            x[i] = s - dc;
+            ss += x[i] * x[i];
+        }
+        const float rms = sqrtf(ss / (float)AUDIO_BLOCK_LEN);
+
+        swift_process(&amp;bank, x, AUDIO_BLOCK_LEN);
+        int   peak = 0;
+        float peak_mag = 0.0f;
+        for (int k = 0; k &lt; N_BINS; k++) {
+            float re, im;
+            swift_bin_value(&amp;bank, k, &amp;re, &amp;im);
+            float mag = swift_mag_approx(re, im);
+            phase[k] = atan2f(im, re);
+            if (mag &gt; peak_mag) { peak_mag = mag; peak = k; }
+        }
+        /* A loud peak in the first or last bin means the true pitch may be beyond the
+         * bank, so the estimate is not trusted (est_ok) and, if it lasts, it is a fault. */
+        const bool edge = (peak == 0 || peak == N_BINS - 1) &amp;&amp; rms &gt; MIN_RMS;
+        bool  est_ok = false;
+        float cents = 0.0f;
+        if (have_prev &amp;&amp; blk.seq == last_seq + 1u) {
+            const float fs = (float)AUDIO_FS_HZ, D = (float)AUDIO_BLOCK_LEN;
+            float dphi = wrap_pi(phase[peak] - prev_phase[peak] - TWO_PI_F * freqs[peak] * D / fs);
+            float f_est = freqs[peak] + dphi * fs / (TWO_PI_F * D);
+            cents  = 1200.0f * log2f(f_est / f_target);
+            est_ok = (peak &gt; 0 &amp;&amp; peak &lt; N_BINS - 1);
+        }
+        for (int k = 0; k &lt; N_BINS; k++) prev_phase[k] = phase[k];
+        last_seq  = blk.seq;
+        have_prev = true;
+
+        /* Pluck candidate: broadband RMS jump (confirmed or rejected in C1_ATTACK). The
+         * in-band background is updated only while not measuring, and not on this block.
+         * mag_floor is a slow average of the loudest bin&#39;s magnitude while nothing is
+         * being measured: the &quot;noise&quot; a real pluck of this string must stand out from.
+         * It rises slowly (a pluck ringing on should not become &quot;background&quot; at once)
+         * and falls quickly (so it recovers fast when the room goes quiet). */
+        const bool onset = rms &gt; MIN_RMS &amp;&amp; rms &gt; ONSET_RATIO * prev_rms &amp;&amp; mag_floor &gt; 0.0f;
+        if (mag_floor &lt; 0.0f) {
+            mag_floor = peak_mag;
+        } else if ((st == C1_IDLE || st == C1_WAIT_QUIET || st == C1_WAIT_PLUCK) &amp;&amp; !onset) {
+            mag_floor += (peak_mag &gt; mag_floor ? FLOOR_RISE : FLOOR_FALL) * (peak_mag - mag_floor);
+            if (mag_floor &lt; 1e-3f) mag_floor = 1e-3f;
+        }
+
+        /* 3. Measurement state machine (as fw_pulse_cal). */
+        switch (st) {
+        case C1_WAIT_QUIET:          /* only audio that STARTED after not_before counts:
+                                      * not_before = end of the last pulse + TUNE_SETTLE_MS,
+                                      * so nothing heard while the peg moved is used */
+            if (blk.t_end_us &gt;= req.not_before_us + BLOCK_US) {
+                wait_start_us = blk.t_end_us;
+                st = C1_WAIT_PLUCK;
+                rep.status = MS_WAIT_PLUCK;
+            }
+            break;
+        case C1_WAIT_PLUCK:
+            if (onset) {                 /* a candidate: status stays MS_WAIT_PLUCK */
+                skip_left = min_attack_blocks;
+                since_onset = 0;
+                onset_floor = mag_floor;
+                attack_block = 0; check_prev_bin = -1; check_jumps = 0; check_weak = 0;
+                st = C1_ATTACK;
+            } else if (blk.t_end_us - wait_start_us &gt; (uint64_t)WAIT_PLUCK_MS * 1000u) {
+                st = C1_IDLE;
+                rep.status = MS_NO_PLUCK;
+            }
+            break;
+        case C1_ATTACK:              /* skip the transient + 2 SWIFT time constants */
+            /* Meanwhile, prove the candidate is a string, not a voice or a knock: a voice
+             * wanders between bins and pauses; a knock dies at once. */
+            since_onset++;
+            if (++attack_block &gt; check_start_blocks) {     /* tonal check: steady and strong */
+                if (check_prev_bin &gt;= 0 &amp;&amp; abs(peak - check_prev_bin) &gt; 1) check_jumps++;
+                check_prev_bin = peak;
+                if (peak_mag &lt; HOLD_RATIO * onset_floor) check_weak++;
+                if (check_jumps &gt; MAX_BIN_JUMPS || check_weak &gt; MAX_WEAK_BLOCKS) {
+                    rep.rejects++; rep.reject_kind = 1; rep.reject_ratio = 0.0f;
+                    wait_start_us = blk.t_end_us;    /* keep waiting for a real pluck */
+                    st = C1_WAIT_PLUCK;
+                    break;
+                }
+            }
+            if (skip_left == 1) {
+                if (peak_mag &lt; INBAND_RATIO * onset_floor) {
+                    rep.rejects++; rep.reject_kind = 2; rep.reject_ratio = peak_mag / onset_floor;
+                    wait_start_us = blk.t_end_us;
+                    st = C1_WAIT_PLUCK;
+                    break;
+                }
+                rep.status = MS_SETTLING;    /* confirmed: a pluck of this string */
+            }
+            if (--skip_left &lt;= 0) {
+                win_head = 0; win_fill = 0; dead_run = 0; edge_run = 0;
+                st = C1_EVAL;
+            }
+            break;
+        case C1_EVAL: {
+            since_onset++;
+            meas_status_t s = settle_step(est_ok &amp;&amp; rms &gt; MIN_RMS, edge, cents, rms,
+                                          req.settle_cps, &amp;rep);
+            if (s != MS_SETTLING) { st = C1_IDLE; rep.status = s; }
+            break;
+        }
+        default:
+            break;
+        }
+        prev_rms = rms;
+
+        /* 4. Publish: the request&#39;s status plus this block&#39;s live values, every block. */
+        rep.blk_seq    = blk.seq;
+        rep.live_cents = cents;
+        rep.rms        = rms;
+        rep.live_ok    = est_ok &amp;&amp; rms &gt; MIN_RMS;
+        rep.bg_ratio   = mag_floor &gt; 0.0f ? peak_mag / mag_floor : 0.0f;
+        critical_section_enter_blocking(&amp;rep_cs);
+        rep_box = rep;
+        critical_section_exit(&amp;rep_cs);
+    }
+}
+
+/* ======================= core 0: motor (DRV8874 PH/EN) ======================= */
+/* From fw_pulse_cal, plus the hold-to-run heartbeat and a 1 kHz interlock tick.
+ *
+ * The DRV8874 in PH/EN mode: PH picks the direction, EN is the drive (PWM duty = speed).
+ * EN low = both outputs low = the motor is braked. So &quot;off&quot; is always &quot;EN level 0&quot;.
+ *
+ * Three independent ways a pulse ends, so no single failure can leave the motor on:
+ *   1. its one-shot hardware alarm (pulse_end_cb) after the commanded time
+ *   2. the 1 kHz interlock (interlock_cb): session ended, nFAULT, or stale heartbeat
+ *   3. motor_stop() from the tuner (stop press, string change, fault, serial x/r)
+ * All three run on core 0. Variables shared with the interrupt handlers are volatile. */
+
+static uint16_t          pwm_wrap;               /* PWM counter top: duty = level / (wrap + 1) */
+static volatile bool     pulse_active = false;   /* true while the motor is driven */
+static volatile uint64_t pulse_start_us = 0;     /* when the current/last pulse started */
+static volatile uint64_t last_stop_us = 0;       /* when the motor last stopped (move, then listen) */
+static volatile uint64_t last_arm_us = 0;        /* last heartbeat from the core 0 loop */
+static volatile uint32_t interlock_trips = 0;    /* pulses cut short by the interlock */
+static volatile bool     session_on = false;     /* a tuning session runs (MEASURE or PULSE);
+                                                    the motor may move only while it is true */
+static alarm_id_t        pulse_alarm;            /* the running pulse&#39;s end alarm */
+static repeating_timer_t interlock_timer;
+static bool              tighten_ph_high = (MOTOR_TIGHTEN_DIR &gt; 0);   /* PH level that tightens
+                                                                         (serial r swaps it) */
+
+static inline bool listen_held_raw(void) { return !gpio_get(PIN_KEY_LISTEN); }   /* active low */
+static inline bool nfault_low(void)      { return !gpio_get(PIN_MOTOR_NFAULT); }
+
+static void motor_off_hw(void) { pwm_set_gpio_level(PIN_MOTOR_EN_PWM, 0); }
+
+static void motor_init(void) {               /* H-bridge OFF before anything else */
+    gpio_init(PIN_MOTOR_EN_PWM);
+    gpio_set_dir(PIN_MOTOR_EN_PWM, GPIO_OUT);
+    gpio_put(PIN_MOTOR_EN_PWM, 0);
+    gpio_init(PIN_MOTOR_PH);
+    gpio_set_dir(PIN_MOTOR_PH, GPIO_OUT);
+    gpio_put(PIN_MOTOR_PH, 0);
+
+    uint slice = pwm_gpio_to_slice_num(PIN_MOTOR_EN_PWM);
+    pwm_wrap = (uint16_t)(clock_get_hz(clk_sys) / MOTOR_PWM_FREQ_HZ - 1u);  /* 7499 at 150 MHz */
+    pwm_config c = pwm_get_default_config();
+    pwm_config_set_clkdiv(&amp;c, 1.0f);
+    pwm_config_set_wrap(&amp;c, pwm_wrap);
+    pwm_init(slice, &amp;c, false);
+    pwm_set_gpio_level(PIN_MOTOR_EN_PWM, 0);
+    pwm_set_enabled(slice, true);
+    gpio_set_function(PIN_MOTOR_EN_PWM, GPIO_FUNC_PWM);
+
+    gpio_init(PIN_MOTOR_NFAULT);             /* open drain, active low */
+    gpio_set_dir(PIN_MOTOR_NFAULT, GPIO_IN);
+    gpio_pull_up(PIN_MOTOR_NFAULT);
+
+    gpio_init(PIN_KEY_LISTEN);               /* switch to GND */
+    gpio_set_dir(PIN_KEY_LISTEN, GPIO_IN);
+    gpio_pull_up(PIN_KEY_LISTEN);
+}
+
+/* The pulse&#39;s end: a one-shot hardware alarm, so the pulse length does not depend on
+ * the core 0 loop being on time. */
+static int64_t pulse_end_cb(alarm_id_t id, void *user) {     /* timer IRQ: no float */
+    (void)id; (void)user;
+    motor_off_hw();
+    last_stop_us = time_us_64();
+    pulse_active = false;
+    return 0;                                /* one-shot */
+}
+
+/* 1 kHz interlock tick (timer IRQ, core 0, no float). Stops a pulse when the session
+ * has ended (stop press, string change, fault, x), on nFAULT, or on a heartbeat older
+ * than MOTOR_ARM_TIMEOUT_MS. */
+static bool interlock_cb(repeating_timer_t *t) {
+    (void)t;
+    if (pulse_active) {
+        const uint64_t now = time_us_64();
+        if (!session_on || nfault_low() ||
+            now - last_arm_us &gt; (uint64_t)MOTOR_ARM_TIMEOUT_MS * 1000u) {
+            motor_off_hw();
+            cancel_alarm(pulse_alarm);
+            pulse_active = false;
+            last_stop_us = now;
+            interlock_trips++;
+        }
+    }
+    return true;                             /* keep repeating */
+}
+
+/* Unconditional, idempotent; safe from any core-0 context. */
+static void motor_stop(void) {
+    motor_off_hw();                          /* first, before anything that could go wrong */
+    /* Interrupts off while the bookkeeping changes, so the end alarm or the interlock
+     * cannot run halfway through and act on a half-updated pulse. */
+    uint32_t s = save_and_disable_interrupts();
+    if (pulse_active) {
+        cancel_alarm(pulse_alarm);
+        pulse_active = false;
+        last_stop_us = time_us_64();
+    }
+    restore_interrupts(s);
+}
+
+/* Heartbeat: the core 0 loop calls this every LOOP_MS while a session runs. If the loop
+ * ever stalls for MOTOR_ARM_TIMEOUT_MS, the interlock stops the motor, even though the
+ * session is still on. */
+static void motor_arm(void) { last_arm_us = time_us_64(); }
+
+/* Start a timed pulse. Returns NULL, or why it was refused (the motor did not move).
+ * dir +1 = tighten, -1 = loosen. Every check happens before anything is driven, and the
+ * end alarm is scheduled BEFORE EN goes high: if the alarm cannot be scheduled, the
+ * motor never starts. */
+static const char *motor_pulse(int dir, uint32_t ms) {
+    if (pulse_active)                                   return &quot;motor busy&quot;;
+    if (!session_on)                                    return &quot;no tuning session&quot;;
+    if (time_us_64() - last_arm_us &gt; (uint64_t)MOTOR_ARM_TIMEOUT_MS * 1000u) return &quot;not armed&quot;;
+    if (nfault_low())                                   return &quot;DRV8874 nFAULT is low&quot;;
+    if (ms &lt; MOTOR_MIN_PULSE_MS || ms &gt; MOTOR_MAX_PULSE_MS) return &quot;pulse length out of range&quot;;
+
+    const bool ph = (dir &gt; 0) ? tighten_ph_high : !tighten_ph_high;
+    const uint16_t level = (uint16_t)(MOTOR_DUTY_PCT * (pwm_wrap + 1u) / 100u);
+    uint32_t s = save_and_disable_interrupts();   /* so the tick cannot run mid-start */
+    gpio_put(PIN_MOTOR_PH, ph);
+    pulse_alarm = add_alarm_in_us((uint64_t)ms * 1000u, pulse_end_cb, NULL, true);
+    if (pulse_alarm &lt;= 0) {                       /* no alarm -&gt; never start the motor */
+        restore_interrupts(s);
+        return &quot;could not schedule the pulse end&quot;;
+    }
+    pulse_active   = true;
+    pulse_start_us = time_us_64();
+    pwm_set_gpio_level(PIN_MOTOR_EN_PWM, level);
+    restore_interrupts(s);
+    return NULL;
+}
+
+/* ======================= core 0: tuner ======================= */
+/* Stands in for P3&#39;s tuner.c. One cycle is: ask core 1 for a settled reading -&gt; decide
+ * one pulse from it -&gt; wait for the pulse to end -&gt; ask for the next reading.
+ *
+ *   IDLE, DONE or FAULT --listen key pressed--&gt; MEASURE (a new session)
+ *   MEASURE --reading--&gt; decide(): PULSE, MEASURE (confirm), DONE
+ *   PULSE --pulse ended--&gt; MEASURE (from the end of the pulse + TUNE_SETTLE_MS)
+ *   any check failed --&gt; FAULT
+ *   MEASURE or PULSE --listen key pressed again, string change, serial x/r, or no pluck
+ *                      for LISTEN_IDLE_TIMEOUT_MS--&gt; motor stopped, IDLE
+ * A session (MEASURE or PULSE) is what allows the motor to move: session_on. */
+typedef enum { T_IDLE, T_MEASURE, T_PULSE, T_DONE, T_FAULT } tstate_t;
+
+static tstate_t tstate = T_IDLE;
+static int      cur_string = START_STRING_IDX;
+static uint64_t last_activity_us = 0;    /* session start, pluck heard or pulse end (idle timeout) */
+
+/* Every state change goes through here, so session_on (read by the interlock IRQ)
+ * always matches the state. */
+static void set_state(tstate_t s) {
+    tstate = s;
+    session_on = (s == T_MEASURE || s == T_PULSE);
+}
+static uint32_t my_req = 0;              /* seq of the request core 0 is waiting on */
+static uint32_t req_ctr = 0;             /* last seq handed out */
+static meas_status_t last_status = MS_IDLE;   /* core 1&#39;s last status seen, to act on changes */
+/* What the tuner has learned, per string and direction. Kept across sessions (lost at
+ * power-off). Tightening and loosening differ (string tension helps one, fights the
+ * other), so they are learned separately. */
+static float    gain[NUM_STRINGS][2];    /* [0] tighten, [1] loosen; cents per ms */
+static bool     gain_ok[NUM_STRINGS][2]; /* measured (bench or on this guitar), not estimated */
+
+/* per string (reset by a string change) */
+static int      last_dir = 0;            /* direction of the last pulse: +1, -1, 0 none */
+static int32_t  net_ms = 0;              /* net signed drive time, tighten + */
+/* per session (reset when the listen key is pressed) */
+static bool     have_reading = false;    /* last_c is valid */
+static float    last_c = 0.0f;           /* last settled reading, cents */
+static bool     pulse_to_eval = false;   /* a pulse was made since the last reading */
+static bool     last_reversal = false;   /* that pulse changed direction (backlash) */
+static bool     last_interrupted = false;/* that pulse was cut short */
+static uint32_t last_cmd_ms = 0, last_actual_ms = 0, trips_at_start = 0;   /* commanded and
+                                            actual length; interlock count at its start */
+static float    last_expect = 0.0f;     /* cents the last pulse was expected to move */
+static uint32_t last_slack_ms = 0;       /* slack take-up included in the last pulse (0 = none) */
+static bool     confirm_pending = false; /* in the window once; one more reading for DONE */
+static int      moves = 0;               /* pulses this session (TUNE_MAX_MOVES) */
+/* No-response check: drive time and pitch change added up over consecutive pulses in
+ * one direction. Lots of drive with little change = the peg is not turning. */
+static int      streak_dir = 0;
+static float    streak_ms = 0.0f, streak_cents = 0.0f;
+static const char *fault_short = &quot;&quot;;     /* fault code for the screen */
+
+static void note_name(int idx, char *out, size_t len) {
+    const int midi = tuning_midi[idx];
+    snprintf(out, len, &quot;%s%d&quot;, note_names[midi % 12], midi / 12 - 1);
+}
+
+/* Send core 1 a new request (see the handshake above). measure = false just cancels
+ * whatever it was doing (and re-zooms the bank if the string changed). */
+static void request(bool measure, uint64_t not_before_us, float settle_cps) {
+    meas_req_t r = { .seq = ++req_ctr, .string_idx = cur_string, .measure = measure,
+                     .not_before_us = not_before_us, .settle_cps = settle_cps };
+    critical_section_enter_blocking(&amp;req_cs);
+    req_box = r;
+    critical_section_exit(&amp;req_cs);
+    my_req = r.seq;
+    last_status = measure ? MS_WAIT_QUIET : MS_IDLE;
+}
+
+/* Ask for a settled reading using only audio after not_before_us. */
+static void start_measure(uint64_t not_before_us, float settle_cps) {
+    request(true, not_before_us, settle_cps);
+    set_state(T_MEASURE);
+}
+
+/* Stop everything and latch FAULT until the listen key is pressed again. */
+static void fault(const char *short_txt, const char *why) {
+    motor_stop();
+    request(false, 0, SETTLE_FINE_CPS);
+    fault_short = short_txt;
+    set_state(T_FAULT);
+    printf(&quot;!! FAULT: %s. Motor stopped; press the listen key to try again.\n&quot;, why);
+}
+
+/* End a session (stop press, serial x/r, idle timeout): motor stopped, core 1 told to
+ * stop listening, IDLE. msg (may be NULL) is printed only if a session was running. */
+static void end_session(const char *msg) {
+    motor_stop();
+    if (tstate == T_PULSE) {                 /* count only the time the pulse actually ran */
+        const int32_t ran = (int32_t)((last_stop_us - pulse_start_us + 500u) / 1000u);
+        net_ms += last_dir * (ran - (int32_t)last_cmd_ms);
+    }
+    if (tstate != T_IDLE) request(false, 0, SETTLE_FINE_CPS);
+    if (msg &amp;&amp; session_on) printf(&quot;%s\n&quot;, msg);
+    set_state(T_IDLE);
+}
+
+/* Keys A/B picked a string: stop (ending any session), forget this string&#39;s direction
+ * and travel, and re-zoom core 1. Press the listen key to tune it. The learned gains
+ * are kept (they belong to each string). */
+static void select_string(int idx) {
+    end_session(&quot;== string changed: stopped&quot;);
+    cur_string = idx;
+    last_dir = 0;
+    net_ms = 0;
+    request(false, 0, SETTLE_FINE_CPS);      /* re-zooms core 1&#39;s bank */
+    char name[5];
+    note_name(idx, name, sizeof name);
+    printf(&quot;== string %s (%.2f Hz)  gain T %.3f  L %.3f c/ms\n&quot;, name,
+           A4_HZ * powf(2.0f, (float)(tuning_midi[idx] - 69) / 12.0f),
+           gain[idx][0], gain[idx][1]);
+}
+
+/* The listen key was pressed: start a new tuning attempt. The first reading uses only
+ * audio from after the last motor stop + TUNE_SETTLE_MS (or now, if that has passed). */
+static void start_session(uint64_t now) {
+    have_reading = false;
+    pulse_to_eval = false;
+    confirm_pending = false;
+    moves = 0;
+    streak_dir = 0; streak_ms = 0.0f; streak_cents = 0.0f;
+    last_activity_us = now;
+    char name[5];
+    note_name(cur_string, name, sizeof name);
+    printf(&quot;== tuning %s: pluck the string (press the listen key again to stop)\n&quot;, name);
+    uint64_t nb = last_stop_us + (uint64_t)TUNE_SETTLE_MS * 1000u;
+    start_measure(nb &gt; now ? nb : now, SETTLE_COARSE_CPS);
+}
+
+/* Decide and start the next move from a settled reading c (cents, + = sharp).
+ * Sharp and flat are handled the same way (2026-12-07, at the team&#39;s request; this
+ * replaced &quot;get flat to get sharp&quot;, which always loosened past the target to
+ * TUNE_UNDERSHOOT_CENTS flat so that the last move was a tighten):
+ *   in the window (after any move)  -&gt; pluck once more to confirm -&gt; DONE
+ *   flat                            -&gt; tighten by STEP_FRACTION of the error
+ *   sharp                           -&gt; loosen  by STEP_FRACTION of the error
+ * Pulse length = dead time + cents to move / gain, plus SLACK_TAKEUP_MS when the
+ * direction changes (or on the first move after a string is selected), clamped to
+ * [MOTOR_MIN_PULSE_MS, MOTOR_MAX_PULSE_MS]. See &quot;PULSE LENGTH&quot; at the top. */
+static void decide(float c, uint64_t now) {
+    const bool in_window = fabsf(c) &lt;= TUNE_STOP_CENTS;
+
+    if (in_window) {                         /* close enough: confirm, then done */
+        if (confirm_pending) {
+            char name[5];
+            note_name(cur_string, name, sizeof name);
+            set_state(T_DONE);
+            request(false, 0, SETTLE_FINE_CPS);
+            printf(&quot;** DONE: %s %+.1f cents after %d moves. Pick the next string and press &quot;
+                   &quot;the listen key.\n&quot;, name, c, moves);
+            return;
+        }
+        confirm_pending = true;
+        printf(&quot;&gt;&gt; within +/-%.0f cents: pluck again to confirm\n&quot;, (double)TUNE_STOP_CENTS);
+        start_measure(now, SETTLE_FINE_CPS);
+        return;
+    }
+    confirm_pending = false;
+
+    const int   dir  = (c &gt; 0.0f) ? -1 : +1;     /* sharp: loosen; flat: tighten */
+    const float move = fabsf(c) * STEP_FRACTION; /* cents to move, &gt; 0: most of the error */
+    const int      gi    = dir &gt; 0 ? 0 : 1;      /* gain index: 0 tighten, 1 loosen */
+    const uint32_t dead  = dir &gt; 0 ? MOTOR_DEAD_TIGHTEN_MS : MOTOR_DEAD_LOOSEN_MS;
+    /* last_dir is 0 after a string change: the gears&#39; state is unknown, so take up slack */
+    const uint32_t slack = (dir != last_dir) ? SLACK_TAKEUP_MS : 0u;
+    float ms_f = (float)(dead + slack) + move / gain[cur_string][gi];
+    if (ms_f &lt; (float)MOTOR_MIN_PULSE_MS) ms_f = (float)MOTOR_MIN_PULSE_MS;
+    if (ms_f &gt; (float)MOTOR_MAX_PULSE_MS) ms_f = (float)MOTOR_MAX_PULSE_MS;
+    const uint32_t ms = (uint32_t)(ms_f + 0.5f);
+
+    /* Limits, checked before the motor moves. net_ms is the signed drive time since the
+     * string was selected: a stand-in for how far the peg has turned either way. */
+    if (++moves &gt; (int)TUNE_MAX_MOVES) { fault(&quot;moves&quot;, &quot;more than TUNE_MAX_MOVES moves&quot;); return; }
+    if (dir &gt; 0 &amp;&amp; net_ms + (int32_t)ms &gt; MOTOR_MAX_TIGHTEN_MS) {
+        fault(&quot;limit&quot;, &quot;net tightening would exceed MOTOR_MAX_TIGHTEN_MS&quot;); return;
+    }
+    if (dir &lt; 0 &amp;&amp; -(net_ms - (int32_t)ms) &gt; MOTOR_MAX_LOOSEN_MS) {
+        fault(&quot;limit&quot;, &quot;net loosening would exceed MOTOR_MAX_LOOSEN_MS&quot;); return;
+    }
+
+    trips_at_start = interlock_trips;        /* to tell later if the interlock cut it short */
+    const char *why = motor_pulse(dir, ms);
+    if (why) { fault(&quot;motor&quot;, why); return; }
+
+    last_reversal = (last_dir != 0 &amp;&amp; last_dir != dir);
+    last_dir      = dir;
+    last_cmd_ms   = ms;
+    last_slack_ms = slack;
+    {   /* cents this pulse should move once dead time and slack are used up */
+        const float eff = (float)ms - (float)(dead + slack);
+        last_expect = gain[cur_string][gi] * (eff &gt; 0.0f ? eff : 0.0f);
+    }
+    pulse_to_eval = true;
+    net_ms       += dir * (int32_t)ms;       /* corrected to the actual time when it ends */
+    set_state(T_PULSE);
+    printf(&quot;-&gt; %s %lu ms = %lu dead + %lu slack + %.0f (aim %.1f cents at %.3f c/ms%s)%s\n&quot;,
+           dir &gt; 0 ? &quot;tighten&quot; : &quot;loosen&quot;, (unsigned long)ms, (unsigned long)dead,
+           (unsigned long)slack, (double)(ms_f - (float)(dead + slack)), move, gain[cur_string][gi],
+           gain_ok[cur_string][gi] ? &quot;&quot; : &quot;, estimated&quot;, last_reversal ? &quot;  [reversal]&quot; : &quot;&quot;);
+}
+
+/* A settled reading arrived. Learn from the previous move, check faults, then decide.
+ * The previous move&#39;s effect is d = this reading - the one before it. From d:
+ *   - wrong direction: moved the other way by more than DIR_FAULT_CENTS
+ *   - runaway: a tightening left the string over TUNE_SHARP_FAULT_CENTS sharp
+ *   - no response: TUNE_NO_RESPONSE_MS of drive moved it under TUNE_NO_RESPONSE_CENTS
+ *   - gain: measured = |d| / (actual ms - dead time), averaged 50/50 with the old value
+ *     (smooths reading noise); for an estimated string the first one replaces the
+ *     estimate. Not learned from a pulse that included slack take-up (how much of the
+ *     play it really took up is unknown) or one that was cut short. */
+static void on_reading(const meas_report_t *r, uint64_t now) {
+    const float c = r-&gt;cents;
+    printf(&quot;   reading %+.1f cents (sd %.1f, settled after %.1f s)\n&quot;, c, r-&gt;sd,
+           r-&gt;settle_ms / 1000.0f);
+
+    if (pulse_to_eval &amp;&amp; have_reading) {
+        pulse_to_eval = false;
+        const int   dir = last_dir;
+        const float d   = c - last_c;            /* signed change */
+        const float ms  = (float)last_actual_ms;
+        const int gi = dir &gt; 0 ? 0 : 1;
+        /* only judge direction on a move big enough to show it, not after a reversal
+         * (backlash can eat a short pulse, leaving just noise) */
+        if (!last_reversal &amp;&amp; !last_interrupted &amp;&amp; last_expect &gt;= DIR_FAULT_CENTS &amp;&amp;
+            (float)dir * d &lt; -DIR_FAULT_CENTS) {
+            fault(&quot;wrong dir&quot;, &quot;the pulse moved the pitch the wrong way &quot;
+                               &quot;(press r to swap the direction, then set MOTOR_TIGHTEN_DIR)&quot;);
+            return;
+        }
+        if (dir &gt; 0 &amp;&amp; c &gt; TUNE_SHARP_FAULT_CENTS) {
+            fault(&quot;too sharp&quot;, &quot;a tightening move left the string over TUNE_SHARP_FAULT_CENTS sharp&quot;);
+            return;
+        }
+        /* no response: same-direction drive adding up without moving the pitch */
+        if (dir != streak_dir) { streak_dir = dir; streak_ms = 0.0f; streak_cents = 0.0f; }
+        streak_ms    += ms;
+        streak_cents += (float)dir * d;
+        if (streak_cents &gt;= TUNE_NO_RESPONSE_CENTS) {
+            streak_ms = 0.0f; streak_cents = 0.0f;
+        } else if (streak_ms &gt;= (float)TUNE_NO_RESPONSE_MS) {
+            fault(&quot;no resp&quot;, &quot;pulses are not moving the pitch (stall or slip?)&quot;);
+            return;
+        }
+        /* learn the gain, except from a pulse with slack take-up or a cut-short one */
+        const float eff_ms = ms - (float)(dir &gt; 0 ? MOTOR_DEAD_TIGHTEN_MS : MOTOR_DEAD_LOOSEN_MS);
+        if (last_slack_ms == 0u &amp;&amp; !last_interrupted &amp;&amp; eff_ms &gt; 0.0f &amp;&amp;
+            (float)dir * d &gt; LEARN_MIN_CENTS) {
+            float *g = &amp;gain[cur_string][gi];
+            const float meas = (float)dir * d / eff_ms;
+            float ng = gain_ok[cur_string][gi] ? 0.5f * *g + 0.5f * meas : meas;  /* estimate: replace */
+            if (ng &lt; GAIN_MIN_CPMS) ng = GAIN_MIN_CPMS;
+            if (ng &gt; GAIN_MAX_CPMS) ng = GAIN_MAX_CPMS;
+            printf(&quot;   moved %+.1f cents in %.0f ms (%.0f after dead time) = %.3f c/ms -&gt; gain %.3f\n&quot;,
+                   d, ms, eff_ms, meas, ng);
+            *g = ng;
+            gain_ok[cur_string][gi] = true;
+        } else {
+            printf(&quot;   moved %+.1f cents in %.0f ms%s\n&quot;, d, ms,
+                   last_slack_ms ? &quot; (included slack take-up: not learned)&quot; :
+                   last_interrupted ? &quot; (pulse cut short: not learned)&quot; : &quot;&quot;);
+        }
+    }
+    pulse_to_eval = false;
+    last_c = c;
+    have_reading = true;
+    decide(c, now);
+}
+
+/* The tuner state machine, run every LOOP_MS by the core 0 loop. press = the listen key
+ * was just pressed (see the main loop: instant during a session, debounced otherwise);
+ * r = core 1&#39;s latest report (a copy). */
+static void tuner_step(uint64_t now, bool press, const meas_report_t *r) {
+    if (press) {
+        if (session_on) end_session(&quot;== listen key pressed: stopped&quot;);   /* stop at once */
+        else            start_session(now);  /* from IDLE, DONE or FAULT */
+        return;
+    }
+    if (!session_on) return;                 /* IDLE, DONE, FAULT: nothing runs */
+
+    motor_arm();                             /* session heartbeat */
+    if (nfault_low()) {
+        fault(&quot;nFAULT&quot;, &quot;DRV8874 nFAULT went low (overcurrent, overtemperature or supply)&quot;);
+        return;
+    }
+
+    switch (tstate) {
+    case T_PULSE:
+        if (!pulse_active) {                 /* ended by its alarm or by the interlock */
+            last_actual_ms   = (uint32_t)((last_stop_us - pulse_start_us + 500u) / 1000u);
+            last_interrupted = (interlock_trips != trips_at_start) || last_actual_ms + 2u &lt; last_cmd_ms;
+            net_ms += last_dir * ((int32_t)last_actual_ms - (int32_t)last_cmd_ms);
+            if (last_interrupted) printf(&quot;   pulse cut short at %lu ms\n&quot;, (unsigned long)last_actual_ms);
+            last_activity_us = now;
+            start_measure(last_stop_us + (uint64_t)TUNE_SETTLE_MS * 1000u,
+                          fabsf(last_c) &lt; FINE_BELOW_CENTS ? SETTLE_FINE_CPS : SETTLE_COARSE_CPS);
+        }
+        break;
+    case T_MEASURE:
+        /* Left running with nobody playing: end the session, so a later stray sound
+         * cannot start the motor. */
+        if (now - last_activity_us &gt; (uint64_t)LISTEN_IDLE_TIMEOUT_MS * 1000u) {
+            end_session(&quot;== no pluck heard for a while: stopped (press the listen key to resume)&quot;);
+            break;
+        }
+        if (r-&gt;req_seq != my_req) break;     /* core 1 hasn&#39;t seen the request yet */
+        if (r-&gt;status != last_status) {
+            last_status = r-&gt;status;
+            switch (r-&gt;status) {
+            case MS_WAIT_PLUCK: printf(&quot;%s&quot;, confirm_pending ? &quot;&gt;&gt; pluck again\n&quot; : &quot;&gt;&gt; pluck\n&quot;); break;
+            case MS_SETTLING:   last_activity_us = now;
+                                printf(&quot;   pluck detected; waiting for the pitch to settle\n&quot;); break;
+            case MS_DONE:       on_reading(r, now); break;
+            case MS_NO_PLUCK:   printf(&quot;   no pluck heard\n&quot;);
+                                start_measure(now, SETTLE_COARSE_CPS); break;
+            case MS_DIED:       printf(&quot;   the string died before settling: pluck harder\n&quot;);
+                                start_measure(now, SETTLE_COARSE_CPS); break;
+            case MS_UNSETTLED:  printf(&quot;   the pitch did not settle: pluck again\n&quot;);
+                                start_measure(now, SETTLE_COARSE_CPS); break;
+            case MS_OUT_OF_RANGE:
+                fault(&quot;range&quot;, &quot;pitch outside the bank (more than ~3.5 semitones off, or wrong string)&quot;);
+                break;
+            default: break;
+            }
+        }
+        break;
+    default:                                 /* not reached: IDLE, DONE, FAULT returned above */
+        break;
+    }
+}
+
+/* ======================= core 0: screen status + serial ======================= */
+
+/* Draw the two status lines into the Paint buffer (the LCD file&#39;s image, via the
+ * Waveshare GUI library&#39;s global Paint) and push just that strip to the panel. */
+static void draw_status(const char *l1, const char *l2, UWORD l2_color) {
+    Paint_ClearWindows(ST_X0, ST_Y0, ST_X1, ST_Y1, WHITE);
+    Paint_DrawString_EN(ST_X0, ST_Y0 + 2,  l1, &amp;Font12, BLACK, WHITE);
+    Paint_DrawString_EN(ST_X0, ST_Y0 + 16, l2, &amp;Font12, l2_color, WHITE);
+    /* DisplayWindows sends one row fewer than asked: pad the end by 1 (as the LCD file) */
+    LCD_1IN14_DisplayWindows(ST_X0, ST_Y0, ST_X1, ST_Y1 + 1, (UWORD *)Paint.Image);
+}
+
+/* Work out what the status lines should say; redraw only when that changes (or when
+ * forced: keys A/B redraw the selection area and wipe the status). Redrawing every loop
+ * would keep the SPI bus busy for nothing. */
+static void update_screen(bool force) {
+    static char  d1[12] = &quot;&quot;, d2[12] = &quot;&quot;;
+    static UWORD dcol = 0;
+    char  l1[12] = &quot;&quot;, l2[12] = &quot;&quot;;
+    UWORD col = BLACK;
+
+    if (tstate == T_FAULT)  snprintf(l1, sizeof l1, &quot;%s&quot;, fault_short);
+    else if (have_reading)  snprintf(l1, sizeof l1, &quot;%+.1f c&quot;, last_c);
+
+    switch (tstate) {
+    case T_IDLE:    snprintf(l2, sizeof l2, &quot;NOT LISTEN&quot;); col = GRAY; break;
+    case T_PULSE:   snprintf(l2, sizeof l2, &quot;%s&quot;, last_dir &gt; 0 ? &quot;TIGHTEN&quot; : &quot;LOOSEN&quot;); col = BLUE; break;
+    case T_DONE:    snprintf(l2, sizeof l2, &quot;DONE&quot;); col = GREEN; break;
+    case T_FAULT:   snprintf(l2, sizeof l2, &quot;FAULT&quot;); col = RED; break;
+    case T_MEASURE:
+        if (last_status == MS_WAIT_PLUCK) snprintf(l2, sizeof l2, &quot;%s&quot;, confirm_pending ? &quot;PLUCK AGN&quot; : &quot;PLUCK&quot;);
+        else if (last_status == MS_SETTLING) snprintf(l2, sizeof l2, &quot;LISTENING&quot;);
+        else snprintf(l2, sizeof l2, &quot;WAIT&quot;);
+        col = BLACK;
+        break;
+    }
+    if (force || strcmp(l1, d1) != 0 || strcmp(l2, d2) != 0 || col != dcol) {
+        draw_status(l1, l2, col);
+        snprintf(d1, sizeof d1, &quot;%s&quot;, l1);
+        snprintf(d2, sizeof d2, &quot;%s&quot;, l2);
+        dcol = col;
+    }
+}
+
+static void print_help(void) {
+    printf(&quot;\n== fw_autotune: press the LISTEN key (GP3) once to start, pluck when asked;&quot;
+           &quot; press it again = stop\n&quot;);
+    printf(&quot;== keys A/B: string   serial: r swap direction  g gains  v live view  x stop  ? help\n&quot;);
+    printf(&quot;== tighten = PH %s, duty %u%%, pulses %u..%u ms, stop window +/-%.0f cents\n&quot;,
+           tighten_ph_high ? &quot;high&quot; : &quot;low&quot;, (unsigned)MOTOR_DUTY_PCT,
+           (unsigned)MOTOR_MIN_PULSE_MS, (unsigned)MOTOR_MAX_PULSE_MS, (double)TUNE_STOP_CENTS);
+    printf(&quot;== calibrated pulses: dead %u/%u ms (tighten/loosen), slack %u ms after a reversal;&quot;
+           &quot; g = gains\n&quot;,
+           (unsigned)MOTOR_DEAD_TIGHTEN_MS, (unsigned)MOTOR_DEAD_LOOSEN_MS,
+           (unsigned)SLACK_TAKEUP_MS);
+}
+
+static void print_gains(void) {
+    for (int i = 0; i &lt; NUM_STRINGS; i++) {
+        char name[5];
+        note_name(i, name, sizeof name);
+        printf(&quot;== %-3s gain T %.3f%s  L %.3f%s c/ms\n&quot;, name, gain[i][0], gain_ok[i][0] ? &quot;&quot; : &quot; (est.)&quot;,
+               gain[i][1], gain_ok[i][1] ? &quot;&quot; : &quot; (est.)&quot;);
+    }
+}
+
+static bool live_view = false;    /* serial v: print the live pitch ~10 times a second */
+
+/* Serial keys (non-blocking: returns at once if nothing was typed). */
+static void poll_serial(void) {
+    int c = getchar_timeout_us(0);
+    if (c == PICO_ERROR_TIMEOUT) return;
+    switch (c) {
+    case &#39;x&#39;: case &#39; &#39;:
+        end_session(NULL);
+        printf(&quot;== STOP (press the listen key to start again)\n&quot;);
+        break;
+    case &#39;r&#39;:                               /* also ends the session, like x */
+        end_session(NULL);
+        tighten_ph_high = !tighten_ph_high;
+        last_dir = 0;
+        streak_dir = 0; streak_ms = 0.0f; streak_cents = 0.0f;
+        printf(&quot;== tighten = PH %s (press the listen key to start again)\n&quot;,
+               tighten_ph_high ? &quot;high&quot; : &quot;low&quot;);
+        break;
+    case &#39;g&#39;: print_gains(); break;
+    case &#39;v&#39;: live_view = !live_view; break;
+    case &#39;?&#39;: print_help(); break;
+    default: break;
+    }
+}
+
+/* Init order matters: motor off first (before anything that could take time or
+ * fail); mailboxes initialised before core 1 can touch them; screen before core 1 so
+ * the slow LCD init cannot delay audio; the interlock timer before any pulse. */
+int main(void) {
+    motor_init();                            /* motor off first */
+    stdio_init_all();
+
+    {   /* starting gains: the bench calibration, the same for both directions
+         * (tighten and loosen agreed within ~7%) */
+        static const float cal_gain[NUM_STRINGS] = TUNE_GAIN_DEFAULT_CPMS;
+        static const int   cal_measured[NUM_STRINGS] = CAL_GAIN_MEASURED;
+        for (int i = 0; i &lt; NUM_STRINGS; i++)
+            for (int j = 0; j &lt; 2; j++) {
+                gain[i][j] = cal_gain[i];
+                gain_ok[i][j] = cal_measured[i] != 0;
+            }
+    }
+    critical_section_init(&amp;req_cs);          /* both before core 1 starts */
+    critical_section_init(&amp;rep_cs);
+
+    absolute_time_t t0 = make_timeout_time_ms(3000);   /* give the serial monitor a moment */
+    while (!stdio_usb_connected() &amp;&amp; !time_reached(t0)) sleep_ms(10);
+
+    LCD_1in14_init();                        /* screen on low E (calls stdio_init_all again) */
+    multicore_launch_core1(core1_main);
+    add_repeating_timer_us(-(int64_t)(1000000 / MOTOR_TICK_HZ), interlock_cb, NULL, &amp;interlock_timer);
+
+    print_help();
+    select_string(START_STRING_IDX);
+    update_screen(true);
+
+    /* The core 0 loop, every LOOP_MS: inputs -&gt; core 1&#39;s report -&gt; tuner -&gt; screen.
+     * Nothing in it blocks for long (an LCD redraw is a few ms), so the heartbeat that
+     * tuner_step() sends during a session never goes stale. */
+
+    uint32_t key_ms = 0, down_ms = 0, up_ms = 0, last_live = 0, seen_rejects = 0;
+    bool key_ready = false;                  /* key seen up long enough: the next press counts
+                                                (false at boot: a key held at power-up is ignored) */
+    while (true) {
+        const uint64_t now = time_us_64();
+
+        /* listen key = start/stop toggle. One event per press: the key must first be up
+         * LISTEN_RELEASE_MS (release bounce is ignored). During a session the first sample
+         * down stops at once (a stop must never wait for a debounce); otherwise the press
+         * must last LISTEN_PRESS_MS to start. */
+        const bool down = listen_held_raw();
+        if (down) { down_ms += LOOP_MS; up_ms = 0; } else { up_ms += LOOP_MS; down_ms = 0; }
+        if (up_ms &gt;= LISTEN_RELEASE_MS) key_ready = true;
+        bool press = false;
+        if (key_ready &amp;&amp; down &amp;&amp; (session_on || down_ms &gt;= LISTEN_PRESS_MS)) {
+            press = true;
+            key_ready = false;
+        }
+
+        /* keys A/B */
+        bool force = false;
+        key_ms += LOOP_MS;
+        if (key_ms &gt;= KEY_POLL_MS) {
+            key_ms = 0;
+            int s = button_poll();           /* new string index 0..5, or -1; redraws the screen */
+            if (s &gt;= 0 &amp;&amp; s &lt; NUM_STRINGS) { select_string(s); force = true; }
+        }
+
+        poll_serial();
+
+        meas_report_t r;                     /* core 1&#39;s latest report, copied out */
+        critical_section_enter_blocking(&amp;rep_cs);
+        r = rep_box;
+        critical_section_exit(&amp;rep_cs);
+
+        /* sounds core 1 rejected as not a pluck of this string (as fw_pulse_cal prints) */
+        if (r.rejects != seen_rejects) {
+            seen_rejects = r.rejects;
+            if (tstate == T_MEASURE &amp;&amp; r.req_seq == my_req) {
+                if (r.reject_kind == 1)
+                    printf(&quot;   ignored a non-tonal sound (voice? knock?): still waiting for a pluck\n&quot;);
+                else
+                    printf(&quot;   ignored a sound that is not this string (x%.1f in band, need x%.0f): &quot;
+                           &quot;still waiting for a pluck\n&quot;, r.reject_ratio, (double)INBAND_RATIO);
+            }
+        }
+
+        tuner_step(now, press, &amp;r);
+        update_screen(force);
+
+        if (live_view &amp;&amp; r.blk_seq != last_live &amp;&amp; r.blk_seq % 3u == 0u) {   /* ~10 lines/s */
+            last_live = r.blk_seq;
+            printf(&quot;live rms %6.1f  in band x%.1f bg  %s %+7.1f cents\n&quot;, r.rms, r.bg_ratio,
+                   r.live_ok ? &quot;ok &quot; : &quot;-- &quot;, r.live_cents);
+        }
+        sleep_ms(LOOP_MS);
+    }
+}
+/* ====================== END AI-GENERATED CODE ====================== */
+</code></pre>
+</details>
+<details class="program-listing"><summary><code>src/audio/audio_adc.c</code></summary>
+<pre tabindex="0"><code>/* ===================== BEGIN AI-GENERATED CODE =====================
+ * Generated by Claude Code (Claude Sonnet 5.5), 2026-11-19, for P1 (audio/DSP).
+ * Reviewed by: ________   (NOT yet run on hardware)
+ * =================================================================== */
+/*
+ * audio_adc.c -- hardware-paced ADC capture, ADC FIFO -&gt; DMA ping-pong.  Owner: P1
+ *
+ * Provenance: original work by the pegatonix team (AI-assisted, see banner). The ADC
+ * setup follows the Pico SDK `hardware_adc` / `hardware_dma` documented APIs; the
+ * ping-pong DMA pattern is the standard chained-channel idiom from the RP2350 datasheet.
+ *
+ * Pipeline:  ADC (free-running, paced by AUDIO_ADC_CLKDIV) -&gt; FIFO -&gt; DMA ch A -&gt; buf[0]
+ *                                                                  -&gt; DMA ch B -&gt; buf[1]
+ * Each channel chains to the other when its AUDIO_BLOCK_LEN transfer completes, so the
+ * ADC FIFO is always being drained. The completion IRQ (DMA_IRQ_1) only rewinds the
+ * finished channel&#39;s write address and records which buffer is ready, so the
+ * time spent in the ISR is a few dozen cycles.
+ *
+ * Buffer lifetime: when buf[i] completes, the DMA moves to buf[1-i] for one full block
+ * (32 ms), then wraps back to buf[i]. So the consumer has ~32 ms after the &quot;ready&quot;
+ * notification to finish with a block. If it falls behind and a new block completes
+ * before the previous one was fetched, the older block is dropped and counted as an
+ * overrun (and `seq` skips, so downstream code can see the gap).
+ */
+#include &lt;string.h&gt;
+#include &quot;pico/stdlib.h&quot;
+#include &quot;hardware/adc.h&quot;
+#include &quot;hardware/dma.h&quot;
+#include &quot;hardware/irq.h&quot;
+#include &quot;hardware/sync.h&quot;
+#include &quot;../board_pins.h&quot;
+#include &quot;audio_adc.h&quot;
+
+#define AUDIO_DMA_IRQ   DMA_IRQ_1   /* leave DMA_IRQ_0 free for other modules (e.g. vga_debug) */
+
+static uint16_t  g_buf[2][AUDIO_BLOCK_LEN];
+static int       g_chan[2] = { -1, -1 };
+
+/* Written by the ISR, read by audio_get_block() (same core, so masking IRQs is enough). */
+static volatile int      g_ready_idx    = -1;   /* buffer index waiting to be fetched, or -1 */
+static volatile uint64_t g_ready_t_us   = 0;
+static volatile uint32_t g_block_count  = 0;    /* blocks completed so far */
+static volatile uint32_t g_ready_seq    = 0;
+static volatile uint32_t g_overruns     = 0;
+static bool              g_running      = false;
+
+static void audio_dma_isr(void) {
+    for (int i = 0; i &lt; 2; i++) {
+        if (dma_irqn_get_channel_status(1, g_chan[i])) {
+            dma_irqn_acknowledge_channel(1, g_chan[i]);
+            /* The chained channel is already filling the other buffer; rewind this one
+             * (without triggering) so it is ready when the other channel chains back. */
+            dma_channel_set_write_addr(g_chan[i], g_buf[i], false);
+
+            if (g_ready_idx &gt;= 0) {
+                g_overruns++;               /* previous block never fetched: it is lost */
+            }
+            g_ready_idx  = i;
+            g_ready_t_us = time_us_64();
+            g_ready_seq  = g_block_count++;
+        }
+    }
+}
+
+static void configure_channel(int self, int other, uint16_t *buf) {
+    dma_channel_config c = dma_channel_get_default_config(g_chan[self]);
+    channel_config_set_transfer_data_size(&amp;c, DMA_SIZE_16);
+    channel_config_set_read_increment(&amp;c, false);        /* always the ADC FIFO */
+    channel_config_set_write_increment(&amp;c, true);
+    channel_config_set_dreq(&amp;c, DREQ_ADC);
+    channel_config_set_chain_to(&amp;c, g_chan[other]);
+    dma_channel_configure(g_chan[self], &amp;c, buf, &amp;adc_hw-&gt;fifo, AUDIO_BLOCK_LEN, false);
+}
+
+void audio_init(void) {
+    adc_init();
+    adc_gpio_init(PIN_AUDIO_ADC);
+    adc_select_input(AUDIO_ADC_INPUT);
+    /* enable FIFO, DREQ on every sample, threshold 1, no error bit, keep full 12 bits */
+    adc_fifo_setup(true, true, 1, false, false);
+    adc_set_clkdiv(AUDIO_ADC_CLKDIV);                    /* 48 MHz / (1 + 5999) = 8 kHz */
+
+    g_chan[0] = dma_claim_unused_channel(true);
+    g_chan[1] = dma_claim_unused_channel(true);
+    configure_channel(0, 1, g_buf[0]);
+    configure_channel(1, 0, g_buf[1]);
+
+    dma_irqn_set_channel_enabled(1, g_chan[0], true);
+    dma_irqn_set_channel_enabled(1, g_chan[1], true);
+    irq_set_exclusive_handler(AUDIO_DMA_IRQ, audio_dma_isr);   /* lands on the calling core */
+    irq_set_enabled(AUDIO_DMA_IRQ, true);
+}
+
+void audio_start(void) {
+    if (g_running) return;
+    adc_run(false);
+    adc_fifo_drain();
+    uint32_t s = save_and_disable_interrupts();
+    g_ready_idx   = -1;
+    g_block_count = 0;
+    g_overruns    = 0;
+    restore_interrupts(s);
+
+    dma_channel_set_write_addr(g_chan[0], g_buf[0], false);
+    dma_channel_set_write_addr(g_chan[1], g_buf[1], false);
+    dma_channel_set_trans_count(g_chan[0], AUDIO_BLOCK_LEN, false);
+    dma_channel_set_trans_count(g_chan[1], AUDIO_BLOCK_LEN, false);
+    dma_channel_start(g_chan[0]);      /* waits on DREQ_ADC until the ADC starts */
+    adc_run(true);
+    g_running = true;
+}
+
+void audio_stop(void) {
+    if (!g_running) return;
+    adc_run(false);
+    /* Abort both channels in one write so neither can re-trigger the other. */
+    dma_hw-&gt;abort = (1u &lt;&lt; g_chan[0]) | (1u &lt;&lt; g_chan[1]);
+    while (dma_hw-&gt;abort) tight_loop_contents();
+    adc_fifo_drain();
+    dma_irqn_acknowledge_channel(1, g_chan[0]);
+    dma_irqn_acknowledge_channel(1, g_chan[1]);
+    g_running = false;
+}
+
+bool audio_get_block(audio_block_t *out) {
+    uint32_t s = save_and_disable_interrupts();
+    int idx = g_ready_idx;
+    if (idx &lt; 0) {
+        restore_interrupts(s);
+        return false;
+    }
+    out-&gt;samples  = g_buf[idx];
+    out-&gt;seq      = g_ready_seq;
+    out-&gt;t_end_us = g_ready_t_us;
+    g_ready_idx   = -1;
+    restore_interrupts(s);
+    return true;
+}
+
+uint32_t audio_overrun_count(void) {
+    return g_overruns;
+}
+/* ====================== END AI-GENERATED CODE ====================== */
+</code></pre>
+</details>
+<details class="program-listing"><summary><code>src/audio/audio_adc.h</code></summary>
+<pre tabindex="0"><code>/* ===================== BEGIN AI-GENERATED CODE =====================
+ * Generated by Claude Code (Claude Opus 5.5), 2026-11-12, from the team&#39;s
+ * architecture discussion. Interface skeleton only. Reviewed by: ________
+ * =================================================================== */
+/*
+ * audio_adc.h -- hardware-paced audio capture.    Owner: P1 (audio/DSP)   Core: 1
+ *
+ * Owns: the ADC, two DMA channels (claimed with dma_claim_unused_channel), and the
+ * DMA-complete IRQ. The ADC is paced by its own clock divider (AUDIO_ADC_CLKDIV),
+ * so the sample rate is crystal-accurate; samples go ADC FIFO -&gt; DMA into a pair
+ * of AUDIO_BLOCK_LEN buffers (ping-pong). The IRQ only marks a block ready.
+ *
+ * Replaces the course demo&#39;s timer-ISR read of a free-running ADC, whose
+ * re-arm-relative-to-now scheme lets the sample period drift.
+ */
+#ifndef PEGATONIX_AUDIO_ADC_H
+#define PEGATONIX_AUDIO_ADC_H
+
+#include &lt;stdint.h&gt;
+#include &lt;stdbool.h&gt;
+#include &quot;../config.h&quot;
+
+typedef struct {
+    const uint16_t *samples;   /* AUDIO_BLOCK_LEN raw 12-bit ADC codes */
+    uint32_t        seq;       /* block counter; a gap means an overrun */
+    uint64_t        t_end_us;  /* time_us_64() when the block completed */
+} audio_block_t;
+
+void     audio_init(void);                      /* call on core 1 so the DMA IRQ lands there */
+void     audio_start(void);
+void     audio_stop(void);
+/* Non-blocking. Returns true if a new block is ready. The data stays valid until
+ * the next call; process it before then or copy it. */
+bool     audio_get_block(audio_block_t *out);
+uint32_t audio_overrun_count(void);
+
+#endif /* PEGATONIX_AUDIO_ADC_H */
+/* ====================== END AI-GENERATED CODE ====================== */
+</code></pre>
+</details>
+<details class="program-listing"><summary><code>src/audio/swift.c</code></summary>
+<pre tabindex="0"><code>#include &quot;swift.h&quot;
+#include &lt;math.h&gt;
+
+// see https://en.wikipedia.org/wiki/Alpha_max_plus_beta_min_algorithm
+#define min(a,b) (((a)&lt;(b))?(a):(b))
+#define max(a,b) (((a)&gt;(b))?(a):(b))
+
+/* Configure bins (any spacing) and time constants (in samples); also resets state. */
+void  swift_config(swift_bank_t *b, float fs, const float *f_hz, int n,
+                   float tau_slow_samples, float tau_fast_samples){
+    b-&gt;n = n;
+    b-&gt;fs = fs;
+    const float r_s = expf(-1.0f / tau_slow_samples);
+    const float r_f = expf(-1.0f / tau_fast_samples);
+
+    for (int k = 0; k &lt; n; k++) {
+    //   b-&gt;bin[k].dk_rate = exp(-1.0f/(3.0f*fs/F[k])); //10 is better freq resolution
+      //
+      
+      //
+      // omega = 2*pi*F/Fs so OHM = cos(omega) + j*sin(omega)
+      float omega = 6.28318f * f_hz[k]/fs ;
+      b-&gt;bin[k].f_hz = f_hz[k];
+      b-&gt;bin[k].cs_r = r_s * cos(omega) ;
+      b-&gt;bin[k].cs_i = r_s * sin(omega); 
+      b-&gt;bin[k].cf_r = r_f * cos(omega) ;
+      b-&gt;bin[k].cf_i = r_f * sin(omega);    
+    }  
+}
+void  swift_reset(swift_bank_t *b){
+    for (int k = 0; k &lt; b-&gt;n; k++) {
+        b-&gt;bin[k].s_r = 0.0f;
+        b-&gt;bin[k].s_i = 0.0f;
+        b-&gt;bin[k].f_r = 0.0f;
+        b-&gt;bin[k].f_i = 0.0f;
+    }
+}
+/* Run the recurrence over n samples (already DC-removed, float). State persists
+ * across calls, so block-by-block processing equals per-sample processing. */
+void swift_process(swift_bank_t *b, const float *x, int n) {
+    for (int k = 0; k &lt; b-&gt;n; k++) {
+        swift_bin_t *p = &amp;b-&gt;bin[k];
+        for (int t = 0; t &lt; n; t++) {
+            float temp;
+            /* slow arm: S = cs*S + x */
+            temp   = (p-&gt;s_r * p-&gt;cs_r - p-&gt;s_i * p-&gt;cs_i) + x[t];
+            p-&gt;s_i = (p-&gt;s_r * p-&gt;cs_i + p-&gt;s_i * p-&gt;cs_r);
+            p-&gt;s_r = temp;
+            /* fast arm: F = cf*F + x */
+            temp   = (p-&gt;f_r * p-&gt;cf_r - p-&gt;f_i * p-&gt;cf_i) + x[t];
+            p-&gt;f_i = (p-&gt;f_r * p-&gt;cf_i + p-&gt;f_i * p-&gt;cf_r);
+            p-&gt;f_r = temp;
+        }
+    }
+}
+/* Current complex output X = slow - fast for bin k. */
+
+void swift_bin_value(const swift_bank_t *b, int k, float *re, float *im) {
+    *re = b-&gt;bin[k].s_r - b-&gt;bin[k].f_r;
+    *im = b-&gt;bin[k].s_i - b-&gt;bin[k].f_i;
+}
+
+/* Alpha-max-plus-beta-min magnitude (~ +/-2%), from the course demo. */
+float swift_mag_approx(float re, float im){
+float mmax, mmin ;
+  float c1 = 0.89820f ;
+  float c2 = 0.48597f ;
+  
+  mmin = min(fabsf(re), fabsf(im)) ; 
+  mmax = max(fabsf(re), fabsf(im)) ;
+  
+  return max(mmax, ((mmax*c1) + (mmin*c2) )); 
+}
+</code></pre>
+</details>
+<details class="program-listing"><summary><code>src/audio/swift.h</code></summary>
+<pre tabindex="0"><code>/* ===================== BEGIN AI-GENERATED CODE =====================
+ * Generated by Claude Code (Claude Opus 5.5), 2026-11-12, from the team&#39;s
+ * architecture discussion. Interface skeleton only. Reviewed by: ________
+ * =================================================================== */
+/*
+ * swift.h -- alpha-SWIFT resonator bank.          Owner: P1 (audio/DSP)
+ *
+ * Plain C: no Pico SDK includes, so it also builds in test/host on a laptop.
+ *
+ * Algorithm: Grado, Johnson &amp; Netoff, &quot;The Sliding Windowed Infinite Fourier
+ * Transform&quot;, IEEE Signal Processing Magazine, 2017, doi:10.1109/MSP.2017.2718039.
+ * The per-sample update and coefficient formulas will be ADAPTED (with attribution
+ * comments) from reference/swift_demo/vga16_swift_transform.c (B. Land, H. Adams,
+ * Cornell ECE 4760): update lines 463-478, coefficients lines 329-338.
+ *
+ * Per bin k:  S[n] = r_s e^{jw_k} S[n-1] + x[n];  F[n] = r_f e^{jw_k} F[n-1] + x[n];
+ *             X[n] = S[n] - F[n].
+ */
+#ifndef PEGATONIX_SWIFT_H
+#define PEGATONIX_SWIFT_H
+
+#define SWIFT_MAX_BINS 32
+
+typedef struct {
+    float f_hz;                    /* bin centre frequency */
+    float cs_r, cs_i;              /* slow-arm coefficient r_s * e^{jw} */
+    float cf_r, cf_i;              /* fast-arm coefficient r_f * e^{jw} */
+    float s_r, s_i;                /* slow-arm state */
+    float f_r, f_i;                /* fast-arm state */
+} swift_bin_t;
+
+typedef struct {
+    swift_bin_t bin[SWIFT_MAX_BINS];
+    int         n;                 /* bins in use */
+    float       fs;                /* sample rate, Hz */
+} swift_bank_t;
+
+/* Configure bins (any spacing) and time constants (in samples); also resets state. */
+void  swift_config(swift_bank_t *b, float fs, const float *f_hz, int n,
+                   float tau_slow_samples, float tau_fast_samples);
+void  swift_reset(swift_bank_t *b);
+/* Run the recurrence over n samples (already DC-removed, float). State persists
+ * across calls, so block-by-block processing equals per-sample processing. */
+void  swift_process(swift_bank_t *b, const float *x, int n);
+/* Current complex output X = slow - fast for bin k. */
+void  swift_bin_value(const swift_bank_t *b, int k, float *re, float *im);
+/* Alpha-max-plus-beta-min magnitude (~ +/-2%), from the course demo. */
+float swift_mag_approx(float re, float im);
+
+#endif /* PEGATONIX_SWIFT_H */
+/* ====================== END AI-GENERATED CODE ====================== */
+</code></pre>
+</details>
+<details class="program-listing"><summary><code>src/config.h</code></summary>
+<pre tabindex="0"><code>/* ===================== BEGIN AI-GENERATED CODE =====================
+ * Generated by Claude Code (Claude Opus 5.5), 2026-11-12, from the team&#39;s
+ * architecture discussion. Interface skeleton only. Reviewed by: ________
+ * Motor section edited 2026-12-03 (Claude Opus 5.5): no encoder, timed pulses.
+ * Calibration added and direction corrected 2026-12-04 (Claude Opus 5.5).
+ * =================================================================== */
+/*
+ * config.h -- project-wide constants.            Owner: SHARED (PR + all 3 approve)
+ *
+ * Values marked PLACEHOLDER must be measured/confirmed before use.
+ */
+#ifndef PEGATONIX_CONFIG_H
+#define PEGATONIX_CONFIG_H
+
+#include &lt;stdint.h&gt;
+
+/* ---------- Tuning reference ---------- */
+#define A4_HZ                        440.0f   /* acceptance checked with TonalEnergy at A4 = 440 Hz */
+
+/* ---------- Strings and targets ---------- */
+#define NUM_STRINGS                  6
+/* Index 0 = 6th string (low E) ... index 5 = 1st string (high E). MIDI note numbers. */
+#define STANDARD_TUNING_MIDI         { 40, 45, 50, 55, 59, 64 }   /* E2 A2 D3 G3 B3 E4 */
+/* The selected string&#39;s target can be shifted 1 semitone per LCD A/B key press,
+ * bounded relative to standard tuning so a string is never over-tensioned.
+ * PLACEHOLDER limits -- team to confirm. */
+#define TARGET_MAX_UP_SEMITONES      2
+#define TARGET_MAX_DOWN_SEMITONES    5
+
+/* ---------- Audio acquisition (1/4&quot; input, analog anti-alias LPF) ---------- */
+#define AUDIO_FS_HZ                  8000u
+#define AUDIO_ADC_CLKDIV             5999.0f  /* 48 MHz ADC clock / (1 + 5999) = exactly 8000 Hz */
+#define AUDIO_BLOCK_LEN              256u     /* samples per DMA block = 32 ms */
+
+/* ---------- Pitch estimation ---------- */
+#define PITCH_SEARCH_SEMITONES       3.5f     /* string may start up to 3 semitones off; +0.5 margin */
+#define PITCH_MAX_AGE_US             250000u  /* readings older than this are stale */
+#define PITCH_MIN_CONFIDENCE         0.90f    /* phase-coherence threshold */
+#define PITCH_ATTACK_SKIP_MS         150u     /* ignore the pluck transient */
+/* A plucked string glides flat for seconds after the attack. fw_pulse_cal waits
+ * until a 1 s line fit of the pitch slopes &lt; 1 cent/s; measured 2026-12-04 that took
+ * E2 3.8-5.3 s, D3 1.8-2.9 s, G3 1.4-1.6 s, E4 1.3-2.0 s. The final +/-5 cent check
+ * needs that kind of &quot;settled&quot; test, not just PITCH_ATTACK_SKIP_MS. */
+
+/* ---------- Tuning procedure (&quot;get flat to get sharp&quot;) ---------- */
+#define TUNE_ACCEPT_CENTS            5.0f     /* project spec: final error within +/-5 cents */
+#define TUNE_STOP_CENTS              3.0f     /* controller window, tighter than spec for margin */
+#define TUNE_UNDERSHOOT_CENTS        10.0f    /* if sharp: loosen to this far below target, then tighten */
+#define TUNE_SETTLE_MS               300u     /* after a move, ignore readings older than this */
+#define TUNE_MAX_MOVES               20u      /* give up -&gt; FAULT */
+#define TUNE_SHARP_FAULT_CENTS       60.0f    /* a TIGHTENING move that leaves the string this far
+                                                 sharp means runaway/over-tension -&gt; FAULT */
+
+/* No-response check (replaces encoder stall detection, 2026-12-03): if pulses in the
+ * same direction add up to TUNE_NO_RESPONSE_MS of drive but the pitch moved less than
+ * TUNE_NO_RESPONSE_CENTS, the peg is stalled/slipping -&gt; FAULT. */
+#define TUNE_NO_RESPONSE_MS          2000u    /* &gt; the ~600 ms worst slack; G3, the slowest string,
+                                                 still moves ~50 cents in the rest (2026-12-04) */
+#define TUNE_NO_RESPONSE_CENTS       5.0f
+
+/* ---------- Motor pulse calibration (fw_pulse_cal, 2026-12-04) ----------
+ * Bench rig: 12-53 phosphor bronze acoustic strings, 100% duty, Pololu #1590.
+ * Model:  cents moved = gain x (pulse ms - dead time), once the slack is taken up.
+ * Data: tools/data/pulse_cal_{1,2,D,G}.log (see tools/data/README.md); refit with
+ *   python tools/pulse_cal.py plot tools/data/pulse_cal_1.log tools/data/pulse_cal_2.log
+ *          tools/data/pulse_cal_D.log tools/data/pulse_cal_G.log
+ * Values edited 2026-12-04 by Claude Code (Claude Opus 5.5) from that data. */
+#define CAL_DUTY_PCT                 100u     /* every gain below was measured at this duty */
+/* Default gain, cents of pitch per ms of drive; index 0 = low E ... 5 = high E.
+ * Tighten and loosen agree within ~7%, so one value per string. The tuner re-estimates
+ * it after every pulse, so these only have to be close.
+ *   MEASURED:  E2 0.134, D3 0.058, G3 0.037 (wound G: the slowest string), E4 0.045.
+ *   ESTIMATED, set ~20% high so the first pulse undershoots (the safe side when
+ *   approaching from flat): A2 ~0.09 (between D3 and E2 by gauge), B3 ~0.08 (plain .016
+ *   steel, scaled from E4 by string stress). Measure A2 and B3 when there is time. */
+#define TUNE_GAIN_DEFAULT_CPMS       { 0.134f, 0.11f, 0.058f, 0.037f, 0.10f, 0.045f }
+/* Dead time: the first part of EVERY pulse moves nothing (motor spin-up, static
+ * friction, wind-up in the coupler). Measured 37-40 ms tightening on E2/E4, -3..6 ms on
+ * D3/G3 (+/-25 ms there: only two pulse lengths), ~14 ms loosening. The low side is
+ * used: too little dead time gives slightly short pulses, i.e. undershoot. */
+#define MOTOR_DEAD_TIGHTEN_MS        20u
+#define MOTOR_DEAD_LOOSEN_MS         10u
+/* Slack: after a direction change (and at the start, direction unknown) this much
+ * drive only takes up play in the gearbox, coupler and tuning machine before the pitch
+ * moves. Measured 210-370 ms on E2, E4, D3 and ~600 ms on the wound G3. It is added to
+ * the first pulse after a reversal: LESS than the smallest seen when the next move
+ * tightens (overshooting sharp is the bad direction), more when it loosens
+ * (overshooting flat is safe). Pulses still inside the slack must not update the gain. */
+#define MOTOR_SLACK_TIGHTEN_MS       200u
+#define MOTOR_SLACK_LOOSEN_MS        400u
+
+/* ---------- Motor: Pololu #1590 378:1 25D LP 6V gearmotor (no encoder) + DRV8874 ----------
+ * Open loop: timed pulses (motor.h). */
+#define MOTOR_PWM_FREQ_HZ            20000u   /* DRV8874 in PH/EN mode: EN = PWM, PH = direction */
+#define MOTOR_TICK_HZ                1000u    /* interlock tick: ends pulses, checks arm + nFAULT */
+#define MOTOR_GEAR_RATIO             378
+/* Direction. +1 = tighten with PH high (as fw_pulse_cal maps it). Confirmed on the bench
+ * 2026-12-04: every string tightens the same way (PH high), and all four calibration
+ * runs (E2, E4, D3, G3) used PH high. (An earlier comment here guessed that a 3+3
+ * headstock&#39;s two sides tighten in opposite directions; the bench showed otherwise.)
+ * Direction edited 2026-12-04 by Claude Code (Claude Opus 5.5), at the team&#39;s request.
+ * FUTURE: a user setting (headstock type, how the device is held). */
+#define MOTOR_TIGHTEN_DIR            (+1)     /* fw_pulse_cal&#39;s default; same for every string */
+#define STRING_TIGHTEN_DIR           { +1, +1, +1, +1, +1, +1 }   /* per string, all the same */
+#define MOTOR_MAX_DUTY_PCT           100u     /* calibration ran at 100%; assumes a ~6 V motor supply */
+#define MOTOR_MIN_PULSE_MS           50u      /* below ~50 ms the pitch barely moves; a 5-cent step
+                                                 on E2 needs ~57 ms (20 + 5 / 0.134) */
+#define MOTOR_MAX_PULSE_MS           1000u    /* also bounds the time a stalled motor is driven */
+#define MOTOR_MAX_TIGHTEN_MS         12000    /* net tightening drive per session: G3 needs ~9.5 s
+                                                 for 350 cents (0.037 c/ms) plus slack */
+#define MOTOR_MAX_LOOSEN_MS          24000    /* PLACEHOLDER */
+#define MOTOR_ARM_TIMEOUT_MS         50u      /* hold-to-run heartbeat, see motor_arm() */
+
+/* ---------- Scheduling (core 0 protothreads) ---------- */
+#define TUNER_STEP_MS                20u
+#define UI_BUTTON_POLL_MS            10u
+#define UI_DISPLAY_PERIOD_MS         100u
+
+/* ---------- Debug ---------- */
+#define ENABLE_VGA_DEBUG             1        /* VGA scope/telemetry view for bench tuning (core 1) */
+
+#endif /* PEGATONIX_CONFIG_H */
+/* ====================== END AI-GENERATED CODE ====================== */
+</code></pre>
+</details>
+<details class="program-listing"><summary><code>src/board_pins.h</code></summary>
+<pre tabindex="0"><code>/* ===================== BEGIN AI-GENERATED CODE =====================
+ * Generated by Claude Code (Claude Opus 5.5), 2026-11-12, from the team&#39;s
+ * architecture discussion. Interface skeleton only. Reviewed by: ________
+ * Pin assignments edited 2026-11-19 (Claude Sonnet 5.5) per teammate decision.
+ * Pin assignments edited 2026-12-03 (Claude Opus 5.5) to match the LCD pins used by
+ * fw_swift_connect_screen (Waveshare plugged-in positions), per teammate decision.
+ * Edited again 2026-12-03 (Claude Opus 5.5): the motor has no encoder (Pololu #1590),
+ * so GP6 = DRV8874 nFAULT and GP7 is spare.
+ * =================================================================== */
+/*
+ * board_pins.h -- every GPIO / peripheral assignment.  Owner: SHARED (PR + all 3 approve)
+ * Board: Raspberry Pi Pico 2 (RP2350). Keep docs/hardware in sync with this file.
+ *
+ * PIN BUDGET (revised 2026-12-03): the LCD uses the pin numbers of the Waveshare
+ * Pico-LCD-1.14 plugged-in positions, exactly as fw_swift_connect_screen drives them
+ * (LCD GP8-13 incl. backlight PWM on GP13, key A GP15, key B GP17). Everything else
+ * is arranged around that:
+ *   GP0,GP1,GP2 string buttons 0-2       GP15       LCD key A
+ *   GP3         LISTEN key (joystick ctr) GP16       VGA HSYNC
+ *   GP4,GP5     motor EN/PWM, PH          GP17       LCD key B
+ *   GP6         motor nFAULT              GP18-GP21  VGA LO_GRN, HI_GRN, BLUE, RED
+ *   GP7         spare
+ *   GP8-GP12    LCD DC,CS,CLK,DIN,RST     GP22       VGA VSYNC (moved off GP17)
+ *   GP13        LCD backlight (PWM)       GP26       audio ADC0
+ *   GP14        string button 3           GP27,GP28  string buttons 4,5
+ * Only GP7 is spare and there is no free UART pair: use USB CDC for stdio.
+ *
+ * Consequences (see CLAUDE.md &quot;Open decisions&quot;):
+ *  - The motor has NO encoder (team decision 2026-12-03, Pololu #1590), so GP6/GP7 are
+ *    no longer encoder inputs. DRV8874 nFAULT (open drain, active low) is on GP6 with
+ *    the internal pull-up. nSLEEP is strapped high.
+ *  - Waveshare&#39;s DEV_Module_Init() used to configure I2C1 on GP6/GP7 (unused by the
+ *    LCD); that setup was removed 2026-12-03, so GP6/GP7 are free.
+ *  - The course VGA driver numbers its pins as a sequential enum from HSYNC = 16;
+ *    VSYNC on GP22 needs an edited copy of the driver (never edit reference/).
+ *  - Assumes the LCD is wired with jumpers (only DC, CS, CLK, DIN, RST, BL, A, B and
+ *    joystick centre connected). If the board is plugged in as a HAT, its joystick
+ *    switches also sit on GP2, GP16 (left, unverified), GP18 and GP20, so VGA must not
+ *    be used with it and joystick-up would read as string button 2.
+ * Keys and buttons are switches to GND with internal pull-ups.
+ */
+#ifndef PEGATONIX_BOARD_PINS_H
+#define PEGATONIX_BOARD_PINS_H
+
+#define PIN_TBD              255u   /* any use of this must fail review */
+#define PIN_NONE             254u   /* deliberately not wired to a GPIO */
+
+/* ---- Waveshare Pico-LCD-1.14 (ST7789V, 240x135, SPI1) ----
+ * Same numbers as Pico-LCD-1.14/c/lib/Config/DEV_Config.c and
+ * LCD_1in14_string_select_swift_connect.c. */
+#define LCD_SPI              spi1
+#define PIN_LCD_DC           8u
+#define PIN_LCD_CS           9u     /* driven as a plain GPIO by the Waveshare driver */
+#define PIN_LCD_CLK          10u
+#define PIN_LCD_DIN          11u
+#define PIN_LCD_RST          12u
+#define PIN_LCD_BL           13u    /* backlight, PWM (DEV_SET_PWM) */
+#define PIN_KEY_A            15u    /* in fw_swift_connect_screen: next higher string.
+                                       Plan: target +1 semitone (TBD: confirm A=up / B=down) */
+#define PIN_KEY_B            17u    /* in fw_swift_connect_screen: next lower string.
+                                       Plan: target -1 semitone */
+#define PIN_KEY_LISTEN       3u     /* joystick centre = HOLD-TO-RUN listen/tune key
+                                       (not yet read by any firmware) */
+
+/* ---- 6 string-select buttons (index 0 = low E ... 5 = high E) ---- */
+#define PIN_STRING_BTN_0     0u
+#define PIN_STRING_BTN_1     1u
+#define PIN_STRING_BTN_2     2u
+#define PIN_STRING_BTN_3     14u
+#define PIN_STRING_BTN_4     27u
+#define PIN_STRING_BTN_5     28u
+
+/* ---- Audio: 1/4&quot; jack -&gt; adjustable-gain preamp -&gt; anti-alias LPF -&gt; ADC ---- */
+#define PIN_AUDIO_ADC        26u    /* ADC0 */
+#define AUDIO_ADC_INPUT      0u
+
+/* ---- Motor: DRV8874 carrier (PH/EN mode), separate motor supply, common GND ----
+ * Driver inputs are pulled down on the carrier, so reset/brown-out = motor off. */
+#define PIN_MOTOR_EN_PWM     4u
+#define PIN_MOTOR_PH         5u
+#define PIN_MOTOR_NFAULT     6u        /* open drain, active low: input with internal pull-up */
+#define PIN_MOTOR_NSLEEP     PIN_NONE  /* strapped high on the carrier */
+/* No encoder (Pololu #1590). GP7 is spare. */
+
+/* ---- VGA debug (course vga16 driver; defaults HSYNC 16, VSYNC 17, LO_GRN 18..RED 21) ---- */
+#define PIN_VGA_HSYNC        16u
+#define PIN_VGA_VSYNC        22u    /* moved: GP17 is LCD key B */
+#define PIN_VGA_LO_GRN       18u    /* first of 4 consecutive colour pins (18-21) */
+
+#endif /* PEGATONIX_BOARD_PINS_H */
+/* ====================== END AI-GENERATED CODE ====================== */
+</code></pre>
+</details>
+<details class="program-listing"><summary><code>Pico-LCD-1.14/c/examples/LCD_1in14_string_select_swift_connect.c</code></summary>
+<pre tabindex="0"><code>/*****************************************************************************
+* | File        :   LCD_1in14_string_select.c
+* | Function    :   String-select demo for the pegatonix tuner
+* | Info        :   Adapted from LCD_1in14_test.c (Waveshare, V1.0, 2021-03-16,
+* |                 MIT-style licence below). Changes: removed the shape/image
+* |                 demo and the joystick boxes; keys A/B now show up/down
+* |                 arrows and step through the six strings of standard tuning.
+*----------------
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documnetation files (the &quot;Software&quot;), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to  whom the Software is
+# furished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS OR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+# THE SOFTWARE.
+******************************************************************************/
+/* ===== BEGIN AI-GENERATED CODE =====
+ * Tool: Claude Code (Claude Opus 5.5), 2026-11-19, prompted by Aaron.
+ * Reviewed by: ________
+ * Derived from the Waveshare LCD_1in14_test.c structure (init, Paint buffer,
+ * key polling); the screen layout, arrows, string list and button logic are new.
+ */
+#include &quot;EPD_Test.h&quot;
+#include &quot;LCD_1in14.h&quot;
+
+/* ---- Pins (from the Waveshare demo) ---- */
+#define KEY_A_PIN   15   /* top-right key    -&gt; up arrow   */
+#define KEY_B_PIN   17   /* bottom-right key -&gt; down arrow */
+
+/* ---- Colours (RGB565) ---- */
+#define COL_BG      WHITE
+#define COL_TEXT    BLACK
+#define COL_ACCENT  BLUE
+#define COL_PRESSED RED
+#define COL_DIM     GRAY
+
+/* ---- Layout (240 x 135, landscape) ---- */
+#define ARROW_CX        218   /* centre x of the arrow column, next to keys A/B */
+#define ARROW_HALF_W     11
+#define ARROW_UP_TOP     10   /* key A sits at y ~12..32  */
+#define ARROW_UP_BOT     34
+#define ARROW_DN_TOP    101   /* key B sits at y ~103..123 */
+#define ARROW_DN_BOT    125
+#define CONTENT_RIGHT   204   /* main content stays left of the arrow column */
+
+#define BIG_SCALE         3   /* Font24 (17x24) scaled 3x = 51x72 */
+#define NOTE_X           34
+#define NOTE_Y           26
+#define INFO_X          132
+#define STRIP_Y         106   /* row of six string boxes */
+#define STRIP_H          24
+#define STRIP_X0          6
+#define STRIP_PITCH      33
+#define STRIP_BOX_W      29
+
+#define DEBOUNCE_MS      20
+
+/* Standard tuning, low (string 6) to high (string 1). A4 = 440 Hz. */
+typedef struct {
+    char        letter;
+    char        octave;
+    int         string_num;
+    const char *freq;     /* pre-formatted, avoids printf(&quot;%f&quot;) */
+} guitar_string_t;
+
+static const guitar_string_t k_strings[6] = {
+    { &#39;E&#39;, &#39;2&#39;, 6, &quot;82.41 Hz&quot;  },
+    { &#39;A&#39;, &#39;2&#39;, 5, &quot;110.00 Hz&quot; },
+    { &#39;D&#39;, &#39;3&#39;, 4, &quot;146.83 Hz&quot; },
+    { &#39;G&#39;, &#39;3&#39;, 3, &quot;196.00 Hz&quot; },
+    { &#39;B&#39;, &#39;3&#39;, 2, &quot;246.94 Hz&quot; },
+    { &#39;E&#39;, &#39;4&#39;, 1, &quot;329.63 Hz&quot; },
+};
+
+static int idx = 0;   /* start on string 6 (low E) */
+#define NUM_STRINGS ((int)(sizeof k_strings / sizeof k_strings[0]))
+
+static UWORD *s_image;
+
+/* Fill [x0,x1) x [y0,y1) in the Paint buffer. */
+static void fill_rect(UWORD x0, UWORD y0, UWORD x1, UWORD y1, UWORD color)
+{
+    Paint_ClearWindows(x0, y0, x1, y1, color);
+}
+
+/* Push [x0,x1) x [y0,y1) of the buffer to the panel.
+ * LCD_1IN14_DisplayWindows sends one row fewer than asked, so pad Yend by 1. */
+static void push_region(UWORD x0, UWORD y0, UWORD x1, UWORD y1)
+{
+    LCD_1IN14_DisplayWindows(x0, y0, x1, y1 + 1, s_image);
+}
+
+/* Draw one character from a bitmap font, each font pixel as a scale x scale block. */
+static void draw_char_scaled(UWORD x, UWORD y, char c, sFONT *font,
+                             UWORD scale, UWORD fg, UWORD bg)
+{
+    UWORD bytes_per_row = font-&gt;Width / 8 + (font-&gt;Width % 8 ? 1 : 0);
+    const uint8_t *ptr = &amp;font-&gt;table[(c - &#39; &#39;) * font-&gt;Height * bytes_per_row];
+
+    for (UWORD row = 0; row &lt; font-&gt;Height; row++) {
+        for (UWORD col = 0; col &lt; font-&gt;Width; col++) {
+            bool on = ptr[col / 8] &amp; (0x80 &gt;&gt; (col % 8));
+            fill_rect(x + col * scale, y + row * scale,
+                      x + (col + 1) * scale, y + (row + 1) * scale,
+                      on ? fg : bg);
+        }
+        ptr += bytes_per_row;
+    }
+}
+
+/* Filled arrow: triangular head plus a stem, inside rows [top, bot]. */
+static void draw_arrow(bool up, UWORD top, UWORD bot, UWORD color)
+{
+    const UWORD head_h = 12;
+    const UWORD stem_half = 4;
+
+    fill_rect(ARROW_CX - ARROW_HALF_W - 1, top, ARROW_CX + ARROW_HALF_W + 2, bot + 1, COL_BG);
+
+    for (UWORD r = 0; r &lt; head_h; r++) {
+        UWORD half = (UWORD)((r * ARROW_HALF_W) / (head_h - 1));
+        UWORD y = up ? (top + r) : (bot - r);
+        fill_rect(ARROW_CX - half, y, ARROW_CX + half + 1, y + 1, color);
+    }
+    if (up)
+        fill_rect(ARROW_CX - stem_half, top + head_h, ARROW_CX + stem_half + 1, bot + 1, color);
+    else
+        fill_rect(ARROW_CX - stem_half, top, ARROW_CX + stem_half + 1, bot - head_h + 1, color);
+}
+
+static void draw_up_arrow(bool pressed)
+{
+    draw_arrow(true, ARROW_UP_TOP, ARROW_UP_BOT, pressed ? COL_PRESSED : COL_TEXT);
+    push_region(ARROW_CX - ARROW_HALF_W - 1, ARROW_UP_TOP, ARROW_CX + ARROW_HALF_W + 2, ARROW_UP_BOT + 1);
+}
+
+static void draw_down_arrow(bool pressed)
+{
+    draw_arrow(false, ARROW_DN_TOP, ARROW_DN_BOT, pressed ? COL_PRESSED : COL_TEXT);
+    push_region(ARROW_CX - ARROW_HALF_W - 1, ARROW_DN_TOP, ARROW_CX + ARROW_HALF_W + 2, ARROW_DN_BOT + 1);
+}
+
+/* Header: title and divider (drawn once). */
+static void draw_header(void)
+{
+    Paint_DrawString_EN(6, 5, &quot;Current String Tuning&quot;, &amp;Font12, COL_TEXT, COL_BG);
+    fill_rect(6, 20, CONTENT_RIGHT - 4, 21, COL_DIM);
+}
+
+/* Everything that depends on the selected string. */
+static void draw_selection(int idx)
+{
+    const guitar_string_t *s = &amp;k_strings[idx];
+    char line[16];
+
+    fill_rect(0, 22, CONTENT_RIGHT, LCD_1IN14.HEIGHT, COL_BG);
+
+    /* Large note letter with its octave as a subscript. */
+    draw_char_scaled(NOTE_X, NOTE_Y, s-&gt;letter, &amp;Font24, BIG_SCALE, COL_TEXT, COL_BG);
+    Paint_DrawChar(NOTE_X + Font24.Width * BIG_SCALE + 2,
+                   NOTE_Y + Font24.Height * BIG_SCALE - Font24.Height,
+                   s-&gt;octave, &amp;Font24, COL_ACCENT, COL_BG);
+
+    /* Details on the right. */
+    snprintf(line, sizeof line, &quot;String %d&quot;, s-&gt;string_num);
+    Paint_DrawString_EN(INFO_X, 42, line, &amp;Font12, COL_TEXT, COL_BG);
+    Paint_DrawString_EN(INFO_X, 60, s-&gt;freq, &amp;Font12, COL_DIM, COL_BG);
+
+    /* Strip of all six strings, the selected one highlighted. */
+    for (int i = 0; i &lt; NUM_STRINGS; i++) {
+        UWORD x0 = STRIP_X0 + i * STRIP_PITCH;
+        UWORD x1 = x0 + STRIP_BOX_W;
+        bool sel = (i == idx);
+        UWORD fg = sel ? COL_BG : COL_TEXT;
+        UWORD bg = sel ? COL_ACCENT : COL_BG;
+
+        if (sel)
+            fill_rect(x0, STRIP_Y, x1, STRIP_Y + STRIP_H, COL_ACCENT);
+        else
+            Paint_DrawRectangle(x0, STRIP_Y, x1 - 1, STRIP_Y + STRIP_H - 1,
+                                COL_DIM, DOT_PIXEL_1X1, DRAW_FILL_EMPTY);
+
+        /* Letter (Font16, 11 px) + octave (Font8, 5 px), centred in the box. */
+        UWORD tx = x0 + (STRIP_BOX_W - (Font16.Width + Font8.Width)) / 2;
+        UWORD ty = STRIP_Y + (STRIP_H - Font16.Height) / 2;
+        Paint_DrawChar(tx, ty, k_strings[i].letter, &amp;Font16, fg, bg);
+        Paint_DrawChar(tx + Font16.Width, ty + Font16.Height - Font8.Height,
+                       k_strings[i].octave, &amp;Font8, fg, bg);
+    }
+
+    push_region(0, 22, CONTENT_RIGHT, LCD_1IN14.HEIGHT);
+}
+
+int LCD_1in14_init(void)
+{
+    DEV_Delay_ms(100);
+    printf(&quot;LCD_1in14_string_select\r\n&quot;);
+    if (DEV_Module_Init() != 0) {
+        return -1;
+    }
+    DEV_SET_PWM(50);
+
+    LCD_1IN14_Init(HORIZONTAL);
+    LCD_1IN14_Clear(COL_BG);
+
+    UDOUBLE image_size = LCD_1IN14_HEIGHT * LCD_1IN14_WIDTH * 2;
+    if ((s_image = (UWORD *)malloc(image_size)) == NULL) {
+        printf(&quot;Failed to allocate the image buffer\r\n&quot;);
+        return -1;
+    }
+    Paint_NewImage((UBYTE *)s_image, LCD_1IN14.WIDTH, LCD_1IN14.HEIGHT, 0, COL_BG);
+    Paint_SetScale(65);
+    Paint_SetRotate(ROTATE_0);
+    Paint_Clear(COL_BG);
+
+    SET_Infrared_PIN(KEY_A_PIN);
+    SET_Infrared_PIN(KEY_B_PIN);
+
+    
+
+    draw_header();
+    draw_arrow(true,  ARROW_UP_TOP, ARROW_UP_BOT, COL_TEXT);
+    draw_arrow(false, ARROW_DN_TOP, ARROW_DN_BOT, COL_TEXT);
+    draw_selection(idx);
+    LCD_1IN14_Display(s_image);
+
+    
+
+    /* Not reached. */
+    // free(s_image);
+    // s_image = NULL;
+    // DEV_Module_Exit();
+    return 0;
+}
+/* ===== END AI-GENERATED CODE ===== */
+int button_poll(void){
+   static bool a_was = false, b_was = false;
+
+    
+        bool a_now = (DEV_Digital_Read(KEY_A_PIN) == 0);   /* keys are active low */
+        bool b_now = (DEV_Digital_Read(KEY_B_PIN) == 0);
+
+        if (a_now != a_was) {
+            a_was = a_now;
+            draw_up_arrow(a_now);
+            if (a_now &amp;&amp; idx &lt; NUM_STRINGS - 1) {   /* A: up to the next higher string */
+                idx++;
+                draw_selection(idx);
+                printf(&quot;string -&gt; %c%c\r\n&quot;, k_strings[idx].letter, k_strings[idx].octave);
+                return idx;
+            }
+            
+            
+        }
+
+        if (b_now != b_was) {
+            b_was = b_now;
+            draw_down_arrow(b_now);
+            if (b_now &amp;&amp; idx &gt; 0) {                 /* B: down to the next lower string */
+                idx--;
+                draw_selection(idx);
+                printf(&quot;string -&gt; %c%c\r\n&quot;, k_strings[idx].letter, k_strings[idx].octave);
+                return idx;
+            }
+        
+        }
+        return -1;
+    }</code></pre>
+</details>
+<p>
+        The listing below is <strong>not part of the tuner</strong>. <code>fw_pulse_cal</code> is a separate bench program, built as its own firmware image and flashed onto the same hardware only to calibrate the motor. Used to calibrate string.
+</p>
+<details class="program-listing"><summary><code>test/fw/fw_pulse_cal/main.c</code></summary>
+<pre tabindex="0"><code>/* ===================== BEGIN AI-GENERATED CODE =====================
+ * Generated by Claude Code (Claude Opus 5.5), 2026-12-03, for the pegatonix team
+ * (open-loop motor pulse calibration). Reviewed by: ________
+ * =================================================================== */
+/*
+ * fw_pulse_cal -- standalone firmware: how far does a timed motor pulse move the pitch?
+ * Owner: P2 (motor), using P1&#39;s audio path.   Single core.
+ *
+ * Provenance: original work by the pegatonix team (AI-assisted). The SWIFT bank, DC
+ * removal and phase-advance frequency estimate follow test/swift_connect/swift_connect/
+ * main.c; the PWM setup follows Motor_Control/motor_control.c (V. Hunter Adams, ECE 4760
+ * PWM demo), at 20 kHz with the DRV8874 in PH/EN mode.
+ *
+ * The motor has no encoder (Pololu #1590), so the tuner needs, per string, the pitch
+ * change per millisecond of drive. This firmware measures it:
+ *   1. press t (tighten) or l (loosen): one timed pulse; a hardware alarm ends it
+ *   2. after the motor stops and TUNE_SETTLE_MS passes, it asks you to pluck
+ *   3. it detects the pluck and waits for the pitch to SETTLE: a plucked string starts
+ *      sharp and glides flat for a few seconds. It fits a line to the last 1 s of
+ *      phase-advance estimates every block; the first time |slope| &lt; the settle rate
+ *      (default 1 cent/s), the fitted line&#39;s value at the end of that window is the
+ *      reading -&gt; one CSV line (plus a readable line). The glide is roughly
+ *      exponential, so the error still to come is about slope x glide time constant:
+ *      in simulation (+15 cents gliding with tau 0.7-1.5 s, 0.5-2 cents of noise per
+ *      block) 1 c/s settled in ~2.5-3.5 s and read 0.3-2.8 cents sharp on average.
+ *      Fails after SETTLE_TIMEOUT_MS, or if the string dies first.
+ * Several pulses before one pluck are allowed; the CSV line covers all of them.
+ * Any motor movement cancels a measurement in progress (move, then listen).
+ *
+ * Serial keys over USB (no Enter needed; tools/pulse_cal.py sends them for you):
+ *   1..6  select string (1 = high E4 ... 6 = low E2); stops the motor, resets totals
+ *   t / l tighten / loosen pulse         m      measure only (no pulse)
+ *   + / - pulse length up / down         [ / ]  duty -10% / +10%
+ *   r     swap which PH level tightens   z      zero the net drive time
+ *   &lt; / &gt; settle rate stricter / looser  v      live pitch view (+ slope while settling)
+ *   x, space  STOP motor, cancel measurement
+ *   ?     help and the CSV header
+ *
+ * BENCH SAFETY (no hold-to-run key in this firmware; keep a hand on the USB cable or
+ * the motor supply):
+ *   - every pulse is &lt;= MOTOR_MAX_PULSE_MS and is ended by a hardware alarm
+ *   - tightening is refused when the last reading was &gt; +100 cents vs standard tuning,
+ *     or after UNMEASURED_TIGHTEN_MS of tightening without a valid reading
+ *   - DRV8874 nFAULT (GP6, pull-up) low stops the motor and blocks new pulses
+ * FIRST RUN: check direction with a short pulse (t at 20 ms) and watch the peg. If it
+ * loosens, press r (and later set MOTOR_TIGHTEN_DIR in config.h).
+ *
+ * CSV columns (lines start with &quot;CSV,&quot;):
+ *   idx, string (1-6), note, n_pulses, pulse_ms (0 if lengths differed), dir (T, L, -
+ *   or mixed), duty_pct, delta_ms (signed drive since the previous reading, tighten +),
+ *   net_ms (since string select or z), cents (vs standard tuning), cents_std (scatter
+ *   about the fitted line), n_blocks,
+ *   freq_hz, rms (ADC codes), dcents (change since the previous reading, nan if none),
+ *   reversal (1 if these pulses reversed direction vs the previous ones: backlash),
+ *   settle_ms (pluck to the end of the settled window), drift_cps (slope of the
+ *   settled window, cents/s; |drift| &lt; the settle rate by construction)
+ * (rate-based settling, 1 s window and the last two columns added 2026-12-04,
+ *  Claude Opus 5.5, at the team&#39;s request.)
+ */
+#include &lt;stdio.h&gt;
+#include &lt;math.h&gt;
+#include &lt;stdlib.h&gt;
+#include &quot;pico/stdlib.h&quot;
+#include &quot;pico/stdio_usb.h&quot;
+#include &quot;hardware/pwm.h&quot;
+#include &quot;hardware/clocks.h&quot;
+#include &quot;config.h&quot;
+#include &quot;board_pins.h&quot;
+#include &quot;audio/audio_adc.h&quot;
+#include &quot;audio/swift.h&quot;
+
+/* ---- SWIFT bank (same settings as fw_swift_connect) ---- */
+#define START_STRING_IDX   1         /* index into STANDARD_TUNING_MIDI: 1 = A2 (5th string) */
+#define BIN_CENTS          25.0f
+#define N_BINS             29        /* +/-350 cents */
+#define SLOW_CYCLES        20.0f
+#define FAST_FRACTION      0.25f
+#define DC_ALPHA           0.001f
+#define PI_F               3.14159265f
+#define TWO_PI_F           6.28318531f
+#define BLOCK_MS           (1000.0f * (float)AUDIO_BLOCK_LEN / (float)AUDIO_FS_HZ)   /* 32 ms */
+
+/* ---- Measurement ---- */
+#define MIN_RMS            8.0f      /* ADC codes; below this there is no usable signal. Check with v */
+#define ONSET_RATIO        2.0f      /* block RMS jump (x2 = +6 dB) that counts as a pluck */
+/* Pluck vs. voice/knock (added 2026-12-04, Claude Opus 5.5, after speech triggered it):
+ * the RMS jump only starts a CANDIDATE. During the attack skip it must prove tonal:
+ * from one slow time constant after the onset (the SWIFT output S - F only reaches ~50%
+ * by then; on the first block it is ~3% for E2) the in-band SWIFT peak must stay steady
+ * (jumps &gt; 1 bin at most MAX_BIN_JUMPS times) and strong (below HOLD_RATIO x the in-band
+ * background, learned while idle, at most MAX_WEAK_BLOCKS times), and end the skip above
+ * INBAND_RATIO x background. Speech wanders in pitch and pauses. */
+#define INBAND_RATIO       4.0f      /* +12 dB over the in-band background */
+#define HOLD_RATIO         2.0f
+#define CHECK_MIN_BLOCKS   3         /* never check before this many blocks */
+#define MAX_BIN_JUMPS      1
+#define MAX_WEAK_BLOCKS    1
+#define FLOOR_RISE         0.02f     /* background follows increases slowly ... */
+#define FLOOR_FALL         0.2f      /* ... and decreases quickly */
+#define WAIT_PLUCK_MS      15000u
+#define WIN_BLOCKS         32        /* settle window: 32 x 32 ms = 1 s. Shorter = noisier slope */
+#define WIN_MIN_GOOD       24        /* usable blocks needed in the window */
+#define SETTLE_TIMEOUT_MS  8000u     /* pluck -&gt; settled, or fail */
+#define DEAD_BLOCKS        16        /* this many low-level blocks in a row = string died */
+static const float settle_rates_cps[] = { 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 5.0f };
+#define N_SETTLE_RATES ((int)(sizeof settle_rates_cps / sizeof settle_rates_cps[0]))
+#define UNSTABLE_STD_CENTS 5.0f
+
+/* ---- Bench safety ---- */
+#define TIGHTEN_SHARP_LIMIT_CENTS  100.0f
+#define UNMEASURED_TIGHTEN_MS      2000
+
+static const uint16_t pulse_steps_ms[] = { 5, 10, 20, 50, 100, 200, 500, 1000 };
+#define N_PULSE_STEPS ((int)(sizeof pulse_steps_ms / sizeof pulse_steps_ms[0]))
+
+static const int tuning_midi[NUM_STRINGS] = STANDARD_TUNING_MIDI;
+static const char *const note_names[12] =
+    { &quot;C&quot;, &quot;C#&quot;, &quot;D&quot;, &quot;D#&quot;, &quot;E&quot;, &quot;F&quot;, &quot;F#&quot;, &quot;G&quot;, &quot;G#&quot;, &quot;A&quot;, &quot;A#&quot;, &quot;B&quot; };
+
+/* ---------------- Motor (DRV8874 PH/EN): timed pulses ---------------- */
+static uint16_t          pwm_wrap;
+static volatile bool     pulse_active = false;
+static volatile uint64_t last_stop_us = 0;
+static alarm_id_t        pulse_alarm;
+static bool              tighten_ph_high = (MOTOR_TIGHTEN_DIR &gt; 0);
+static int               pulse_step = 3;          /* 50 ms */
+static uint32_t          duty_pct = 80;
+
+static void motor_off(void) { pwm_set_gpio_level(PIN_MOTOR_EN_PWM, 0); }
+
+static void motor_init(void) {         /* H-bridge OFF before anything else */
+    gpio_init(PIN_MOTOR_EN_PWM);
+    gpio_set_dir(PIN_MOTOR_EN_PWM, GPIO_OUT);
+    gpio_put(PIN_MOTOR_EN_PWM, 0);
+    gpio_init(PIN_MOTOR_PH);
+    gpio_set_dir(PIN_MOTOR_PH, GPIO_OUT);
+    gpio_put(PIN_MOTOR_PH, 0);
+
+    uint slice = pwm_gpio_to_slice_num(PIN_MOTOR_EN_PWM);
+    pwm_wrap = (uint16_t)(clock_get_hz(clk_sys) / MOTOR_PWM_FREQ_HZ - 1u);  /* 7499 at 150 MHz */
+    pwm_config c = pwm_get_default_config();
+    pwm_config_set_clkdiv(&amp;c, 1.0f);
+    pwm_config_set_wrap(&amp;c, pwm_wrap);
+    pwm_init(slice, &amp;c, false);
+    pwm_set_gpio_level(PIN_MOTOR_EN_PWM, 0);
+    pwm_set_enabled(slice, true);
+    gpio_set_function(PIN_MOTOR_EN_PWM, GPIO_FUNC_PWM);
+
+    gpio_init(PIN_MOTOR_NFAULT);       /* open drain, active low */
+    gpio_set_dir(PIN_MOTOR_NFAULT, GPIO_IN);
+    gpio_pull_up(PIN_MOTOR_NFAULT);
+}
+
+static int64_t pulse_end_cb(alarm_id_t id, void *user) {   /* timer IRQ: no float */
+    (void)id; (void)user;
+    motor_off();
+    last_stop_us = time_us_64();
+    pulse_active = false;
+    return 0;                          /* one-shot */
+}
+
+static void motor_stop_now(void) {     /* unconditional, idempotent */
+    motor_off();
+    if (pulse_active) {
+        cancel_alarm(pulse_alarm);
+        last_stop_us = time_us_64();
+        pulse_active = false;
+    }
+}
+
+/* ---------------- Pitch (SWIFT bank + phase advance) ---------------- */
+static swift_bank_t bank;
+static float freqs[N_BINS];
+static float x[AUDIO_BLOCK_LEN];
+static float prev_phase[N_BINS];
+static bool  have_prev = false;
+static uint32_t last_seq = 0;
+static float f_target;
+static char  target_name[5];
+static int   string_idx;               /* 0 = low E ... 5 = high E */
+static int   min_attack_blocks;      /* attack + 2 slow-window time constants */
+static int   check_start_blocks;     /* tonal check starts after 1 slow time constant */
+
+static float wrap_pi(float a) { return a - TWO_PI_F * floorf((a + PI_F) / TWO_PI_F); }
+
+static void retune(int midi) {
+    const float fs = (float)AUDIO_FS_HZ;
+    f_target = A4_HZ * powf(2.0f, (float)(midi - 69) / 12.0f);
+    snprintf(target_name, sizeof target_name, &quot;%s%d&quot;, note_names[midi % 12], midi / 12 - 1);
+    for (int k = 0; k &lt; N_BINS; k++) {
+        float cents = (float)(k - (N_BINS - 1) / 2) * BIN_CENTS;
+        freqs[k] = f_target * powf(2.0f, cents / 1200.0f);
+    }
+    const float tau_slow = SLOW_CYCLES * fs / f_target;
+    swift_config(&amp;bank, fs, freqs, N_BINS, tau_slow, FAST_FRACTION * tau_slow);
+    swift_reset(&amp;bank);
+    have_prev = false;
+    /* skip the pluck transient plus two slow-window time constants */
+    const float attack_ms = (float)PITCH_ATTACK_SKIP_MS + 2.0f * 1000.0f * tau_slow / fs;
+    min_attack_blocks = (int)ceilf(attack_ms / BLOCK_MS);
+    check_start_blocks = (int)ceilf(1000.0f * tau_slow / fs / BLOCK_MS);
+    if (check_start_blocks &lt; CHECK_MIN_BLOCKS) check_start_blocks = CHECK_MIN_BLOCKS;
+}
+
+/* ---------------- Calibration bookkeeping ---------------- */
+typedef enum { M_IDLE, M_SETTLE, M_WAIT_PLUCK, M_ATTACK, M_EVAL } mstate_t;
+static mstate_t mstate = M_IDLE;
+static uint64_t wait_start_us;
+static int      skip_left;
+static float    mag_floor = -1.0f;     /* in-band background (SWIFT peak), learned while idle */
+static float    onset_floor;           /* background frozen at the onset */
+static int      attack_block, check_prev_bin, check_jumps, check_weak;
+static int      since_onset;           /* blocks since the pluck */
+static int      dead_run;              /* low-level blocks in a row */
+static int      rate_idx = 1;          /* 1 cent/s */
+static float    last_slope = NAN;      /* for the live view */
+
+typedef struct { float c, f, rms; bool ok; } win_entry_t;
+static win_entry_t win[WIN_BLOCKS];   /* ring buffer of per-block estimates */
+static int      win_head, win_fill;
+static bool     live_view = false;
+static int      live_div = 0;
+
+static int32_t  net_ms;                /* since string select or z */
+static int32_t  delta_ms;              /* since the previous valid reading */
+static int      n_pulses;              /* pulses since the previous valid reading */
+static int      group_dir;             /* +1 T, -1 L, 0 none, 2 mixed */
+static uint16_t group_pulse_ms;        /* 0 if lengths differed */
+static int      prev_move_dir;         /* direction of the last pulse before this group */
+static bool     reversal;
+static int32_t  tighten_since_valid;
+static bool     have_valid;
+static float    last_cents;
+static int      csv_idx = 0;
+
+static void print_csv_header(void) {
+    printf(&quot;CSV,idx,string,note,n_pulses,pulse_ms,dir,duty_pct,delta_ms,net_ms,cents,&quot;
+           &quot;cents_std,n_blocks,freq_hz,rms,dcents,reversal,settle_ms,drift_cps\n&quot;);
+}
+
+static void print_help(void) {
+    printf(&quot;\n== fw_pulse_cal: string %d (%s, %.2f Hz)  pulse %u ms  duty %lu%%  settle &lt; %.1f c/s&quot;
+           &quot;  tighten = PH %s\n&quot;,
+           NUM_STRINGS - string_idx, target_name, f_target, pulse_steps_ms[pulse_step],
+           (unsigned long)duty_pct, settle_rates_cps[rate_idx], tighten_ph_high ? &quot;high&quot; : &quot;low&quot;);
+    printf(&quot;== 1..6 string (1 = high E)  t/l tighten/loosen pulse  m measure only\n&quot;);
+    printf(&quot;== +/- pulse length  [/] duty  &lt;/&gt; settle rate  r swap tighten direction  z zero net time\n&quot;);
+    printf(&quot;== v live view  x or space STOP  ? help\n&quot;);
+    print_csv_header();
+}
+
+static void reset_group(void) {
+    delta_ms = 0; n_pulses = 0; group_dir = 0; group_pulse_ms = 0; reversal = false;
+}
+
+static void select_string(int idx) {
+    motor_stop_now();
+    string_idx = idx;
+    retune(tuning_midi[idx]);
+    net_ms = 0; tighten_since_valid = 0; have_valid = false;
+    prev_move_dir = 0;
+    reset_group();
+    mstate = M_IDLE;
+    printf(&quot;== string %d: %s (%.2f Hz). Press m to take a baseline reading.\n&quot;,
+           NUM_STRINGS - idx, target_name, f_target);
+}
+
+static void start_measure(void) {
+    mstate = M_SETTLE;                 /* waits for the motor to stop + settle */
+}
+
+static void start_pulse(int dir) {     /* dir +1 tighten, -1 loosen */
+    const uint16_t ms = pulse_steps_ms[pulse_step];
+    if (pulse_active) { printf(&quot;!! motor busy\n&quot;); return; }
+    if (!gpio_get(PIN_MOTOR_NFAULT)) { printf(&quot;!! DRV8874 nFAULT is low: no pulse\n&quot;); return; }
+    if (ms &gt; MOTOR_MAX_PULSE_MS) { printf(&quot;!! pulse longer than MOTOR_MAX_PULSE_MS\n&quot;); return; }
+    if (dir &gt; 0) {
+        if (have_valid &amp;&amp; last_cents &gt; TIGHTEN_SHARP_LIMIT_CENTS) {
+            printf(&quot;!! refused: last reading %+.0f cents vs standard. Loosen first.\n&quot;, last_cents);
+            return;
+        }
+        if (tighten_since_valid + (int32_t)ms &gt; UNMEASURED_TIGHTEN_MS) {
+            printf(&quot;!! refused: %ld ms of tightening since the last valid reading. Press m.\n&quot;,
+                   (long)tighten_since_valid);
+            return;
+        }
+    }
+    const bool ph = (dir &gt; 0) ? tighten_ph_high : !tighten_ph_high;
+    gpio_put(PIN_MOTOR_PH, ph);
+    pulse_active = true;
+    pulse_alarm = add_alarm_in_us((uint64_t)ms * 1000u, pulse_end_cb, NULL, true);
+    if (pulse_alarm &lt;= 0) {            /* no alarm -&gt; never start the motor */
+        pulse_active = false;
+        printf(&quot;!! could not schedule the pulse end\n&quot;);
+        return;
+    }
+    pwm_set_gpio_level(PIN_MOTOR_EN_PWM, (uint16_t)(duty_pct * (pwm_wrap + 1u) / 100u));
+
+    /* bookkeeping for the next CSV line */
+    if (n_pulses == 0) {
+        reversal = (prev_move_dir != 0 &amp;&amp; prev_move_dir != dir);
+        group_dir = dir;
+        group_pulse_ms = ms;
+    } else {
+        if (group_dir != dir) group_dir = 2;
+        if (group_pulse_ms != ms) group_pulse_ms = 0;
+    }
+    n_pulses++;
+    prev_move_dir = dir;
+    delta_ms += dir * (int32_t)ms;
+    net_ms   += dir * (int32_t)ms;
+    if (dir &gt; 0) tighten_since_valid += ms;
+
+    printf(&quot;-&gt; %s %u ms at %lu%%  (net %+ld ms)\n&quot;, dir &gt; 0 ? &quot;tighten&quot; : &quot;loosen&quot;, ms,
+           (unsigned long)duty_pct, (long)net_ms);
+    start_measure();                   /* cancels any measurement in progress */
+}
+
+static void report(float mean, float sd, int n_good, float f_mean, float rms_mean,
+                   float drift, int settle_ms) {
+    const float dcents = have_valid ? mean - last_cents : NAN;
+    const char *dir_s = group_dir &gt; 1 ? &quot;mixed&quot; : group_dir &gt; 0 ? &quot;T&quot; : group_dir &lt; 0 ? &quot;L&quot; : &quot;-&quot;;
+
+    csv_idx++;
+    printf(&quot;CSV,%d,%d,%s,%d,%u,%s,%lu,%ld,%ld,%.2f,%.2f,%d,%.3f,%.1f,%.2f,%d,%d,%.2f\n&quot;,
+           csv_idx, NUM_STRINGS - string_idx, target_name, n_pulses, group_pulse_ms, dir_s,
+           (unsigned long)duty_pct, (long)delta_ms, (long)net_ms, mean, sd, n_good,
+           f_mean, rms_mean, dcents, reversal ? 1 : 0, settle_ms, drift);
+    printf(&quot;   %s %+.1f cents (std %.1f, settled after %.1f s, drift %+.1f c/s)%s&quot;, target_name,
+           mean, sd, settle_ms / 1000.0f, drift, sd &gt; UNSTABLE_STD_CENTS ? &quot;  UNSTABLE&quot; : &quot;&quot;);
+    if (have_valid &amp;&amp; delta_ms != 0)
+        printf(&quot;   moved %+.1f cents in %+ld ms = %.3f cents/ms%s\n&quot;, dcents, (long)delta_ms,
+               dcents / (float)delta_ms, reversal ? &quot;  (after reversal)&quot; : &quot;&quot;);
+    else
+        printf(&quot;\n&quot;);
+
+    have_valid = true;
+    last_cents = mean;
+    tighten_since_valid = 0;
+    reset_group();
+}
+
+/* Push this block&#39;s estimate into the 1 s window; once full, fit cents = a + b t over
+ * the usable blocks. Settled when |b| &lt; the settle rate -&gt; report the window&#39;s mean.
+ * Returns true when the measurement is finished (reported or failed). */
+static bool settle_step(bool ok, float cents, float f, float rms) {
+    win[win_head] = (win_entry_t){ cents, f, rms, ok };
+    win_head = (win_head + 1) % WIN_BLOCKS;
+    if (win_fill &lt; WIN_BLOCKS) win_fill++;
+    dead_run = (rms &lt; MIN_RMS) ? dead_run + 1 : 0;
+    const int settle_ms = (int)((float)since_onset * BLOCK_MS);
+
+    if (dead_run &gt;= DEAD_BLOCKS) {
+        printf(&quot;!! the string died before settling (%.1f s). Pluck harder, then press m.\n&quot;,
+               settle_ms / 1000.0f);
+        return true;                   /* keep the pulse group for the next reading */
+    }
+    if (win_fill == WIN_BLOCKS) {
+        int   n = 0;
+        float st = 0, stt = 0, sc = 0, scc = 0, stc = 0, sf = 0, sr = 0;
+        for (int j = 0; j &lt; WIN_BLOCKS; j++) {            /* oldest first */
+            const win_entry_t *e = &amp;win[(win_head + j) % WIN_BLOCKS];
+            if (!e-&gt;ok) continue;
+            const float t = (float)j * BLOCK_MS / 1000.0f;
+            n++; st += t; stt += t * t; sc += e-&gt;c; scc += e-&gt;c * e-&gt;c; stc += t * e-&gt;c;
+            sf += e-&gt;f; sr += e-&gt;rms;
+        }
+        if (n &gt;= WIN_MIN_GOOD) {
+            const float fn = (float)n;
+            const float den = fn * stt - st * st;
+            const float slope = den &gt; 0.0f ? (fn * stc - st * sc) / den : 0.0f;
+            last_slope = slope;
+            if (fabsf(slope) &lt; settle_rates_cps[rate_idx]) {
+                /* Report the fitted line at the newest block, not the window mean: the
+                 * mean sits 0.5 s back, while the pitch was still a little sharp
+                 * (a simulated glide gave ~0.4 cents less error this way). The std is
+                 * the scatter about the line, i.e. noise, not glide. */
+                const float mean = sc / fn, mt = st / fn;
+                const float var_c = scc / fn - mean * mean, var_t = stt / fn - mt * mt;
+                const float var_res = var_c - slope * slope * var_t;
+                const float t_end = (float)(WIN_BLOCKS - 1) * BLOCK_MS / 1000.0f;
+                const float end = mean + slope * (t_end - mt);
+                report(end, sqrtf(var_res &gt; 0.0f ? var_res : 0.0f), n, sf / fn, sr / fn,
+                       slope, settle_ms);
+                return true;
+            }
+        }
+    }
+    if ((uint32_t)settle_ms &gt; SETTLE_TIMEOUT_MS) {
+        printf(&quot;!! not settled below %.1f c/s within %.0f s (last slope %+.1f c/s). &quot;
+               &quot;Press &gt; to loosen the rate, or m to retry.\n&quot;, settle_rates_cps[rate_idx],
+               SETTLE_TIMEOUT_MS / 1000.0f, last_slope);
+        return true;
+    }
+    return false;
+}
+
+static void process_block(const audio_block_t *blk) {
+    static float dc = 0.0f, prev_rms = 0.0f;
+    static bool  first = true;
+
+    /* raw codes -&gt; DC-removed floats; block RMS for onset detection */
+    if (first) { dc = (float)blk-&gt;samples[0]; first = false; }
+    float ss = 0.0f;
+    for (uint32_t i = 0; i &lt; AUDIO_BLOCK_LEN; i++) {
+        float s = (float)blk-&gt;samples[i];
+        dc += DC_ALPHA * (s - dc);
+        x[i] = s - dc;
+        ss += x[i] * x[i];
+    }
+    const float rms = sqrtf(ss / (float)AUDIO_BLOCK_LEN);
+
+    swift_process(&amp;bank, x, AUDIO_BLOCK_LEN);
+    float phase[N_BINS];
+    int   peak = 0;
+    float peak_mag = 0.0f;
+    for (int k = 0; k &lt; N_BINS; k++) {
+        float re, im;
+        swift_bin_value(&amp;bank, k, &amp;re, &amp;im);
+        float mag = swift_mag_approx(re, im);
+        phase[k] = atan2f(im, re);
+        if (mag &gt; peak_mag) { peak_mag = mag; peak = k; }
+    }
+
+    /* phase advance over one block -&gt; frequency; invalid at the bank edges */
+    bool  est_ok = false;
+    float f_est = 0.0f, cents = 0.0f;
+    if (have_prev &amp;&amp; blk-&gt;seq == last_seq + 1u) {
+        const float fs = (float)AUDIO_FS_HZ, D = (float)AUDIO_BLOCK_LEN;
+        float dphi = wrap_pi(phase[peak] - prev_phase[peak] - TWO_PI_F * freqs[peak] * D / fs);
+        f_est = freqs[peak] + dphi * fs / (TWO_PI_F * D);
+        cents = 1200.0f * log2f(f_est / f_target);
+        est_ok = (peak &gt; 0 &amp;&amp; peak &lt; N_BINS - 1);
+    }
+    for (int k = 0; k &lt; N_BINS; k++) prev_phase[k] = phase[k];
+    last_seq  = blk-&gt;seq;
+    have_prev = true;
+
+    if (live_view &amp;&amp; ++live_div &gt;= 3) {        /* ~10 lines/s */
+        live_div = 0;
+        printf(&quot;live %s rms %6.1f  bin %2d  mag %8.1f (x%.1f bg)  %s %+7.1f cents  overruns %lu&quot;,
+               target_name, rms, peak, peak_mag, mag_floor &gt; 0.0f ? peak_mag / mag_floor : 0.0f,
+               est_ok ? &quot;ok &quot; : &quot;-- &quot;, cents, (unsigned long)audio_overrun_count());
+        if (mstate == M_EVAL &amp;&amp; !isnan(last_slope)) printf(&quot;  slope %+.1f c/s&quot;, last_slope);
+        printf(&quot;\n&quot;);
+    }
+
+    /* Pluck candidate: broadband RMS jump (confirmed or rejected during M_ATTACK). The
+     * in-band background is updated only while not measuring, and not on this block. */
+    const bool onset = rms &gt; MIN_RMS &amp;&amp; rms &gt; ONSET_RATIO * prev_rms &amp;&amp; mag_floor &gt; 0.0f;
+    if (mag_floor &lt; 0.0f) {
+        mag_floor = peak_mag;
+    } else if ((mstate == M_IDLE || mstate == M_SETTLE || mstate == M_WAIT_PLUCK) &amp;&amp; !onset) {
+        mag_floor += (peak_mag &gt; mag_floor ? FLOOR_RISE : FLOOR_FALL) * (peak_mag - mag_floor);
+        if (mag_floor &lt; 1e-3f) mag_floor = 1e-3f;
+    }
+
+    const uint64_t now = blk-&gt;t_end_us;
+    switch (mstate) {
+    case M_SETTLE:
+        if (!pulse_active &amp;&amp; now &gt; last_stop_us + (uint64_t)TUNE_SETTLE_MS * 1000u) {
+            printf(&quot;&gt;&gt; pluck the string now\n&quot;);
+            wait_start_us = now;
+            mstate = M_WAIT_PLUCK;
+        }
+        break;
+    case M_WAIT_PLUCK:
+        if (onset) {
+            skip_left = min_attack_blocks;
+            since_onset = 0;
+            onset_floor = mag_floor;
+            attack_block = 0; check_prev_bin = -1; check_jumps = 0; check_weak = 0;
+            mstate = M_ATTACK;
+        } else if (now - wait_start_us &gt; (uint64_t)WAIT_PLUCK_MS * 1000u) {
+            printf(&quot;!! no pluck detected. Press m to try again (check the level with v).\n&quot;);
+            mstate = M_IDLE;
+        }
+        break;
+    case M_ATTACK:                     /* skip the transient + 2 SWIFT time constants */
+        since_onset++;
+        if (++attack_block &gt; check_start_blocks) {    /* tonal check: steady and strong */
+            if (check_prev_bin &gt;= 0 &amp;&amp; abs(peak - check_prev_bin) &gt; 1) check_jumps++;
+            check_prev_bin = peak;
+            if (peak_mag &lt; HOLD_RATIO * onset_floor) check_weak++;
+            if (check_jumps &gt; MAX_BIN_JUMPS || check_weak &gt; MAX_WEAK_BLOCKS) {
+                printf(&quot;   ignored a non-tonal sound (voice? knock?): still waiting for a pluck\n&quot;);
+                wait_start_us = now;
+                mstate = M_WAIT_PLUCK;
+                break;
+            }
+        }
+        if (skip_left == 1) {
+            if (peak_mag &lt; INBAND_RATIO * onset_floor) {
+                printf(&quot;   ignored a sound that is not this string (x%.1f in band, need x%.0f): &quot;
+                       &quot;still waiting for a pluck\n&quot;, peak_mag / onset_floor, INBAND_RATIO);
+                wait_start_us = now;
+                mstate = M_WAIT_PLUCK;
+                break;
+            }
+            printf(&quot;   pluck detected; waiting for the pitch to settle (&lt; %.1f c/s)\n&quot;,
+                   settle_rates_cps[rate_idx]);
+        }
+        if (--skip_left &lt;= 0) {
+            win_head = 0; win_fill = 0; dead_run = 0; last_slope = NAN;
+            mstate = M_EVAL;
+        }
+        break;
+    case M_EVAL:
+        since_onset++;
+        if (settle_step(est_ok &amp;&amp; rms &gt; MIN_RMS, cents, f_est, rms)) mstate = M_IDLE;
+        break;
+    default:
+        break;
+    }
+    prev_rms = rms;
+}
+
+static void poll_keys(void) {
+    int c = getchar_timeout_us(0);
+    if (c == PICO_ERROR_TIMEOUT) return;
+    switch (c) {
+    case &#39;x&#39;: case &#39; &#39;:
+        motor_stop_now(); mstate = M_IDLE; printf(&quot;== STOP\n&quot;); break;
+    case &#39;t&#39;: start_pulse(+1); break;
+    case &#39;l&#39;: start_pulse(-1); break;
+    case &#39;m&#39;: start_measure(); break;
+    case &#39;+&#39;: case &#39;=&#39;:
+        if (pulse_step &lt; N_PULSE_STEPS - 1) pulse_step++;
+        printf(&quot;== pulse %u ms\n&quot;, pulse_steps_ms[pulse_step]); break;
+    case &#39;-&#39;: case &#39;_&#39;:
+        if (pulse_step &gt; 0) pulse_step--;
+        printf(&quot;== pulse %u ms\n&quot;, pulse_steps_ms[pulse_step]); break;
+    case &#39;[&#39;: if (duty_pct &gt; 10) duty_pct -= 10; printf(&quot;== duty %lu%%\n&quot;, (unsigned long)duty_pct); break;
+    case &#39;]&#39;: if (duty_pct &lt; 100) duty_pct += 10; printf(&quot;== duty %lu%%\n&quot;, (unsigned long)duty_pct); break;
+    case &#39;r&#39;:
+        motor_stop_now();
+        tighten_ph_high = !tighten_ph_high;
+        prev_move_dir = 0;
+        printf(&quot;== tighten = PH %s\n&quot;, tighten_ph_high ? &quot;high&quot; : &quot;low&quot;); break;
+    case &#39;&lt;&#39;: case &#39;,&#39;:
+        if (rate_idx &gt; 0) rate_idx--;
+        printf(&quot;== settle rate &lt; %.1f c/s\n&quot;, settle_rates_cps[rate_idx]); break;
+    case &#39;&gt;&#39;: case &#39;.&#39;:
+        if (rate_idx &lt; N_SETTLE_RATES - 1) rate_idx++;
+        printf(&quot;== settle rate &lt; %.1f c/s\n&quot;, settle_rates_cps[rate_idx]); break;
+    case &#39;z&#39;: net_ms = 0; printf(&quot;== net drive time zeroed\n&quot;); break;
+    case &#39;v&#39;: live_view = !live_view; break;
+    case &#39;?&#39;: print_help(); break;
+    default:
+        if (c &gt;= &#39;1&#39; &amp;&amp; c &lt;= &#39;6&#39;) select_string(NUM_STRINGS - (c - &#39;0&#39;));
+        break;
+    }
+}
+
+int main(void) {
+    motor_init();                      /* motor off first */
+    stdio_init_all();
+    absolute_time_t t0 = make_timeout_time_ms(5000);
+    while (!stdio_usb_connected() &amp;&amp; !time_reached(t0)) sleep_ms(10);
+
+    select_string(START_STRING_IDX);
+    audio_init();                      /* single core: the DMA IRQ lands on core 0 */
+    audio_start();
+    print_help();
+
+    while (true) {
+        poll_keys();
+        if (pulse_active &amp;&amp; !gpio_get(PIN_MOTOR_NFAULT)) {
+            motor_stop_now();
+            mstate = M_IDLE;
+            printf(&quot;!! DRV8874 nFAULT went low: motor stopped\n&quot;);
+        }
+        audio_block_t blk;
+        if (audio_get_block(&amp;blk)) process_block(&amp;blk);
+        else tight_loop_contents();
+    }
+}
+/* ====================== END AI-GENERATED CODE ====================== */
+</code></pre>
+</details>
+</div>
+</div>
+</div>
+<div class="cell border-box-sizing text_cell rendered" id="cell-id=6a380f6e"><div class="prompt input_prompt">
+</div><div class="inner_cell">
+<div class="text_cell_render border-box-sizing rendered_html">
+<hr/>
+<h2 id="Appendix-C-(schematics)">Appendix C (schematics and CAD)<a class="anchor-link" href="#Appendix-C-(schematics)">&para;</a></h2>
+<h3 id="Analog-input">Analog input circuit<a class="anchor-link" href="#Analog-input">&para;</a></h3>
+<p>Our input circuit adapts the analog front end from <a href="#Input-source">Guyrandy Jean-Gilles’s schematic</a> to condition the guitar pickup signal for the Pico 2.</p>
+<figure class="project-figure">
+  <div class="figure-images">
+    <a href="schematics/guitar_input_circuit.png"><img loading="lazy" src="schematics/guitar_input_circuit.png" width="1416" height="750" alt="Analog input circuit"/></a>
+  </div>
+  <figcaption>Analog input circuit. Takes in an unconditioned 1/4" input, uses a potentiometer for adjustable gain, and produces a biased output at 1.65V and max range is 0-3.3V, feeding into Pico ADC.</figcaption>
+</figure>
+<!-- BEGIN AI-GENERATED CONTENT (Codex, GPT-6, 2026-12-16). Reviewed by: ________ -->
+<h3 id="Pico-motor-controls">Pico 2, motor and control wiring<a class="anchor-link" href="#Pico-motor-controls">&para;</a></h3>
+<figure class="project-figure">
+  <div class="figure-images">
+    <a href="schematics/pico_motor_controls.svg"><img class="pico-wiring" loading="lazy" src="schematics/pico_motor_controls.svg" alt="Pico 2 wiring for the Waveshare LCD and switches, conditioned guitar audio on GP26, and the DRV8874 on GP4 and GP5. The USB-powered Pico and separate 6 V motor supply share ground. The design routes FLT to GP6. The demo omitted this jumper."/></a>
+  </div>
+  <figcaption>Pico 2 controls the DRV8874 motor driver using a 20 kHz PWM signal and directional control signal. Motor is powered via an external 6 V power supply. FLT was not wired up in the demo build.</figcaption>
+</figure>
+<!-- END AI-GENERATED CONTENT -->
+<h3 id="Hex-adapter">Hex adapter<a class="anchor-link" href="#Hex-adapter">&para;</a></h3>
+<p>We used <a href="https://www.autodesk.com/products/fusion-360/overview">Autodesk Fusion</a> to adapt the <a href="#Hub-model">Pololu #1997 hub model</a> and export the assembly as an STL file. One end mates with the motor hub and the other accepts the hex shank of the <a href="#Peg-winder">MusicNomad GRIP Bit</a>.</p>
+<figure class="project-figure">
+  <div class="figure-images">
+    <a href="figures/hex_adapter.png"><img loading="lazy" src="figures/hex_adapter.png" width="1560" height="640" alt="Two views of the blue adapter and gray hub, showing the hex socket on the left and the shaft bore and four mounting holes on the right."/></a>
+  </div>
+  <figcaption>The hex socket (left) holds the winder. The mounting hub (right) fits the motor shaft.</figcaption>
+</figure>
+<p><a href="cad/hex_adapter.stl" download>Download the hex adapter and hub model (STL, 355 KB)</a>. The file contains both the adapter (blue) and the hub (gray) as separate bodies.</p>
+</div>
+</div>
+</div>
+<div class="cell border-box-sizing text_cell rendered" id="cell-id=ea9b7f44"><div class="prompt input_prompt">
+</div><div class="inner_cell">
+<div class="text_cell_render border-box-sizing rendered_html">
+<hr/>
+<h2 id="Appendix-D-(team-contributions)">Appendix D (team contributions)<a class="anchor-link" href="#Appendix-D-(team-contributions)">&para;</a></h2>
+<h3>Andrew Lin (ahl92)</h3>
+<p>
+        Andrew worked on the initial proposal and high-level design of the project, including what motor to use and design decisions for the audio input. He also worked on the CAD to create a coupler between the motor shaft and the hex bit of the peg winder. He worked on the initial calibration test suite, initial audio test suite, and developing the skeleton of the code. Lastly, he worked with Aaron to collect test data and analyze results regarding the SWIFT vs. FFT characterization.
+</p>
+<h3>Aaron Goldgewert (ajg332)</h3>
+    <ul>
+        <li>
+            Worked on SWIFT implementation, adaptation from Bruce's demo code.
+        </li>
+        <li>
+            Created code for screen and buttons, wired screen.
+        </li>
+        <li>
+            Contributed equally to lab report.
+        </li>
+    </ul>
+<h3>Neanth Suresh (ns976)</h3>
+    <ul>
+        <li>Built and tested the guitar input circuit.</li>
+        <li>Helped Aaron start the LCD screen hardware.</li>
+        <li>Worked with Andrew to create the string calibration curves.</li>
+        <li>Rewrote the tuner with an FFT front end to compare SWIFT and FFT.</li>
+        <li>Contributed to the lab report.</li>
+    </ul>
+</div>
+</div>
+</div>
+<div class="cell border-box-sizing text_cell rendered" id="cell-id=6df6b260"><div class="prompt input_prompt">
+</div><div class="inner_cell">
+<div class="text_cell_render border-box-sizing rendered_html">
+<hr/>
+<h2 id="References">References<a class="anchor-link" href="#References">&para;</a></h2>
+<h3 id="SWIFT-sources">Pitch detection and tuning<a class="anchor-link" href="#SWIFT-sources">&para;</a></h3>
+<ul>
+  <li>Bruce Land and V. Hunter Adams, Cornell ECE 4760. We adapted the <a href="https://people.ece.cornell.edu/land/courses/ece4760/RP2350/SWIFT/index_swift.html">RP2350 SWIFT implementation</a> to track the selected string’s frequency.</li>
+  <li>L. L. Grado, M. D. Johnson and T. I. Netoff. <a href="https://doi.org/10.1109/MSP.2017.2718039">The Sliding Windowed Infinite Fourier Transform</a>. <em>IEEE Signal Processing Magazine</em> 34(5), 183–188 (2017).</li>
+  <li>We estimated each bin’s magnitude with the <a href="https://en.wikipedia.org/wiki/Alpha_max_plus_beta_min_algorithm">alpha max plus beta min algorithm</a> used in the Cornell demo.</li>
+  <li id="Pitch-standard"><a href="https://www.iso.org/standard/3601.html">ISO 16:1975, Standard tuning frequency</a>, defines our reference pitch of A4 = 440 Hz.</li>
+  <li>University of New South Wales. <a href="https://newt.phys.unsw.edu.au/jw/strings.html">Strings, standing waves and harmonics</a>.</li>
+  <li id="Tuning-reference"><a href="https://www.tonalenergy.com/">TonalEnergy Tuner &amp; Metronome</a> provided the independent readings shown in <a href="#Tuning-results">Tuning results</a>.</li>
+  <li id="Roadie-3">Roadie Music. <a href="https://www.roadiemusic.com/roadie3">Roadie 3 automatic guitar tuner</a>.</li>
+  <li id="Tuning-patent">Carroll R. St. Denis. <a href="https://patents.google.com/patent/US4889029A/en">Tuning apparatus for stringed instruments</a>. U.S. Patent 4,889,029.</li>
+  <li>Fender’s <a href="https://www.fender.com/articles/setup/get-flat-to-get-sharp">Get Flat to Get Sharp</a> informed an early tuning strategy. The final controller approaches the target from either direction.</li>
+</ul>
+<h3 id="Circuit-sources">Analog input circuit<a class="anchor-link" href="#Circuit-sources">&para;</a></h3>
+<ul>
+  <li id="Input-source">Guyrandy Jean-Gilles, <a href="https://gitlab.com/guyjeangilles/automatic-guitar-tuner/">Automatic Guitar Tuner</a> (2021). We adapted the analog input stage of his <a href="https://gitlab.com/guyjeangilles/automatic-guitar-tuner/-/blob/master/schematic.pdf">schematic</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) for Pegatonix.</li>
+  <li>Raspberry Pi’s article <a href="https://www.raspberrypi.com/news/automatically-tune-your-guitar-with-raspberry-pi-pico/">Automatically tune your guitar with Raspberry Pi Pico</a> (2021) describes Jean-Gilles’s project and links to his repository.</li>
+  <li>James Karki, Texas Instruments. <a href="https://www.ti.com/lit/an/sloa033a/sloa033a.pdf">Signal Conditioning Piezoelectric Sensors</a> (SLOA033A). We consulted this report for the contact sensor considered in our proposal.</li>
+</ul>
+<h3 id="Firmware-sources">Firmware and hardware documentation<a class="anchor-link" href="#Firmware-sources">&para;</a></h3>
+<ul>
+  <li>Raspberry Pi. The <a href="https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf">RP2350 datasheet</a> and <a href="https://www.raspberrypi.com/documentation/pico-sdk/hardware.html">Pico C/C++ SDK hardware APIs</a> describe the ADC and chained DMA channels we used to capture audio.</li>
+  <li id="PWM-source">V. Hunter Adams, Cornell ECE 4760. We adapted the <a href="https://github.com/vha3/Hunter-Adams-RP2040-Demos/blob/master/PWM/PWM_Demo/pwm-demo.c">PWM demo</a> for motor control. The <a href="https://www.ti.com/lit/ds/symlink/drv8874.pdf">Texas Instruments DRV8874 datasheet</a> describes the driver’s PH/EN interface.</li>
+  <li id="LCD-source">Waveshare. We adapted <a href="https://www.waveshare.com/wiki/Pico-LCD-1.14">the Pico-LCD-1.14 example</a> (<code>LCD_1in14_test.c</code>) for string selection and the tuning display.</li>
+</ul>
+<h3 id="Parts">Parts and vendor links<a class="anchor-link" href="#Parts">&para;</a></h3>
+<ul>
+  <li><strong>Controller and display.</strong> <a href="https://www.raspberrypi.com/products/raspberry-pi-pico-2/">Raspberry Pi Pico 2</a> and <a href="#LCD-source">Waveshare Pico-LCD-1.14</a>.</li>
+  <li><strong>Motor and driver.</strong> <a href="https://www.pololu.com/product/1590">Pololu #1590, 378:1 low-power 6 V gearmotor</a> and <a href="https://www.pololu.com/product/4035">Pololu #4035, DRV8874 carrier</a>.</li>
+  <li id="Hub-model"><strong>Motor hub.</strong> <a href="https://www.pololu.com/product/1997">Pololu #1997, 4 mm aluminum mounting hub with M3 holes</a>. Pololu’s <a href="https://www.pololu.com/product/1997/resources">drawing and 3D model</a> provided the mounting geometry for our <a href="#Hex-adapter">hex adapter</a>.</li>
+  <li id="Peg-winder"><strong>Peg winder.</strong> <a href="https://musicnomadcare.com/shop/string-changing-tools/grip-bit-peg-winder-attachment/">MusicNomad GRIP Bit MN220</a> (<a href="https://www.amazon.com/dp/B01M68GLAB">Amazon listing</a>).</li>
+  <li id="Audio-cables"><strong>Audio cables.</strong> <a href="https://www.sweetwater.com/store/detail/BP10--pro-co-bp-10-excellines-balanced-patch-cable-10-foot">Pro Co 10-foot ¼-inch TRS cables</a> from Sweetwater.</li>
+  <li><strong>Jack proposed for the build.</strong> <a href="https://www.digikey.com/short/v334pr5z">¼-inch jack</a> from DigiKey.</li>
+</ul>
+</div>
+</div>
+</div>
+</div>
+</div>
+</main>
+</body>
+</html>
