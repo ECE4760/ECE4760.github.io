@@ -1,0 +1,47 @@
+# == DO NOT EDIT THE FOLLOWING LINES for the Raspberry Pi Pico VS Code Extension to work ==
+if(WIN32)
+    set(USERHOME $ENV{USERPROFILE})
+else()
+    set(USERHOME $ENV{HOME})
+endif()
+set(sdkVersion 2.3.1)
+set(toolchainVersion 15_2_Rel1)
+set(picotoolVersion 2.3.1)
+set(picoVscode ${USERHOME}/.pico-sdk/cmake/pico-vscode.cmake)
+if (EXISTS ${picoVscode})
+    include(${picoVscode})
+endif()
+# ====================================================================================
+cmake_minimum_required(VERSION 3.13)
+set(PICO_BOARD pico_w CACHE STRING "Board type")
+include(pico_sdk_import.cmake)
+project(PicoSports C CXX ASM)
+pico_sdk_init()
+
+option(SPORTS_BUILD_DEMOS "Enable the wired and sensor demo targets" OFF)
+include(cmake/sources.cmake)
+include(cmake/firmware.cmake)
+
+if(PICO_BOARD STREQUAL "pico_w")
+    add_executable(SPORTS_CONTROLLER src/controller/main.c src/wireless/radio.c
+        src/wireless/wire.c src/games/bowling/classifier.c ${SPORTS_IMU_SOURCES})
+    add_executable(SPORTS_GROUND src/app/main.c src/wireless/ground_link.c
+        src/wireless/radio.c src/wireless/wire.c ${SPORTS_APP_SOURCES}
+        ${SPORTS_MODEL_SOURCES} ${SPORTS_VIEW_SOURCES} ${SPORTS_VGA_SOURCE})
+    configure_file(src/drivers/audio/assets.S.in ${CMAKE_CURRENT_BINARY_DIR}/audio_assets.S @ONLY)
+    target_sources(SPORTS_GROUND PRIVATE src/drivers/audio/audio.c src/drivers/audio/events.c ${CMAKE_CURRENT_BINARY_DIR}/audio_assets.S)
+    set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/audio_assets.S PROPERTIES OBJECT_DEPENDS "${PROJECT_SOURCE_DIR}/assets/audio/theme.adpcm;${PROJECT_SOURCE_DIR}/assets/audio/pins.adpcm;${PROJECT_SOURCE_DIR}/assets/audio/strike.adpcm;${PROJECT_SOURCE_DIR}/assets/audio/basketball_rim.adpcm;${PROJECT_SOURCE_DIR}/assets/audio/basketball_swish.adpcm;${PROJECT_SOURCE_DIR}/assets/audio/cup_pong_success.adpcm;${PROJECT_SOURCE_DIR}/assets/audio/yeet.adpcm")
+    target_link_libraries(SPORTS_GROUND hardware_spi hardware_timer hardware_irq)
+    target_compile_definitions(SPORTS_GROUND PRIVATE SPORTS_SINGLE_BUFFER=1)
+    foreach(target SPORTS_CONTROLLER SPORTS_GROUND)
+        sports_configure_target(${target})
+        target_link_libraries(${target} pico_cyw43_arch_lwip_poll pico_rand)
+    endforeach()
+    sports_add_vga(SPORTS_GROUND)
+elseif(NOT SPORTS_BUILD_DEMOS)
+    message(FATAL_ERROR "The game uses pico_w. For wired demos set SPORTS_BUILD_DEMOS=ON.")
+endif()
+
+if(SPORTS_BUILD_DEMOS)
+    add_subdirectory(demos)
+endif()

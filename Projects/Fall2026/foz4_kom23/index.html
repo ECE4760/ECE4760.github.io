@@ -1,0 +1,743 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Julia Set Generator | Cornell ECE 4760</title>
+  <style>
+    body {
+      max-width: 48rem;
+      margin: 0 auto;
+      padding: 0 1.3rem 3rem;
+      color: #263343;
+      font: 1.0625rem/1.7 system-ui, sans-serif;
+    }
+    header { text-align: center; padding: 3rem 0 1.8rem; }
+    .course {
+      margin: 0;
+      color: #a51c30;
+      font-size: .8rem;
+      font-weight: 650;
+      letter-spacing: .1em;
+      text-transform: uppercase;
+    }
+    h1, h2 { color: #152641; font-family: Georgia, serif; line-height: 1.15; }
+    h1 { font-size: clamp(2.25rem, 6vw, 3.5rem); letter-spacing: -.035em; margin: .6rem 0; }
+    h2 { font-size: 1.85rem; margin: 2.3rem 0 .8rem; }
+    h3 { font-size: 1.13rem; line-height: 1.35; margin: 1.65rem 0 .55rem; color: #152641; }
+    p { margin: 0 0 1rem; }
+    .authors { display: flex; flex-wrap: wrap; justify-content: center; gap: .15rem 1.4rem; margin: 0; }
+    .authors, nav { font-size: .95rem; }
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: .4rem .75rem;
+      padding: .85rem 0;
+      border-block: 1px solid #d6dce4;
+    }
+    a { color: #933047; text-underline-offset: .18em; }
+    nav a { font-weight: 550; text-decoration: none; }
+    a:hover, a:focus-visible { text-decoration: underline; }
+    section, li[id] { scroll-margin-top: 1.5rem; }
+    section + section { border-top: 1px solid #d6dce4; margin-top: 2.25rem; }
+    section + section h2 { margin-top: 1.7rem; }
+    code { font-size: .92em; overflow-wrap: anywhere; }
+    .formula { margin: 1.3rem 0; font: 1.55rem/1.4 Georgia, serif; text-align: center; color: #152641; }
+    sub { font-size: .7em; }
+    ul, ol { padding-left: 1.45rem; margin: .5rem 0 1rem; }
+    .stages li, #references li { margin-bottom: .85rem; }
+    #references ol { font-size: .96rem; }
+    caption { text-align: left; font-weight: 600; margin-bottom: .5rem; color: #152641; }
+    .connections :is(th, td) { text-align: left; white-space: normal; }
+    .connections { margin-bottom: 1.15rem; }
+    li { margin-bottom: .5rem; }
+    li::marker { color: #a51c30; }
+    table { width: 100%; border-collapse: collapse; font-size: .95rem; font-variant-numeric: tabular-nums; }
+    th, td { padding: .65rem .5rem; border-bottom: 1px solid #d6dce4; text-align: right; }
+    th:first-child { text-align: left; }
+    thead { background: #f1f4f7; color: #152641; }
+    tbody th { font-weight: 500; }
+    td { white-space: nowrap; }
+    table + p { margin-top: 1rem; }
+    .project-photo {
+      display: block;
+      width: 100%;
+      max-width: 40rem;
+      height: auto;
+      margin: 1.35rem auto 1.65rem;
+      border-radius: .45rem;
+      break-inside: avoid;
+    }
+    header .project-photo { margin: 1.5rem auto 0; }
+    .screen-pair {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+      gap: 1rem;
+      margin: 1.35rem auto 1.65rem;
+      break-inside: avoid;
+    }
+    .screen-pair .project-photo { margin: 0 auto; }
+    @media (max-width: 32rem) {
+      header { padding-top: 2rem; }
+      .authors { flex-direction: column; }
+      .course { font-size: .7rem; }
+      nav { gap: .3rem 1rem; }
+      th, td { font-size: .85rem; padding: .55rem .3rem; }
+      .connections { table-layout: fixed; }
+      .connections :is(th, td) { font-size: .8rem; overflow-wrap: anywhere; }
+      .formula { font-size: 1.35rem; }
+    }
+    @media print {
+      body { max-width: none; font-size: 11pt; padding: 0; }
+      nav { display: none; }
+      header { padding: 0; }
+      h2, h3, caption { break-after: avoid; }
+      table { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Julia Set Generator</h1>
+    <p class="authors">
+      <span>Franky Zheng (foz4)</span>
+      <span>Kevin Montes-Salas (kom23)</span>
+    </p>
+    <img class="project-photo" width="1550" height="847"
+         alt="A branching blue and cyan Julia set on the VGA monitor."
+         src="images/first_frame.jpg">
+  </header>
+
+  <nav aria-label="Report sections">
+    <a href="#introduction">Introduction</a>
+    <a href="#design">High-Level Design</a>
+    <a href="#hardware">Hardware</a>
+    <a href="#software">Software</a>
+    <a href="#results">Results</a>
+    <a href="#conclusion">Conclusion</a>
+    <a href="#appendices">Appendices</a>
+    <a href="#references">References</a>
+  </nav>
+
+  <main>
+    <section id="introduction">
+      <h2>Introduction</h2>
+      <p>
+        Our project is a real-time Julia set generator that utilizes parallel and distributed
+        computing to optimize rendering performance while allowing users to interactively explore
+        fractals.
+      </p>
+      <p>
+        The primary objective of our project was not only to generate and display Julia sets, but
+        also to explore how different hardware configurations and software optimizations could
+        improve rendering performance. Our system utilizes three rotary encoders that allow users
+        to navigate a cursor around the display, zoom in and out of the Julia set, and modify the
+        Julia set constants to generate new fractals in real time. Additionally, users can switch
+        between three computational configurations: single-core single-Pico, dual-core single-Pico,
+        and dual-core four-Pico. This allows users to directly observe and compare the performance
+        improvements achieved through parallel and distributed computing.
+      </p>
+    </section>
+
+    <section id="design">
+      <h2>High-Level Design</h2>
+
+      <h3>Rationale and Inspiration</h3>
+      <p>
+        Our project was inspired by a previous ECE 4760 final project from Fall 2021 titled <a
+        href="https://people.ece.cornell.edu/land/courses/ece4760/FinalProjects/f2021/acs299_hlg66_sje57/acs299_hlg66_sje57/index.html">PIC-32
+        Julia Set Generator</a>. The team used a PIC32 microcontroller to generate fractals on a
+        TFT display. Users could select one of four quadrants with a keypad to zoom in on that part
+        of the image.
+      </p>
+      <p>
+        We wanted to build upon this project by taking advantage of Raspberry Pi Pico 2 boards and
+        exploring various methods of computational optimization. Since the calculations for each
+        pixel of a Julia set are independent of one another, generating Julia sets presents an
+        excellent opportunity to explore parallel and distributed computing.
+      </p>
+      <p>
+        With our rotary encoders, users can position a zoom box anywhere on the VGA display
+        and zoom in on the region inside it. They can also change the Julia set constant and
+        compare rendering times across all three computational configurations.
+      </p>
+
+      <h3>Background Mathematics</h3>
+      <p>
+        To generate a Julia set, we repeatedly apply the following equation to each point on the
+        complex plane.
+      </p>
+      <p class="formula"><i>z</i><sub>n+1</sub> = <i>z</i><sub>n</sub>² + <i>c</i></p>
+      <ul>
+        <li><i>z</i><sub>0</sub> = <i>x</i> + <i>iy</i> is the initial complex number corresponding to a pixel on the VGA display.</li>
+        <li><i>c</i> = <i>a</i> + <i>bi</i> is a complex constant that determines the structure of the Julia set.</li>
+        <li><i>n</i> represents the current iteration.</li>
+      </ul>
+      <p>
+        Separating the real and imaginary components gives us two equations.
+      </p>
+      <div class="formula">
+        <div><i>x</i><sub>n+1</sub> = <i>x</i><sub>n</sub>² − <i>y</i><sub>n</sub>² + <i>a</i></div>
+        <div><i>y</i><sub>n+1</sub> = 2<i>x</i><sub>n</sub><i>y</i><sub>n</sub> + <i>b</i></div>
+      </div>
+      <p>
+        Each pixel on the 640 × 480 VGA display is mapped to a corresponding point on the complex
+        plane. For each point, the two equations are repeatedly evaluated to determine whether the
+        magnitude of the complex number escapes beyond a specified threshold.
+      </p>
+      <p>
+        For the typical Julia set constants used in our system, a point escapes when its magnitude
+        exceeds 2.
+      </p>
+      <p class="formula">|<i>z</i><sub>n</sub>| &gt; 2</p>
+      <p>
+        To avoid the computationally expensive square root operation, we can express this condition
+        in terms of the squared magnitude.
+      </p>
+      <p class="formula"><i>x</i><sub>n</sub>² + <i>y</i><sub>n</sub>² &gt; 4</p>
+      <p>
+        If a point exceeds this threshold, the iteration terminates early. If a point does not
+        exceed the threshold within our limit of <strong>64 iterations</strong>, it is treated as
+        belonging to the filled Julia set for rendering purposes.
+      </p>
+      <p>
+        The number of iterations required for a point to escape can also be used to determine the
+        color of its corresponding pixel. By assigning different colors to different ranges of
+        iteration counts, we can visualize the rate at which points diverge and reveal additional
+        structures surrounding the Julia set.
+      </p>
+      <p>
+        Changing the real and imaginary components of <i>c</i> produces different Julia sets, while
+        changing the boundaries of the complex plane allows us to zoom in and out of specific
+        regions of the fractal.
+      </p>
+
+      <div class="screen-pair">
+        <a href="images/julia_image_seven.png">
+          <img class="project-photo" width="1280" height="960" loading="lazy"
+               alt="Julia set with large blue lobes for c = −0.12 + 0.74i."
+               src="images/julia_image_seven.png">
+        </a>
+        <a href="images/julia_image_nine.png">
+          <img class="project-photo" width="1280" height="960" loading="lazy"
+               alt="Julia set with two curling spirals for c = 0.28 + 0.01i."
+               src="images/julia_image_nine.png">
+        </a>
+      </div>
+
+      <h3>Logical Structure</h3>
+      <p>
+        The development of our project was divided into four major stages, allowing us to
+        incrementally introduce additional functionality and computational complexity.
+      </p>
+
+      <h4>Stage 1: Single-Core Single-Pico Implementation</h4>
+      <p>
+        We began by implementing a basic Julia set generator using a single computational core on
+        one Raspberry Pi Pico 2. The system sequentially calculated each pixel of the Julia set and
+        displayed the resulting image on the VGA monitor. This implementation established a
+        functional baseline that could later be used to evaluate the performance of our optimized
+        implementations.
+      </p>
+
+      <h4>Stage 2: User Interface and Encoder Functionality</h4>
+      <p>
+        Once the basic Julia set generator was functional, we introduced three rotary encoders to
+        provide an interactive user interface. These encoders allowed users to navigate a zoom
+        box around the display, zoom in and out of the Julia set, and modify the real and imaginary
+        components of the Julia set constant.
+      </p>
+      <p>
+        Implementing these features before introducing parallel computing allowed us to establish
+        and test the user interface independently of the computational architecture.
+      </p>
+
+      <h4>Stage 3: Dual-Core Single-Pico Implementation</h4>
+      <p>
+        We then expanded our implementation to utilize both computational cores of a single
+        Raspberry Pi Pico 2. Since the calculation of each pixel is independent, the rendering
+        workload could be divided between the two cores, allowing them to calculate different
+        portions of the Julia set simultaneously.
+      </p>
+      <p>
+        At this stage, we also introduced the ability to switch between computational
+        configurations using the rotary encoders. This allowed users to directly compare the
+        performance of the single-core and dual-core implementations.
+      </p>
+
+      <h4>Stage 4: Dual-Core Multi-Pico Implementation</h4>
+      <p>
+        Finally, we expanded our system to utilize five Raspberry Pi Pico 2 boards, consisting of
+        one master Pico and four worker Picos. The master Pico manages the user interface,
+        coordinates the distribution of computational workloads, collects computed pixel data, and
+        handles the VGA display.
+      </p>
+      <p>
+        By distributing the Julia set calculations across multiple Pico's and utilizing
+        their dual-core capabilities, we aimed to further reduce rendering times. This
+        implementation also introduced additional challenges associated with inter-Pico
+        communication, workload distribution, and synchronization.
+      </p>
+
+      <img class="project-photo" width="1554" height="1133" loading="lazy"
+           alt="Five Pico boards wired to the VGA connector and the three-knob control panel."
+           src="images/hardware.jpg">
+
+      <h3>Hardware and Software Tradeoffs</h3>
+      <p>
+        One of the primary considerations throughout our project was the tradeoff between
+        computational performance and system complexity.
+      </p>
+      <p>
+        The single-core implementation provided the simplest computational architecture but was
+        limited by the processing capabilities of a single core. Utilizing both cores of a single
+        Pico increased the available computational resources without requiring additional hardware.
+        However, this introduced additional software complexity associated with workload
+        distribution, synchronization, and shared memory access.
+      </p>
+      <p>
+        Expanding to a five-Pico system further increased the available computational resources at
+        the expense of additional hardware, wiring, and communication overhead. Unlike the
+        dual-core single-Pico implementation, which allows both cores to access shared memory, the
+        multi-Pico implementation requires computed pixel data to be transferred between separate
+        Pico's. Consequently, the performance improvement depends not only on
+        computational speed but also on the efficiency of inter-Pico communication.
+      </p>
+      <p>
+        Another hardware and software tradeoff involved the design of our user interface. We could
+        have implemented user controls through a serial port interface, allowing users to modify
+        the Julia set constants and other parameters by entering commands through a serial
+        terminal. While this approach would have reduced the amount of external hardware and
+        simplified the implementation, it would have required users to interact with a separate
+        computer. Since we wanted to provide a simple and user-friendly experience, we decided to
+        implement all user controls through physical rotary encoders. Although this required
+        additional hardware, GPIO connections, and software to handle encoder inputs, it allowed
+        users to interact directly with the system without requiring a serial terminal.
+      </p>
+      <p>
+        Since one of our primary objectives was to provide an interactive user experience, we
+        needed to balance rendering accuracy, computational performance, hardware and software
+        complexity, and ease of use throughout the development of our system.
+      </p>
+    </section>
+
+    <section id="hardware">
+      <h2>Hardware Design</h2>
+
+      <h3>Rotary Encoders</h3>
+      <p>
+        Each encoder has two signals, A and B. The order in which they change tells
+        us which way the knob turned. We also connected the push switches on the
+        left and middle encoders. The inputs use internal pull-ups, with the common
+        contacts connected to ground.
+        For diagrams of the A and B signals in both directions, see
+        <a href="https://vanhunteradams.com/Pico/Galton/Rotary_Encoder.html">How does a rotary encoder work?</a>
+      </p>
+      <img class="project-photo" width="1134" height="615" loading="lazy"
+           alt="Three rotary encoders mounted side by side and wired to a Pico on a breadboard."
+           src="images/encoders.jpg">
+
+      <table class="connections">
+        <caption>Encoder connections on the master Pico</caption>
+        <thead>
+          <tr><th scope="col">Encoder</th><th scope="col">A</th><th scope="col">B</th><th scope="col">Switch</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Left (X)</th><td>GP6</td><td>GP7</td><td>GP28</td></tr>
+          <tr><th scope="row">Middle (Y)</th><td>GP8</td><td>GP9</td><td>GP22</td></tr>
+          <tr><th scope="row">Right (zoom)</th><td>GP14</td><td>GP15</td><td>Unused</td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li><strong>Move and zoom.</strong> Turn X and Y to position the 120 × 90 box.
+          Each click moves it 10 pixels. Turn the zoom knob ten clicks clockwise
+          to enlarge the selected region or ten clicks counterclockwise to go back.</li>
+        <li><strong>Change the fractal.</strong> Press X to edit <i>c</i>. Turn X to
+          adjust the real part and Y to adjust the imaginary part. Each click changes
+          the selected value by 0.01 within the range −2 to 2. Press X again to apply both changes.</li>
+        <li><strong>Compare render times.</strong> Press Y to cycle through the three
+          modes. The master keeps the current view and constant and redraws the frame.</li>
+      </ul>
+
+      <h3>Communication Between Picos</h3>
+      <p>
+        Each frame begins with a short command going out to all four workers.
+        We connected the master UART1 transmit pin, GP4, to GP5 on every worker.
+        All boards share a ground. With a 1 Mbaud UART configured for eight data bits,
+        no parity, and one stop bit.
+      </p>
+      <p>
+        The return path carries much more data. Each worker drives its own SPI clock
+        on GP2 and sends pixel data on GP3 at 15 MHz in mode 3. The master
+        listens to all four links. Giving each worker its own clock lets it send a row
+        as soon as the data is available.
+      </p>
+      <table class="connections">
+        <caption>Worker identification and SPI inputs on the master</caption>
+        <thead>
+          <tr>
+            <th scope="col">Worker</th><th scope="col">Grounded ID pins</th>
+            <th scope="col">Data in</th><th scope="col">Clock in</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">0</th><td>None</td><td>GP2</td><td>GP3</td></tr>
+          <tr><th scope="row">1</th><td>GP10</td><td>GP10</td><td>GP11</td></tr>
+          <tr><th scope="row">2</th><td>GP11</td><td>GP12</td><td>GP13</td></tr>
+          <tr><th scope="row">3</th><td>GP10 and GP11</td><td>GP26</td><td>GP27</td></tr>
+        </tbody>
+      </table>
+      <h3>VGA Output</h3>
+      <p>
+        We adapted the <a href="#vga-demo">Cornell VGA animation demo</a> for our
+        640 × 480 display. The first programmable I/O block, PIO0, uses three state
+        machines to generate horizontal sync, vertical sync, and RGB data. GP16 and
+        GP17 carry the two sync signals. GP18 and GP19 feed the green input through
+        470 Ω and 330 Ω resistors, respectively. GP20 and GP21 each use a 330 Ω
+        resistor for blue and red.
+      </p>
+      <p>
+        These four color bits give us 16 possible colors. At the 150 MHz system clock,
+        the VGA program spends six cycles per pixel on average, giving a nominal
+        25 MHz pixel clock. It keeps refreshing the monitor while the processors
+        calculate the next image.
+      </p>
+    </section>
+
+    <section id="software">
+      <h2>Software Design</h2>
+
+      <h3>Mapping Pixels and Calculating Colors</h3>
+      <p>
+        The starting view has a top-left coordinate of −1.6 + 1.2<i>i</i> and
+        a constant of <i>c</i> = −0.12 + 0.86<i>i</i>. A step of 3.2/640 = 0.005
+        gives both axes the same scale. Moving right increases the real coordinate,
+        and moving down decreases the imaginary coordinate. For example, pixel
+        (320, 240) starts at the origin, so its first iteration gives exactly <i>c</i>
+        in the mathematical model.
+      </p>
+      <p>
+        We store the viewing coordinates and pixel spacing in 64-bit fixed point
+        with 40 fractional bits (Q23.40). The inner loop uses 32-bit values with
+        27 fractional bits (Q4.27). Keeping the products in 64 bits lets us compare
+        the squared magnitude with the escape threshold before reducing the precision.
+      </p>
+      <p>
+        A lookup table converts the iteration count into a color. Iterations 0-15 map
+        to black, 16-31 to cyan, 32-47 to light blue, 48-63 to blue, and 64 to
+        dark blue. We pack the even pixel into the low four bits of a byte and
+        the odd pixel into the high four bits. A 640-pixel row therefore occupies
+        320 bytes.
+      </p>
+
+      <h3>Reading the Controls and Zooming</h3>
+      <p>
+        GPIO interrupts sample both encoder signals together. A transition table
+        tracks the direction of movement and accumulates changes until the knob
+        returns to a resting position. We poll the push switches every 10 ms and
+        ignore repeated presses for 200 ms to prevent debouncing from switching
+        modes more than once.
+      </p>
+      <p>
+        Moving the zoom box does not require a new fractal. Core 1 draws its
+        outline by applying an exclusive OR (XOR) mask to the pixels underneath.
+        Applying the same mask a second time restores their original colors.
+        Core 0 waits for the outline to disappear before starting a new frame.
+      </p>
+      <p>
+        The box and display have the same 4:3 aspect ratio. A zoom multiplies the
+        pixel spacing by 120/640, enlarging the selected region by about 5.33×.
+        We save the box position and the point that stays fixed during each zoom
+        so the user can return to the previous view. The program allows seven
+        full jumps before the pixel spacing would fall below four Q4.27 increments.
+      </p>
+
+      <img class="project-photo" width="1317" height="820" loading="lazy"
+           alt="A rectangular zoom box around a blue region of the Julia set on the monitor."
+           src="images/zoom.jpg">
+
+      <h3>Dividing the Work Between Cores</h3>
+      <p>
+        We use <a href="#protothreads">Cornell Protothreads</a> to schedule frame
+        generation, input, and display updates. In single-core mode, core 0 renders
+        all 480 rows while core 1 handles the selection box and status text.
+        In dual-core mode, core 0 signals core 1 to start the odd rows and takes the
+        even rows itself. A second semaphore tells core 0 when the odd rows are complete.
+      </p>
+      <p>
+        A row of black pixels can finish quickly, while a row through a dense part
+        of the set can require 64 iterations for nearly every pixel. Splitting the
+        screen into top and bottom halves could leave one core idle. Alternating
+        rows spreads those expensive regions across both cores.
+      </p>
+      <p>
+        The same idea extends to four workers. Worker 0 calculates rows 0, 4, 8, 12
+        and so on. Its first core calculates rows 0, 8, 16 and its second core
+        calculates rows 4, 12, 20. Each board handles 120 rows, or 60 per core.
+        The master uses its own cores for coordination and display work in this mode.
+      </p>
+
+      <h3>Returning Rows in Order</h3>
+      <p>
+        The master broadcasts the frame ID, row assignments, viewing coordinates,
+        constant, iteration limit, and core count. Each worker looks for two
+        synchronization bytes and checks the command checksum before accepting it.
+      </p>
+      <p>
+        The worker cores can finish out of order. For example, row 4 might be ready
+        before row 0, but the receiver expects row 0 first. Each core marks its
+        completed rows in memory. The sender only starts a transfer when the next
+        expected row is ready. A spinlock prevents both cores from starting the
+        same transfer.
+      </p>
+      <p>
+        On the master, each worker has a dedicated PIO1 state machine and two
+        direct memory access (DMA) channels. The first channel writes 80 words into
+        the current row. The second loads the address of the next assigned row and
+        restarts the transfer. The processors can continue computing while hardware
+        places the arriving pixels in the display buffer.
+      </p>
+
+      <h3>Detecting Communication Errors</h3>
+      <p>
+        A brief spike on a clock wire can add an extra bit and shift the colors
+        of every pixel that follows. The PIO receiver ignores part of each clock
+        phase after an edge and counts the bits received. In four-worker mode,
+        each wire should carry 120 × 320 × 8 = 307,200 bits per frame. The master
+        retries a frame with a bad count and drops a connection after three consecutive
+        count errors. This test cannot detect an incorrect bit if the count stays the same.
+      </p>
+      <p>
+        If a worker makes no row progress for 300 ms, the master aborts that frame
+        and redistributes the rows among the remaining workers. The master LED
+        indicates a dropped connection. If no workers remain, the master renders everything.
+      </p>
+
+      <h3>How We Used AI</h3>
+      <p>
+        We first used AI to work out how to calculate <i>z</i>² + <i>c</i> without
+        using C’s <code>&lt;complex.h&gt;</code> header. It helped us expand the
+        equation into separate calculations for the real and imaginary parts
+        that we could implement using fixed-point arithmetic.
+      </p>
+      <p>
+        When we added the worker Picos, we used AI to compare sending rows
+        and columns. On our 640 × 480 display, a row contains 640 pixels and
+        a column contains 480. Sending one row at a time gives each worker
+        more pixels to compute per transfer and reduces the number of transfers
+        per frame from 640 to 480. We wanted to spread the cost of starting
+        each transfer over more pixels so communication would not limit
+        rendering speed.
+      </p>
+      <p>
+        We relied heavily on AI to write <code>spi_rx.pio</code>. We had little
+        experience with PIO and were unsure how to use it to receive data from
+        four workers, each with its own clock. Using existing PIO code as a
+        starting point, AI helped us write a receiver that samples one bit
+        on each rising edge of a worker’s clock.
+      </p>
+      <p>
+        AI also helped us make our C code easier to read by grouping related
+        parameters into structs. For example, we pass the viewing coordinates,
+        Julia set constant, iteration limit, and row assignments together in a
+        <code>FrameCmd</code> struct instead of passing each value separately.
+      </p>
+      <p>
+        We used AI to troubleshoot a problem where some rows came back from
+        the workers with the wrong colors. We traced the problem to the two
+        laptops powering the Picos. The boards connected to different laptops
+        did not share a common ground. Connecting their grounds resolved the
+        color errors.
+      </p>
+    </section>
+
+    <section id="results">
+      <h2>Results</h2>
+
+      <h3>Rendering Performance</h3>
+      <p>
+        We compared the three modes using our final full-screen color test. The
+        master starts its timer after removing the selection box and stops it
+        before replacing the status text. In multi-Pico mode, this interval includes
+        setting up the receivers, issuing the command, collecting the rows, and
+        checking the bit counts.
+      </p>
+      <table>
+        <caption>Time to render one 640 × 480 frame</caption>
+        <thead>
+          <tr><th scope="col">Configuration</th><th scope="col">Time</th><th scope="col">Speedup</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Single core, one Pico</th><td>3.6737 s</td><td>1.00×</td></tr>
+          <tr><th scope="row">Dual core, one Pico</th><td>1.791 s</td><td>2.05×</td></tr>
+          <tr><th scope="row">Four dual-core workers and one master</th><td>0.396 s</td><td>9.28×</td></tr>
+        </tbody>
+      </table>
+      <p>
+        We calculated speedup by dividing the single-core time by each measured time.
+        Adding the second core roughly halved the wait. The four-worker system
+        finished in 396 ms, a <strong>9.28× speedup</strong> over one core and a
+        <strong>4.52× speedup</strong> over two cores on one Pico.
+      </p>
+      <p>
+        The eight worker cores achieved more than an eightfold speedup in this test.
+        Several things changed together. The worker program runs from SRAM, the
+        master handles the display, and workers transmit completed rows while
+        calculating later ones. The measurements do not isolate the contribution of
+        each change. Views where most points escape early may show a smaller gain.
+      </p>
+      <p>
+        We can estimate the cost of moving the pixels. Each worker sends 38,400 bytes.
+        At 15 MHz, one continuous SPI transfer of that size would take 20.48 ms.
+        The four links operate simultaneously, so the ideal transfer time for the
+        whole frame is also 20.48 ms. Actual transfers have gaps while workers
+        finish rows, and some of the transfer time overlaps computation.
+      </p>
+
+      <h3>Display Problems and Usability</h3>
+      <p>
+        Early in the project, our VGA-to-DisplayPort setup failed to produce a usable
+        picture, so we switched back to a VGA monitor. We later traced a flashing image
+        to automatic switching between display buffers. The final program uses manual
+        buffer control and writes to the visible buffer. This stopped the automatic
+        switching, although users can still see rows change while a frame renders.
+      </p>
+      <p>
+        We could move the box without waiting for a new frame. While editing the
+        constant, the display showed the proposed values and waited for a second
+        press of X before recalculating. This let us change both components without
+        rendering every intermediate value. The display also showed the zoom click
+        count, which made it easier to tell when the next zoom would occur.
+      </p>
+
+      <div class="screen-pair">
+        <a href="images/julia_image_one.png">
+          <img class="project-photo" width="1280" height="960" loading="lazy"
+               alt="Edit mode shows the proposed value of c in yellow and prompts the user to press X to apply it."
+               src="images/julia_image_one.png">
+        </a>
+        <a href="images/julia_image_eight.png">
+          <img class="project-photo" width="1280" height="960" loading="lazy"
+               alt="The zoom box outlines the selected region after six of the ten clicks needed to zoom in."
+               src="images/julia_image_eight.png">
+        </a>
+      </div>
+
+      <h3>Safety and Accessibility</h3>
+      <p>
+        The seperate encoder board gives users a place to interact with
+        the system away from the breadboard wiring.
+      </p>
+      <p>
+        The display identifies the active mode and constant in text. The thin
+        selection box and similar shades of blue can still be hard to distinguish.
+        A thicker outline and a choice of higher-contrast colors would make the
+        display easier to read.
+      </p>
+    </section>
+
+    <section id="conclusion">
+      <h2>Conclusion</h2>
+      <p>
+        Distributing the calculations reduced a wait of nearly four seconds to
+        less than half a second in the full-screen test. Using the second core
+        was the simplest improvement because both cores could share memory.
+        The largest improvement came from adding the four workers, which also
+        required us to solve the problem of returning rows in order.
+      </p>
+      <p>
+        If we repeated the project, we would time several runs for several combinations
+        of constants and zoom levels. Recording when each worker finishes its
+        last row would help us distinguish uneven workloads from communication
+        delays. We would also try drawing into a second buffer and switching only
+        after every row passes the frame checks, so users see a complete image
+        at each zoom level.
+      </p>
+    </section>
+
+    <section id="appendices">
+      <h2>Appendix A. Permissions</h2>
+      <p>The group approves this report for inclusion on the course website.</p>
+      <p>The group does not approve the video for inclusion on the course YouTube channel.</p>
+    </section>
+
+    <section id="source-code">
+      <h2>Appendix B. Source Code</h2>
+      <p><a href="julia_source.zip" download>Download the source code (ZIP)</a></p>
+      <ul>
+        <li><code>animation.c</code> reads the encoders, assigns rows to the workers, and controls the VGA display on the master Pico.</li>
+        <li><code>julia_worker.c</code> calculates each worker’s assigned rows and sends them back to the master in order.</li>
+        <li><code>julia_common.h</code> defines the frame commands and rendering functions shared by the master and workers.</li>
+        <li><code>spi_rx.pio</code> receives pixel data from the workers over SPI on the master Pico.</li>
+        <li><code>CMakeLists.txt</code> builds separate programs for the master and worker Picos.</li>
+      </ul>
+      <p>
+        Extract the ZIP into a copy of <code>VGA_Graphics/Animation_Demo</code>
+        from the <a href="https://github.com/vha3/Hunter-Adams-RP2040-Demos">course demo repository</a>.
+        Replace files with matching names.
+      </p>
+      <p>
+        Before building, open <code>VGA/vga16_graphics_v3.c</code>. Comment out
+        <code>#define DOUBLE_BUFFER_60</code> and uncomment
+        <code>#define DOUBLE_BUFFER_NONE</code>.
+      </p>
+    </section>
+
+    <section id="schematics">
+      <h2>Appendix C. Hardware Schematics</h2>
+      <a href="images/schematic.png">
+        <img class="project-photo" style="max-width: 100%" width="2150" height="1664" loading="lazy"
+             alt="Wiring diagram for the master Pico, four worker Picos, three rotary encoders, and VGA output."
+             src="images/schematic.png">
+      </a>
+    </section>
+
+    <section id="contributions">
+      <h2>Appendix D. Team Contributions</h2>
+      <p>Franky Zheng and Kevin Montes-Salas contributed equally to the project.</p>
+      <ul>
+        <li>
+          <strong>Franky Zheng</strong> implemented the single-core and dual-core
+          versions of the Julia set renderer on one Pico. He developed the on-screen
+          drawing interface, wrote the rotary encoder code, and soldered the encoders
+          onto a separate board.
+        </li>
+        <li>
+          <strong>Kevin Montes-Salas</strong> implemented the Julia set calculations
+          and the zoom box. He designed a way to divide rows between the two cores
+          and synchronize their results. He also implemented the four-worker system,
+          using UART to send commands to the workers and SPI to return pixel data
+          to the master.
+        </li>
+      </ul>
+    </section>
+
+    <section id="references">
+      <h2>Appendix E. References</h2>
+      <ol>
+        <li id="vga-demo">
+          V. Hunter Adams and Bruce Land.
+          <a href="https://github.com/vha3/Hunter-Adams-RP2040-Demos">Demo Code for the Raspberry Pi Pico</a>.
+          We adapted the VGA Animation Demo and the 16-color graphics driver for
+          our display and framebuffer control.
+        </li>
+        <li id="protothreads">
+          Bruce Land. <cite>Cornell Protothreads for the RP2040, version 1.4</cite>,
+          based on Adam Dunkels’ Protothreads. We used the course header
+          <code>pt_cornell_rp2040_v1_4.h</code> for scheduling and synchronization.
+        </li>
+        <li>
+          Raspberry Pi. <a href="https://github.com/raspberrypi/pico-examples#spi">Pico C/C++ SPI examples</a>.
+          We consulted the <code>spi_master_slave</code> example when designing communication
+          between the boards.
+        </li>
+        <li>
+          Raspberry Pi. <a href="https://www.raspberrypi.com/documentation/microcontrollers/microcontroller-chips.html#rp2350">RP2350 hardware documentation</a>.
+          Processor, programmable I/O, memory, and DMA reference for the Pico 2.
+        </li>
+      </ol>
+    </section>
+  </main>
+</body>
+</html>

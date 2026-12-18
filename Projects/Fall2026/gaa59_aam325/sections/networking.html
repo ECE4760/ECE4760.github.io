@@ -1,0 +1,823 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Networking &middot; pico_phone</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=STIX+Two+Text:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Source+Code+Pro:wght@400;600&display=swap">
+    <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+
+<nav class="topnav" aria-label="Site navigation">
+    <a class="topnav-brand" href="../index.html">pico_phone</a>
+    <ul class="topnav-links">
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="high_level_design.html">High Level Design</a></li>
+        <li><a href="hardware.html">Hardware</a></li>
+        <li>
+            <span class="active">Software <span class="caret">&#9662;</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="audio_io.html">Audio I/O</a></li>
+                <li><a href="networking.html" class="active">Networking</a></li>
+                <li><a href="echo_canceller.html">Echo Canceller</a></li>
+            </ul>
+        </li>
+        <li>
+            <span>Results <span class="caret">&#9662;</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="performance.html">System Performance</a></li>
+                <li><a href="aec_results.html">Echo Cancellation Results</a></li>
+            </ul>
+        </li>
+        <li><a href="conclusions.html">Conclusions</a></li>
+        <li><a href="appendix.html">Appendix</a></li>
+    </ul>
+</nav>
+
+<div class="section-layout">
+
+    <aside class="sidebar" aria-label="Page contents">
+        <p class="sidebar-label">On this page</p>
+        <ul class="sidebar-nav">
+            <li><a href="#topology">Network Configuration</a></li>
+            <li><a href="#ap-mode" class="sub">Access Point</a></li>
+            <li><a href="#sta-mode" class="sub">Station</a></li>
+            <li><a href="#discovery">Peer Discovery</a></li>
+            <li><a href="#recovery" class="sub">Connection Recovery</a></li>
+            <li><a href="#packet">UDP Audio Transmission</a></li>
+            <li><a href="#packet-format" class="sub">Packet Format</a></li>
+            <li><a href="#transmission" class="sub">Transmission</a></li>
+            <li><a href="#rx-path">Audio Reception</a></li>
+            <li><a href="#loss" class="sub">Packet Loss Handling</a></li>
+            <li><a href="#rx-queue" class="sub">Receive Queue</a></li>
+            <li><a href="#prefill">Playback Buffering</a></li>
+            <li><a href="#drift" class="sub">Clock Drift</a></li>
+            <li><a href="#lwip-threading">lwIP Synchronization</a></li>
+            <li><a href="#net-tricky">Implementation Challenges</a></li>
+        </ul>
+    </aside>
+
+    <article class="section-content">
+
+        <header class="section-header">
+            <p class="section-eyebrow">Software</p>
+            <h1>Networking</h1>
+        </header>
+
+        <p>
+            The networking software establishes communication
+            between the two speakerphones and continuously exchanges
+            audio frames over WiFi. We used the Pico 2 W's onboard
+            CYW43439 wireless controller and the lightweight IP
+            (lwIP) networking stack provided through the Pico SDK.
+            Each device transmits one UDP packet containing 128
+            audio samples every 8 ms while simultaneously receiving
+            audio from the other device.
+        </p>
+
+        <h2 id="topology">Network Configuration</h2>
+
+        <p>
+            Both speakerphones run the same firmware. During
+            initialization, each Pico reads GPIO 5 to determine
+            its network role. Connecting the pin to 3.3 V selects
+            access point (AP) mode, while leaving it disconnected
+            selects station (STA) mode. This allows either board
+            to perform either role without recompiling the firmware.
+        </p>
+
+        <p>
+            Table 7 summarizes the wireless configuration used
+            throughout the project.
+        </p>
+
+        <table>
+            <caption>
+                Table 7. Wireless network configuration.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Parameter</th>
+                    <th>Configuration</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>Network name (SSID)</td>
+                    <td><code>picow_audio</code></td>
+                </tr>
+                <tr>
+                    <td>Frequency band</td>
+                    <td>2.4 GHz</td>
+                </tr>
+                <tr>
+                    <td>WiFi channel</td>
+                    <td>11</td>
+                </tr>
+                <tr>
+                    <td>Authentication</td>
+                    <td>WPA2-PSK with AES</td>
+                </tr>
+                <tr>
+                    <td>Access point IP address</td>
+                    <td><code>192.168.4.1</code></td>
+                </tr>
+                <tr>
+                    <td>Subnet mask</td>
+                    <td><code>255.255.255.0</code></td>
+                </tr>
+                <tr>
+                    <td>Transport protocol</td>
+                    <td>UDP</td>
+                </tr>
+                <tr>
+                    <td>UDP port</td>
+                    <td>5004</td>
+                </tr>
+                <tr>
+                    <td>WiFi power saving</td>
+                    <td>Disabled</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h3 id="ap-mode">Access Point</h3>
+
+        <p>
+            The Pico operating as the access point creates a
+            wireless network named <code>picow_audio</code>.
+            This configuration, commonly referred to as a software
+            access point (SoftAP), allows the second Pico to connect
+            directly to the first without requiring an external
+            router or mobile hotspot.
+        </p>
+
+<pre><code>cyw43_wifi_ap_set_channel(&amp;cyw43_state, 11);
+
+cyw43_arch_enable_ap_mode(
+    WIFI_SSID, WIFI_PASS,
+    CYW43_AUTH_WPA2_AES_PSK
+);
+
+ip4_addr_t gw, mask;
+
+ipaddr_aton(AP_ADDR, &amp;gw);
+IP4_ADDR(&amp;mask, 255, 255, 255, 0);
+
+dhcp_server_init(&amp;dhcp, &amp;gw, &amp;mask);</code></pre>
+
+        <p>
+            We selected channel 11 in the 2.4 GHz band to reduce
+            potential interference from nearby wireless networks
+            that might be operating on channel 6.
+        </p>
+
+        <p>
+            The access point runs a Dynamic Host Configuration
+            Protocol (DHCP) server that automatically assigns an
+            IP address to the station. We reused the implementation
+            provided in the Raspberry Pi <code>pico-examples</code>
+            repository, originally developed by Damien P. George
+            for MicroPython and distributed under the MIT License.
+            The associated source files,
+            <a href="../code/dhcpserver/dhcpserver.c"><code>dhcpserver.c</code></a>
+            and
+            <a href="../code/dhcpserver/dhcpserver.h"><code>dhcpserver.h</code></a>,
+            are included in the appendix.
+        </p>
+
+        <h3 id="sta-mode">Station</h3>
+
+        <p>
+            The station attempts to connect to the wireless network
+            using the same SSID and authentication credentials as
+            the access point. Each connection attempt has a timeout
+            of 10 seconds.
+        </p>
+
+<pre><code>static void station_join(void) {
+    while (cyw43_arch_wifi_connect_timeout_ms(
+        WIFI_SSID, WIFI_PASS,
+        CYW43_AUTH_WPA2_AES_PSK, 10000)) {
+
+        printf("WiFi connect failed, retrying...\n");
+    }
+}</code></pre>
+
+        <p>
+            If a connection attempt fails, the station automatically
+            retries. This allows the speakerphones to be powered
+            on in either order without requiring a manual reset.
+        </p>
+
+        <p>
+            Once the wireless interface is configured, both devices
+            disable WiFi power saving using
+            <code>CYW43_NO_POWERSAVE_MODE</code>. Since the
+            speakerphones continuously exchange audio, we prioritized
+            consistent packet delivery over reduced power consumption.
+        </p>
+
+        <h2 id="discovery">Peer Discovery</h2>
+
+        <p>
+            Once the wireless connection is established, each
+            speakerphone must determine the destination IP address
+            for outgoing audio packets. Since the station receives
+            its address dynamically through DHCP, we implemented
+            automatic peer discovery using UDP broadcasts.
+        </p>
+
+        <p>
+            Both devices bind to UDP port 5004 and register the
+            receive callback <code>recv_cb()</code>. While the
+            destination address is unknown, each device broadcasts
+            a five-byte message containing the string
+            <code>hello</code> approximately once per second.
+        </p>
+
+<pre><code>struct pbuf *p =
+    pbuf_alloc(PBUF_TRANSPORT, 5, PBUF_RAM);
+
+if (p) {
+    memcpy(p-&gt;payload, "hello", 5);
+    udp_sendto(pcb, p, IP_ADDR_BROADCAST, UDP_PORT);
+    pbuf_free(p);
+}</code></pre>
+
+        <p>
+            When a packet arrives from an IP address other than
+            its own, the receiving device stores the sender's
+            address in <code>peer_ip</code> and begins transmitting
+            audio directly to that address using UDP unicast.
+        </p>
+
+        <p>
+            Either a discovery message or an incoming audio packet
+            can establish the peer address. As illustrated in
+            Figure 11, a single successful discovery broadcast
+            followed by a returning audio packet is sufficient
+            for both devices to learn each other's addresses.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-discovery">
+                <img src="../figures/discovery_sequence.png"
+                     alt="Sequence diagram showing WiFi association,
+                     DHCP address assignment, UDP peer discovery,
+                     and bidirectional audio transmission.">
+            </a>
+            <figcaption>
+                Figure 11. Example of network initialization and
+                peer discovery. Once the destination addresses
+                are known, both devices continuously exchange
+                audio using UDP unicast.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-discovery">
+            <a href="#_">
+                <img src="../figures/discovery_sequence.png"
+                     alt="Enlarged peer discovery sequence diagram.">
+            </a>
+        </div>
+
+        <h3 id="recovery">Connection Recovery</h3>
+
+        <p>
+            Since UDP does not maintain a persistent connection,
+            the firmware records the arrival time of each incoming
+            packet from another device in <code>last_rx_us</code>.
+            If no packets are received from the peer for three
+            seconds, the firmware considers the connection lost.
+        </p>
+
+        <p>
+            The device then clears the stored peer address, resets
+            sequence number tracking, discards pending frames in
+            the receive queue, and signals a discontinuity to the
+            echo canceller.
+        </p>
+
+        <p>
+            If the station has also lost its WiFi connection,
+            it attempts to rejoin the access point. Otherwise,
+            peer discovery resumes over the existing network.
+            This allows the speakerphones to reconnect automatically
+            after either device is restarted.
+        </p>
+
+        <h2 id="packet">UDP Audio Transmission</h2>
+
+        <h3 id="packet-format">Packet Format</h3>
+
+        <p>
+            Each audio packet contains a 16-bit sequence number
+            followed by 128 signed 16-bit PCM samples. We use a
+            fixed packet size so that the receiver can distinguish
+            audio packets from the shorter discovery messages
+            using the UDP payload length.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-packet">
+                <img src="../figures/udp_packet.png"
+                     alt="UDP application payload containing a
+                     two-byte sequence number followed by 256
+                     bytes of signed PCM audio samples.">
+            </a>
+            <figcaption>
+                Figure 12. UDP audio payload format. Each 258-byte
+                payload contains a 16-bit sequence number and
+                8 ms of uncompressed audio.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-packet">
+            <a href="#_">
+                <img src="../figures/udp_packet.png"
+                     alt="Enlarged UDP audio payload format.">
+            </a>
+        </div>
+
+        <table>
+            <caption>
+                Table 8. Application-level UDP audio packet fields.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Byte Offset</th>
+                    <th>Field</th>
+                    <th>Size</th>
+                    <th>Description</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>0&ndash;1</td>
+                    <td><code>uint16_t seq</code></td>
+                    <td>2 bytes</td>
+                    <td>Microphone frame sequence number</td>
+                </tr>
+                <tr>
+                    <td>2&ndash;257</td>
+                    <td><code>int16_t pcm[128]</code></td>
+                    <td>256 bytes</td>
+                    <td>Signed PCM audio samples</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            Both devices use the same processor architecture
+            and store the packet fields in little-endian byte
+            order. The firmware copies the sequence number and
+            audio samples directly into a byte array using
+            <code>memcpy()</code>.
+        </p>
+
+<pre><code>uint8_t pkt[PKT_BYTES];
+
+memcpy(pkt, &amp;aec_job.seq, sizeof(aec_job.seq));
+
+memcpy(pkt + sizeof(aec_job.seq), tx_pcm,
+       FRAME_SAMPLES * sizeof(int16_t));</code></pre>
+
+        <p>
+            The sequence number is derived from the microphone
+            frame counter and truncated to 16 bits. At 125
+            frames per second, it wraps around approximately
+            every 524.3 seconds, or 8.74 minutes. The receiver
+            accounts for this wraparound when calculating the
+            expected sequence number.
+        </p>
+
+        <h3 id="transmission">Transmission</h3>
+
+        <p>
+            Once Core 1 completes an audio processing job,
+            Core 0 selects the samples to transmit according
+            to the state of the echo cancellation button.
+        </p>
+
+<pre><code>const int16_t *tx_pcm =
+    aec_job.aec_on ? aec_job.out : aec_job.near;</code></pre>
+
+        <p>
+            When echo cancellation is enabled, Core 0 transmits
+            the processed audio. Otherwise, it transmits the
+            high-pass filtered microphone samples directly.
+            This allows us to compare both modes without
+            interrupting the wireless connection.
+        </p>
+
+        <p>
+            Core 0 copies the sequence number and selected
+            audio samples into an lwIP packet buffer and calls
+            <code>udp_sendto()</code> using the destination
+            address obtained during peer discovery. At 125
+            packets per second, each device transmits an
+            application-level bitrate of 258 kb/s.
+        </p>
+
+        <h2 id="rx-path">Audio Reception</h2>
+
+        <p>
+            The lwIP receive callback, <code>recv_cb()</code>,
+            executes when an incoming UDP datagram is delivered
+            to the application. After updating the peer address
+            and reception timestamp, it checks whether the
+            payload length matches the expected audio packet
+            size of 258 bytes.
+        </p>
+
+        <p>
+            For a valid audio payload length, the callback
+            extracts the sequence number using
+            <code>pbuf_copy_partial()</code>. This function
+            allows the firmware to retrieve data at a specified
+            byte offset even if lwIP stores the packet across
+            multiple linked packet buffers.
+        </p>
+
+        <h3 id="loss">Sequence Tracking and Packet Loss Handling</h3>
+
+        <p>
+            UDP does not guarantee delivery or packet ordering.
+            To identify missing, duplicated, or late audio frames,
+            the receiver compares each incoming sequence number
+            against the next expected value.
+        </p>
+
+        $$
+        g = s_{\text{received}} - s_{\text{expected}}.
+        $$
+
+        <p>
+            The difference is calculated using 16-bit modular
+            arithmetic and interpreted as a signed value.
+            The following excerpt shows how the firmware
+            handles ordinary sequence gaps and late packets.
+        </p>
+
+<pre><code>int16_t gap =
+    (int16_t)(seq - (uint16_t)(prev_seq + 1));
+
+if (gap &gt; 0 &amp;&amp; gap &lt; 1000) {
+    lost += gap;
+    fill = gap &gt; 3 ? 3 : gap;
+}
+else if (gap &lt; 0 &amp;&amp; gap &gt; -1000) {
+    play = false;
+}</code></pre>
+
+        <table>
+            <caption>
+                Table 9. Receiver behavior for different
+                sequence number differences.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Sequence Difference</th>
+                    <th>Interpretation</th>
+                    <th>Receiver Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>$g = 0$</td>
+                    <td>Expected frame</td>
+                    <td>Accept the frame</td>
+                </tr>
+                <tr>
+                    <td>$1 \leq g &lt; 1000$</td>
+                    <td>Missing frames</td>
+                    <td>Count missing frames and request silence insertion</td>
+                </tr>
+                <tr>
+                    <td>$-1000 &lt; g &lt; 0$</td>
+                    <td>Late or duplicate frame</td>
+                    <td>Discard the frame</td>
+                </tr>
+                <tr>
+                    <td>$|g| \geq 1000$</td>
+                    <td>Large discontinuity</td>
+                    <td>Accept the new sequence without counting the gap as lost</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            For example, as illustrated in Figure 13, if the
+            receiver accepts frame 101 followed by frame 104,
+            it identifies frames 102 and 103 as missing. The
+            firmware increments its loss counter by two and
+            requests two frames of silence before playing
+            frame 104.
+        </p>
+
+        <p>
+            Inserting silence preserves the approximate timing
+            of the original audio stream during short gaps.
+            We limit the number of inserted frames to three,
+            corresponding to 24 ms of silence. This prevents
+            a large sequence gap from producing an unnecessarily
+            long interruption before newly received audio can
+            be played.
+        </p>
+
+        <p>
+            Since sequence numbers originate from the transmitter's
+            microphone frame counter, a skipped microphone frame
+            or dropped echo cancellation job can produce the same
+            sequence gap as a packet lost during transmission.
+            This distinction is important when interpreting the
+            measurements presented in
+            <a href="performance.html">System Performance</a>.
+        </p>
+
+        <h3 id="rx-queue">Receive Queue</h3>
+
+        <p>
+            The receive callback places accepted audio frames
+            into a circular queue containing 16 entries. Each
+            entry stores the 128 PCM samples and an associated
+            count indicating how many silent frames should be
+            inserted before that frame.
+        </p>
+
+<pre><code>if (rxq_wr - rxq_rd &lt; RXQ) {
+    uint32_t slot = rxq_wr % RXQ;
+
+    pbuf_copy_partial(p, rxq[slot],
+                      sizeof(rxq[slot]),
+                      sizeof(seq));
+
+    rxq_gap[slot] = fill;
+
+    __dmb();
+    rxq_wr++;
+}</code></pre>
+
+        <p>
+            The receive queue uses separate read and write
+            counters to track the number of available frames.
+            The data memory barrier ensures that the audio
+            samples and gap information are written before
+            the updated write counter becomes visible to
+            the main loop. If the queue is full, the incoming
+            frame is discarded.
+        </p>
+
+        <p>
+            Once the packet has been processed, the callback
+            releases the original lwIP buffer using
+            <code>pbuf_free()</code>. Digital gain adjustment,
+            DAC conversion, and silence insertion are handled
+            separately by the main loop to keep the receive
+            callback short.
+        </p>
+
+        <h2 id="prefill">Playback Buffering</h2>
+
+        <p>
+            The receive queue and playback ring serve different
+            purposes. The receive queue temporarily holds audio
+            delivered by the networking stack, while the playback
+            ring stores audio that has been converted into the
+            command format required by the DAC.
+        </p>
+
+        <p>
+            During each iteration of the main loop, Core 0
+            transfers pending frames from the receive queue
+            into the playback ring.
+        </p>
+
+<pre><code>while (rxq_rd != rxq_wr) {
+    uint32_t slot = rxq_rd % RXQ;
+
+    for (int k = 0; k &lt; rxq_gap[slot]; k++) {
+        ring_push_frame(NULL);
+    }
+
+    ring_push_frame(rxq[slot]);
+
+    __dmb();
+    rxq_rd++;
+}</code></pre>
+
+        <p>
+            Passing <code>NULL</code> to
+            <code>ring_push_frame()</code> inserts a complete
+            frame of midscale DAC commands, representing silence.
+            The received PCM frame is then converted and added
+            to the playback ring.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-playback">
+                <img src="../figures/playback_buffer.png"
+                     alt="Receive queue and playback ring showing
+                     sequence gap detection, silence insertion,
+                     DAC conversion, and continuous playback.">
+            </a>
+            <figcaption>
+                Figure 13. Receive and playback buffering. Incoming
+                PCM frames are queued before conversion to DAC
+                commands. Missing frames are represented by
+                silence, and playback begins once six frames
+                are available in the playback ring.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-playback">
+            <a href="#_">
+                <img src="../figures/playback_buffer.png"
+                     alt="Enlarged receive and playback buffer diagram.">
+            </a>
+        </div>
+
+        <p>
+            The playback ring holds up to 16 frames of audio.
+            During startup, the DAC outputs silence until six
+            frames (48 ms) have accumulated. Playback then
+            proceeds at a rate of one frame every 8 ms.
+        </p>
+
+        <p>
+            If the playback ring becomes empty, the firmware
+            returns to the buffering state and waits for six
+            frames to accumulate before resuming playback.
+            This reduces repeated interruptions during periods
+            of inconsistent packet delivery.
+        </p>
+
+        <p>
+            If the playback ring reaches its full capacity,
+            additional frames are discarded until space becomes
+            available. The effect of playback buffer occupancy
+            on communication latency is discussed in
+            <a href="performance.html#concurrency">System Performance</a>.
+        </p>
+
+        <h3 id="drift">Clock Drift</h3>
+
+        <p>
+            Each speakerphone uses its own hardware clock.
+            Although both devices are configured for a sampling
+            frequency of 16 kHz, small differences in their
+            actual sampling rates can cause the playback
+            buffer to gradually fill or drain.
+        </p>
+
+        <p>
+            For example, a relative clock difference of 20
+            parts per million (ppm) would produce a mismatch
+            of 0.32 samples per second, accumulating to one
+            complete 128-sample frame after approximately
+            6 minutes and 40 seconds.
+        </p>
+
+        <p>
+            Our implementation does not perform adaptive
+            resampling or explicit clock synchronization.
+            Consequently, sustained clock drift could eventually
+            cause a playback buffer underrun or overflow during
+            an extended conversation.
+        </p>
+
+        <h2 id="lwip-threading">lwIP Synchronization</h2>
+
+        <p>
+            We linked the firmware against the Pico SDK's
+            <code>pico_cyw43_arch_lwip_threadsafe_background</code>
+            library, allowing the wireless driver and lwIP
+            to process incoming packets in the background
+            while the main application continues executing.
+        </p>
+
+        <p>
+            Since network callbacks can execute asynchronously
+            with respect to the main loop, we surround lwIP
+            operations in the main loop with
+            <code>cyw43_arch_lwip_begin()</code> and
+            <code>cyw43_arch_lwip_end()</code>. The following
+            example shows the initialization of the UDP
+            control block and receive callback.
+        </p>
+
+<pre><code>cyw43_arch_lwip_begin();
+
+struct udp_pcb *pcb = udp_new();
+udp_bind(pcb, IP_ANY_TYPE, UDP_PORT);
+udp_recv(pcb, recv_cb, NULL);
+
+cyw43_arch_lwip_end();</code></pre>
+
+        <p>
+            All application-level networking operations are
+            performed on Core 0. Core 1 communicates with
+            Core 0 through shared memory and the multicore
+            FIFO, allowing echo cancellation to run concurrently
+            without directly accessing the networking stack.
+        </p>
+
+        <h2 id="net-tricky">Implementation Challenges</h2>
+
+        <p>
+            One unexpected problem during development was that
+            monitoring wireless signal strength could interfere
+            with audio transmission. We initially queried the
+            received signal strength indicator (RSSI) once per
+            second to evaluate the quality of the wireless link.
+            At larger separations, these queries occasionally
+            blocked Core 0 long enough to interrupt audio
+            processing and packet transmission.
+        </p>
+
+        <p>
+            Disabling periodic RSSI polling substantially improved
+            communication reliability. We therefore disabled it
+            in the final firmware. A comparison of wireless
+            performance with and without RSSI polling is presented
+            in <a href="performance.html#packet-loss">System Performance</a>.
+        </p>
+
+        <nav class="section-footer-nav" aria-label="Section navigation">
+            <a href="audio_io.html">
+                <span class="dir">Previous</span>
+                Audio I/O
+            </a>
+            <a href="echo_canceller.html" class="next">
+                <span class="dir">Next</span>
+                Echo Canceller
+            </a>
+        </nav>
+
+    </article>
+</div>
+
+<footer class="site-footer">
+    <p class="footer-brand">pico_phone</p>
+    <p class="footer-authors">
+        Guillaume Ah-Hot (gaa59) &middot; Aariv Mody (aam325)
+    </p>
+    <p class="footer-course">
+        ECE 4760 &middot; Cornell University &middot; Fall 2026
+    </p>
+    <a href="#" class="footer-top">&uarr; Back to top</a>
+</footer>
+
+<script>
+window.MathJax = {
+    tex: {
+        inlineMath: [['$', '$'], ["\\(", "\\)"]],
+        displayMath: [["$$", "$$"], ["\\[", "\\]"]],
+        processEscapes: true,
+        tags: "ams"
+    },
+    options: {
+        skipHtmlTags: ["script", "noscript", "style", "textarea", "pre", "code"]
+    }
+};
+</script>
+
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"
+        id="MathJax-script" async></script>
+
+<script>
+(function () {
+    const links = document.querySelectorAll('.sidebar-nav a');
+
+    const headings = Array.from(links)
+        .map(l => document.getElementById(l.getAttribute('href').slice(1)))
+        .filter(Boolean);
+
+    function onScroll() {
+        let current = headings[0];
+
+        headings.forEach(h => {
+            if (h.getBoundingClientRect().top <= 120) {
+                current = h;
+            }
+        });
+
+        links.forEach(l => {
+            l.classList.toggle(
+                'active',
+                l.getAttribute('href') === '#' + current.id
+            );
+        });
+    }
+
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+})();
+</script>
+
+</body>
+</html>

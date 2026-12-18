@@ -1,0 +1,944 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Audio I/O &middot; pico_phone</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=STIX+Two+Text:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Source+Code+Pro:wght@400;600&display=swap">
+    <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+<nav class="topnav" aria-label="Site navigation">
+    <a class="topnav-brand" href="../index.html">pico_phone</a>
+    <ul class="topnav-links">
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="high_level_design.html">High Level Design</a></li>
+        <li><a href="hardware.html">Hardware</a></li>
+        <li>
+            <span class="active">Software <span class="caret">&#9662;</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="audio_io.html" class="active">Audio I/O</a></li>
+                <li><a href="networking.html">Networking</a></li>
+                <li><a href="echo_canceller.html">Echo Canceller</a></li>
+            </ul>
+        </li>
+        <li>
+            <span>Results <span class="caret">&#9662;</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="performance.html">System Performance</a></li>
+                <li><a href="aec_results.html">Echo Cancellation Results</a></li>
+            </ul>
+        </li>
+        <li><a href="conclusions.html">Conclusions</a></li>
+        <li><a href="appendix.html">Appendix</a></li>
+    </ul>
+</nav>
+<div class="section-layout">
+
+    <aside class="sidebar" aria-label="Page contents">
+        <p class="sidebar-label">On this page</p>
+        <ul class="sidebar-nav">
+            <li><a href="#pio-i2s">PIO I2S Capture</a></li>
+            <li><a href="#pio-program" class="sub">PIO Program</a></li>
+            <li><a href="#clock-config" class="sub">Clock Configuration</a></li>
+            <li><a href="#mic-dma">Microphone DMA</a></li>
+            <li><a href="#ping-pong" class="sub">Ping-Pong Buffering</a></li>
+            <li><a href="#synchronization" class="sub">Frame Synchronization</a></li>
+            <li><a href="#preprocessing">Audio Preprocessing</a></li>
+            <li><a href="#sample-format" class="sub">Sample Extraction</a></li>
+            <li><a href="#highpass" class="sub">High-Pass Filter</a></li>
+            <li><a href="#dac-dma">DAC Playback</a></li>
+            <li><a href="#dac-format" class="sub">DAC Sample Format</a></li>
+            <li><a href="#dac-timing" class="sub">Timer-Paced DMA</a></li>
+            <li><a href="#ref-history">Playback Reference</a></li>
+            <li><a href="#ref-alignment" class="sub">Reference Alignment</a></li>
+            <li><a href="#audio-tricky">Implementation Challenges</a></li>
+        </ul>
+    </aside>
+
+    <article class="section-content">
+
+        <header class="section-header">
+            <p class="section-eyebrow">Software</p>
+            <h1>Audio I/O</h1>
+        </header>
+
+        <p>
+            Each speakerphone continuously captures microphone audio
+            while playing audio received from the other device.
+            At a sampling frequency of 16 kHz, both interfaces must
+            handle a new sample every 62.5 &micro;s. We used programmable
+            I/O (PIO) and direct memory access (DMA) to maintain this
+            timing independently of the processor, allowing Core 0
+            to handle complete frames of 128 samples every 8 ms.
+        </p>
+
+        <h2 id="pio-i2s">PIO I2S Capture</h2>
+
+        <p>
+            The INMP441 microphone communicates using the Inter-IC
+            Sound (I2S) protocol. The interface consists of three
+            signals. Serial clock (SCK) determines when individual
+            bits are transferred, word select (WS) identifies the
+            current audio channel, and serial data (SD) carries the
+            microphone samples.
+        </p>
+
+        <p>
+            The Pico generates both SCK and WS, while the microphone
+            supplies the serial data. Since the RP2350 does not have
+            a dedicated I2S peripheral, we implemented the interface
+            using a PIO state machine.
+        </p>
+
+        <table>
+            <caption>
+                Table 4. GPIO assignments for the INMP441 microphone.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Signal</th>
+                    <th>GPIO</th>
+                    <th>Direction relative to Pico</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>WS</td>
+                    <td>26</td>
+                    <td>Output</td>
+                </tr>
+                <tr>
+                    <td>SCK</td>
+                    <td>27</td>
+                    <td>Output</td>
+                </tr>
+                <tr>
+                    <td>SD</td>
+                    <td>28</td>
+                    <td>Input</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            Each I2S frame consists of two 32-bit time slots,
+            corresponding to the left and right audio channels.
+            We configured the microphone to transmit on the left
+            channel. The PIO state machine therefore captures data
+            during the left slot and continues generating clock
+            pulses during the unused right slot.
+        </p>
+
+        <p>
+            One I2S frame corresponds to a single microphone sample.
+            Throughout the remainder of the report, an audio frame
+            refers to a group of 128 such samples used for processing
+            and wireless transmission.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-i2s">
+                <img src="../figures/i2s_timing.png"
+                     alt="I2S timing diagram showing the serial clock,
+                     word select, and microphone data during the left
+                     and right channel slots.">
+            </a>
+            <figcaption>
+                Figure 7. I2S microphone interface timing. Each sample
+                period contains 64 serial clock cycles. The PIO state
+                machine captures the left channel and generates the
+                remaining clock cycles without reading the right channel.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-i2s">
+            <a href="#_">
+                <img src="../figures/i2s_timing.png"
+                     alt="Enlarged I2S timing diagram.">
+            </a>
+        </div>
+
+        <h3 id="pio-program">PIO Program</h3>
+
+        <p>
+            The complete PIO program used for microphone acquisition
+            is shown below. We use two side-set bits to control WS
+            and SCK simultaneously with the execution of each PIO
+            instruction.
+        </p>
+
+<pre><code>.program i2s_in
+.side_set 2
+
+.wrap_target
+    set x, 30      side 0b00
+lslot:
+    in pins, 1     side 0b10
+    jmp x-- lslot  side 0b00
+    in pins, 1     side 0b10
+
+    set x, 30      side 0b01
+rslot:
+    nop            side 0b11
+    jmp x-- rslot  side 0b01
+    nop            side 0b11
+.wrap</code></pre>
+
+        <p>
+            The least significant side-set bit controls WS, and the
+            second bit controls SCK. Since PIO side-set pins are
+            assigned consecutively, SCK must occupy the GPIO
+            immediately following WS. We enforce this requirement
+            at compile time.
+        </p>
+
+        <p>
+            During the left channel slot, the
+            <code>in pins, 1</code> instruction raises SCK and
+            shifts one bit from the microphone into the input shift
+            register. The following <code>jmp</code> instruction
+            lowers SCK and decrements the scratch register
+            <code>x</code>.
+        </p>
+
+        <p>
+            Initializing <code>x</code> to 30 produces 31 iterations
+            of the loop, including the final iteration in which the
+            branch is not taken. An additional
+            <code>in pins, 1</code> instruction captures the 32nd bit.
+            The right channel uses the same timing, with
+            <code>nop</code> instructions replacing the input
+            instructions.
+        </p>
+
+        <p>
+            The PIO input shift register is configured to shift left
+            and automatically push its contents into the receive
+            FIFO after 32 bits have been collected.
+        </p>
+
+<pre><code>sm_config_set_in_pins(&amp;c, PIN_SD);
+sm_config_set_sideset_pins(&amp;c, PIN_WS);
+sm_config_set_in_shift(&amp;c, false, true, 32);
+sm_config_set_fifo_join(&amp;c, PIO_FIFO_JOIN_RX);</code></pre>
+
+        <p>
+            Since the state machine only receives data, we join its
+            transmit and receive FIFOs to provide an eight-word
+            receive FIFO. This provides additional temporary storage
+            if a DMA transfer is delayed.
+        </p>
+
+        <h3 id="clock-config">Clock Configuration</h3>
+
+        <p>
+            Each serial clock cycle requires two PIO instructions,
+            one to raise SCK and one to lower it. With 32 clock
+            cycles per channel and two channels per I2S frame,
+            the state machine executes 128 instructions per
+            microphone sample.
+        </p>
+
+        <p>
+            To achieve a sampling frequency of 16 kHz, the required
+            PIO state machine frequency is
+        </p>
+
+        $$
+        f_{\text{PIO}} = 128 \times 16000
+        = 2.048 \text{ MHz}.
+        $$
+
+        <p>
+            This produces a serial clock frequency of 1.024 MHz.
+            We calculate the PIO clock divider from the system
+            clock frequency during initialization.
+        </p>
+
+<pre><code>float div = (float)clock_get_hz(clk_sys)
+            / (FS_HZ * 128.0f);
+
+sm_config_set_clkdiv(&amp;c, div);</code></pre>
+
+        <p>
+            At a system clock frequency of 150 MHz, this corresponds
+            to a clock divider of approximately 73.2422.
+        </p>
+
+        <h2 id="mic-dma">Microphone DMA</h2>
+
+        <h3 id="ping-pong">Ping-Pong Buffering</h3>
+
+        <p>
+            Once the PIO state machine is running, it produces one
+            32-bit word every 62.5 &micro;s. We use two DMA channels
+            and two alternating memory buffers to transfer these
+            words from the PIO receive FIFO into SRAM.
+        </p>
+
+        <p>
+            Each DMA channel is responsible for filling one buffer
+            containing 128 words. The read address remains fixed
+            at the PIO receive FIFO, while the write address
+            increments after each transfer. The PIO receive data
+            request (DREQ) controls when the DMA channel is
+            permitted to transfer a word.
+        </p>
+
+<pre><code>channel_config_set_transfer_data_size(&amp;d, DMA_SIZE_32);
+channel_config_set_read_increment(&amp;d, false);
+channel_config_set_write_increment(&amp;d, true);
+
+channel_config_set_dreq(
+    &amp;d, pio_get_dreq(pio, sm, false)
+);
+
+channel_config_set_chain_to(&amp;d, mch[1 - i]);</code></pre>
+
+        <p>
+            The two channels are chained to one another. When the
+            first channel finishes filling its buffer, the DMA
+            controller automatically starts the second channel.
+            The processor can then access the completed buffer
+            while the next frame is being acquired.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-dma">
+                <img src="../figures/dma_pingpong.png"
+                     alt="Timing diagram showing two DMA channels
+                     alternately filling microphone buffers while
+                     Core 0 processes completed frames.">
+            </a>
+            <figcaption>
+                Figure 8. Ping-pong DMA operation during microphone
+                acquisition. Each channel captures 128 samples over
+                an 8 ms interval while the previously completed
+                buffer is available for processing.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-dma">
+            <a href="#_">
+                <img src="../figures/dma_pingpong.png"
+                     alt="Enlarged microphone DMA timing diagram.">
+            </a>
+        </div>
+
+        <p>
+            Although the microphone produces 24-bit audio, storing
+            samples as 32-bit words allows the DMA controller to
+            transfer the contents of the PIO receive FIFO directly
+            into memory. The two 128-word buffers occupy a combined
+            1024 bytes of SRAM.
+        </p>
+
+        <p>
+            Each completed transfer generates an interrupt on
+            <code>DMA_IRQ_0</code>. The interrupt service routine
+            acknowledges the interrupt and restores the write
+            address of the completed channel to the beginning of
+            its buffer.
+        </p>
+
+<pre><code>dma_channel_acknowledge_irq0(mch[i]);
+
+dma_channel_set_write_addr(
+    mch[i], mic_buf[i], false
+);</code></pre>
+
+        <p>
+            Passing <code>false</code> prevents the channel from
+            immediately restarting. It will instead be triggered
+            by the completion of the other DMA channel.
+        </p>
+
+        <h3 id="synchronization">Frame Synchronization</h3>
+
+        <p>
+            The microphone interrupt handler also records a frame
+            counter and a timestamp corresponding to the completion
+            of each transfer. Core 0 uses the counter to determine
+            which buffer contains the most recently completed
+            frame, while the timestamp is used to align the
+            microphone samples with the DAC playback history.
+        </p>
+
+        <p>
+            A potential race condition arises if the main loop reads
+            the frame counter immediately before a DMA interrupt
+            and reads the timestamp immediately afterward. In this
+            case, the counter and timestamp could correspond to two
+            different frames.
+        </p>
+
+        <p>
+            We address this using a sequence-lock (seqlock)
+            mechanism. The interrupt handler increments a counter,
+            <code>mic_meta_seq</code>, before and after updating
+            the shared variables.
+        </p>
+
+<pre><code>mic_meta_seq++;
+__dmb();
+
+mic_frames++;
+mic_last_end_us = now_us;
+
+__dmb();
+mic_meta_seq++;</code></pre>
+
+        <p>
+            An odd sequence count indicates that an update is in
+            progress. An even count indicates that the interrupt
+            handler has completed its update. The data memory
+            barriers enforce the ordering of the memory accesses
+            surrounding these updates.
+        </p>
+
+        <p>
+            The main loop reads the sequence count before and after
+            copying the frame metadata. It accepts the result only
+            if both sequence counts are identical and even.
+            Otherwise, it retries the operation. This allows the
+            main loop to obtain a consistent snapshot without
+            disabling microphone interrupts.
+        </p>
+
+        <p>
+            The firmware also checks for gaps in the microphone
+            frame counter. If multiple frames have completed since
+            the previous iteration of the main loop, the number
+            of skipped frames is added to
+            <code>mic_missed</code>. This counter measures missed
+            local microphone frames independently of packet loss
+            on the wireless network.
+        </p>
+
+        <h2 id="preprocessing">Audio Preprocessing</h2>
+
+        <h3 id="sample-format">Sample Extraction</h3>
+
+        <p>
+            The data stored in each microphone DMA buffer consists
+            of 32-bit words containing the microphone's 24-bit
+            signed output. The I2S protocol introduces a one-bit
+            delay between the transition of WS and the most
+            significant bit of the corresponding audio sample.
+            Consequently, the captured word must be realigned
+            before extracting the sample.
+        </p>
+
+<pre><code>int32_t s24 =
+    ((int32_t)((uint32_t)b[i] &lt;&lt; 1)) &gt;&gt; 8;
+
+int32_t v = mic_highpass(s24 &gt;&gt; 8);
+
+aec_job.near[i] = (int16_t)v;</code></pre>
+
+        <p>
+            The initial left shift discards the leading bit and
+            places the microphone's sign bit in the most significant
+            position of the 32-bit word. The result is cast to a
+            signed integer and shifted right by eight bits to
+            recover the signed 24-bit sample.
+        </p>
+
+        <p>
+            A second arithmetic right shift removes the eight
+            least significant bits, producing a signed 16-bit
+            sample for subsequent processing.
+        </p>
+
+        <p>
+            During initialization, the firmware discards the
+            first 50 microphone frames (400 ms) to allow the
+            microphone output to settle.
+        </p>
+
+        <h3 id="highpass">Microphone High-Pass Filter</h3>
+
+        <p>
+            Before passing the microphone samples to the echo
+            canceller, we apply a second-order Butterworth
+            high-pass filter with a cutoff frequency of 150 Hz.
+            The filter attenuates DC offsets and low-frequency
+            disturbances that contribute little to speech
+            intelligibility.
+        </p>
+
+        <p>
+            The filter is implemented as a second-order infinite
+            impulse response (IIR) filter using the transposed
+            direct form II structure. Its transfer function is
+        </p>
+
+        $$
+        H(z) =
+        \frac{b_0+b_1z^{-1}+b_2z^{-2}}
+        {1+a_1z^{-1}+a_2z^{-2}}.
+        $$
+
+        <p>
+            The coefficients used in the firmware are listed below.
+        </p>
+
+        <table>
+            <caption>
+                Table 5. Microphone high-pass filter coefficients
+                for a sampling frequency of 16 kHz.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Coefficient</th>
+                    <th>Value</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>$b_0$</td><td>0.95920315</td></tr>
+                <tr><td>$b_1$</td><td>-1.91840630</td></tr>
+                <tr><td>$b_2$</td><td>0.95920315</td></tr>
+                <tr><td>$a_1$</td><td>-1.91674122</td></tr>
+                <tr><td>$a_2$</td><td>0.92007138</td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            The following excerpt from <code>mic_highpass()</code>
+            shows the filter calculation. The two state variables
+            persist between consecutive samples and audio frames.
+        </p>
+
+<pre><code>float x = (float)pcm;
+float y = 0.95920315f * x + mic_hp_z1;
+
+mic_hp_z1 = -1.91840630f * x
+          + 1.91674122f * y
+          + mic_hp_z2;
+
+mic_hp_z2 = 0.95920315f * x
+          - 0.92007138f * y;</code></pre>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-highpass">
+                <img src="../figures/highpass_response.png"
+                     alt="Calculated magnitude response of the
+                     second-order microphone high-pass filter
+                     with a cutoff frequency of 150 Hz.">
+            </a>
+            <figcaption>
+                Figure 9. Calculated frequency response of the
+                microphone high-pass filter using the coefficients
+                implemented in the firmware.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-highpass">
+            <a href="#_">
+                <img src="../figures/highpass_response.png"
+                     alt="Enlarged high-pass filter frequency response.">
+            </a>
+        </div>
+
+        <p>
+            At the cutoff frequency, the filter attenuates the
+            input by approximately 3 dB. Below the cutoff frequency,
+            the attenuation increases at approximately 40 dB per
+            decade. The relatively low filter order keeps the
+            computational cost of preprocessing small.
+        </p>
+
+        <h2 id="dac-dma">Timer-Paced DAC Playback</h2>
+
+        <p>
+            Audio received over WiFi is played through an MCP4822
+            12-bit DAC connected to the Pico's SPI0 peripheral.
+            We configured SPI0 for 16-bit transfers, with the most
+            significant bit transmitted first, and requested a
+            serial clock frequency of 10 MHz.
+        </p>
+
+<pre><code>spi_init(SPI_PORT, 10 * 1000 * 1000);
+
+spi_set_format(SPI_PORT, 16,
+               SPI_CPOL_0, SPI_CPHA_0,
+               SPI_MSB_FIRST);</code></pre>
+
+        <table>
+            <caption>
+                Table 6. GPIO assignments for the MCP4822 DAC.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Signal</th>
+                    <th>GPIO</th>
+                    <th>Function</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>CS</td>
+                    <td>1</td>
+                    <td>Chip select</td>
+                </tr>
+                <tr>
+                    <td>SCK</td>
+                    <td>2</td>
+                    <td>SPI serial clock</td>
+                </tr>
+                <tr>
+                    <td>SDI</td>
+                    <td>3</td>
+                    <td>Serial data input to DAC</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h3 id="dac-format">DAC Sample Format</h3>
+
+        <p>
+            Received audio samples are represented as signed
+            16-bit integers, while the MCP4822 accepts unsigned
+            12-bit values. Before placing samples into the
+            playback ring, we apply a digital gain, reduce the
+            sample resolution, and center the waveform around
+            the DAC's midscale value.
+        </p>
+
+<pre><code>int32_t v = ((int32_t)s[i] * (1 &lt;&lt; GAIN_SHIFT)) &gt;&gt; 4;
+
+if (v &gt; 2047)  v = 2047;
+if (v &lt; -2048) v = -2048;
+
+ring[idx][i] = DAC_CFG_A | (uint16_t)(v + 2048);</code></pre>
+
+        <p>
+            Setting <code>GAIN_SHIFT</code> to 2 provides a
+            digital amplitude gain of four. The subsequent
+            four-bit right shift converts the sample from
+            16-bit to 12-bit resolution. We clamp the result
+            to the range $-2048$ to $2047$ to prevent numerical
+            wraparound when the amplified signal exceeds the
+            DAC's range.
+        </p>
+
+        <p>
+            Adding 2048 converts the signed sample to an unsigned
+            value. We then combine it with the configuration word
+            <code>0x3000</code>, which selects channel A, unity
+            analog gain, and active operation. A zero-valued PCM
+            sample therefore produces the midscale DAC command
+            <code>0x3800</code>.
+        </p>
+
+        <h3 id="dac-timing">Timer-Paced DMA</h3>
+
+        <p>
+            The SPI clock determines how quickly an individual
+            DAC command is transmitted, while the audio sampling
+            frequency determines how often a new command must
+            be sent. We used a DMA pacing timer to initiate
+            transfers at 16 kHz.
+        </p>
+
+        <p>
+            The DMA timer generates transfer requests at a
+            frequency determined by the system clock and two
+            integer parameters, $X$ and $Y$.
+        </p>
+
+        $$
+        f_{\text{DMA}} =
+        f_{\text{sys}}\frac{X}{Y}.
+        $$
+
+<pre><code>uint32_t sys = clock_get_hz(clk_sys);
+
+int timer = dma_claim_unused_timer(true);
+
+dma_timer_set_fraction(
+    timer, 2, sys / (FS_HZ / 2)
+);</code></pre>
+
+        <p>
+            For a 150 MHz system clock, the firmware sets
+            $X=2$ and $Y=18750$, giving
+        </p>
+
+        $$
+        f_{\text{DMA}} =
+        150 \times 10^6 \times \frac{2}{18750}
+        = 16000 \text{ Hz}.
+        $$
+
+        <p>
+            Each DMA transfer writes one 16-bit command from
+            memory to the SPI0 data register. As with microphone
+            acquisition, playback uses two chained DMA channels
+            operating on alternating 128-sample buffers.
+        </p>
+
+        <p>
+            When a channel completes its transfer, it triggers
+            the other channel and generates an interrupt on
+            <code>DMA_IRQ_1</code>. The interrupt handler restores
+            the completed channel's read address, records the
+            block number and completion timestamp, and refills
+            the available buffer using <code>dac_fill_block()</code>.
+        </p>
+
+        <p>
+            If the playback ring becomes empty, the firmware
+            fills the DMA buffer with midscale DAC commands
+            representing silence. Playback of received audio
+            resumes once six frames have accumulated. This
+            allows the DAC to continue operating at 16 kHz
+            during interruptions in wireless communication.
+        </p>
+
+        <h2 id="ref-history">Playback Reference History</h2>
+
+        <p>
+            Acoustic echo cancellation requires a reference signal
+            corresponding to the audio responsible for the echo
+            captured by the microphone. Although the received UDP
+            packets contain the original audio samples, their
+            arrival times do not directly indicate when those
+            samples are played through the speaker.
+        </p>
+
+        <p>
+            For example, an incoming audio frame may remain in
+            the playback buffer for several frame periods before
+            reaching the DAC. The digital gain, clipping, and
+            insertion of silence during an underrun can also
+            cause the DAC input to differ from the original
+            received PCM signal.
+        </p>
+
+        <p>
+            To account for these differences, we maintain a
+            circular history buffer containing the digital
+            samples prepared for DAC playback. Whenever
+            <code>dac_fill_block()</code> prepares a new DMA
+            buffer, it simultaneously stores a signed PCM
+            representation of each DAC command in the reference
+            history.
+        </p>
+
+<pre><code>static inline int16_t dac_word_to_ref_pcm(uint16_t w) {
+    int32_t code12 = (int32_t)(w &amp; 0x0FFFu) - 2048;
+    return (int16_t)(code12 * 16);
+}</code></pre>
+
+        <p>
+            Masking the DAC word with <code>0x0FFF</code> removes
+            the configuration bits. Subtracting 2048 removes the
+            midscale offset, and multiplying by 16 restores the
+            sample to a 16-bit amplitude scale.
+        </p>
+
+        <p>
+            The reference history stores eight blocks of 128
+            samples, corresponding to 64 ms of audio and occupying
+            2048 bytes of SRAM. When the DAC outputs silence
+            during a playback underrun, the corresponding
+            reference samples are also set to zero.
+        </p>
+
+        <h3 id="ref-alignment">Reference Alignment</h3>
+
+        <p>
+            Although microphone acquisition and DAC playback
+            operate at the same nominal sampling frequency, their
+            DMA transfers do not necessarily begin at the same
+            instant. Consequently, a microphone frame can overlap
+            portions of two different DAC playback blocks.
+        </p>
+
+        <p>
+            To determine which reference samples correspond to
+            a completed microphone frame, we record timestamps
+            in both DMA interrupt handlers. The function
+            <code>ref_snapshot_build()</code> calculates the
+            difference between the microphone completion timestamp
+            and the most recent recorded DAC completion timestamp.
+        </p>
+
+        $$
+        \Delta t = t_{\text{mic}} - t_{\text{DAC}}.
+        $$
+
+        <p>
+            Expressing the timestamp difference in microseconds,
+            the corresponding sample offset is
+        </p>
+
+        $$
+        \Delta n =
+        \operatorname{round}
+        \left(\frac{\Delta t \times 16000}{10^6}\right)
+        =
+        \operatorname{round}
+        \left(\frac{2\Delta t}{125}\right).
+        $$
+
+        <p>
+            The firmware performs this calculation using integer
+            arithmetic and accounts for both positive and negative
+            timestamp differences.
+        </p>
+
+<pre><code>int32_t dt_us = (int32_t)(mic_end_us - done_us);
+
+int32_t delta_s = (dt_us &gt;= 0)
+    ? ((2 * dt_us + 62) / 125)
+    : ((2 * dt_us - 62) / 125);</code></pre>
+
+        <p>
+            If $n_{\text{DAC,end}}$ represents the sample index
+            immediately following the most recently completed
+            DAC block, the estimated starting index of the
+            reference frame is
+        </p>
+
+        $$
+        n_{\text{start}} =
+        n_{\text{DAC,end}} + \Delta n - 128.
+        $$
+
+        <p>
+            The firmware also provides a configurable reference
+            offset, <code>AEC_REF_OFFSET_SAMPLES</code>, which
+            is set to zero in our implementation.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-reference">
+                <img src="../figures/reference_alignment.png"
+                     alt="Illustrative timing diagram showing a
+                     microphone frame overlapping two DAC playback
+                     blocks and the corresponding reference samples.">
+            </a>
+            <figcaption>
+                Figure 10. Example of microphone and playback reference
+                alignment. A microphone frame beginning 2 ms after
+                the start of a DAC block requires 96 samples from
+                that block and 32 samples from the following block.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-reference">
+            <a href="#_">
+                <img src="../figures/reference_alignment.png"
+                     alt="Enlarged playback reference alignment diagram.">
+            </a>
+        </div>
+
+        <p>
+            The reference construction routine handles overlapping
+            frames by copying samples from consecutive blocks in
+            the history buffer, accounting for wraparound at the
+            end of the circular buffer.
+        </p>
+
+        <p>
+            Small variations in interrupt servicing time can cause
+            the measured reference position to fluctuate between
+            frames. To prevent unnecessary shifts in alignment,
+            the firmware maintains an expected starting index
+            that advances by 128 samples after each frame.
+        </p>
+
+        <p>
+            If the measured position differs from the expected
+            position by no more than eight samples
+            (500 &micro;s), the firmware retains the expected
+            position. Larger deviations or missed microphone
+            frames cause the reference to be realigned using
+            the measured timestamps.
+        </p>
+
+        <p>
+            If the required samples are unavailable in the
+            reference history, the firmware marks the reference
+            as invalid and temporarily passes the microphone
+            signal through without echo cancellation.
+        </p>
+
+        <h2 id="audio-tricky">Implementation Challenges</h2>
+
+        <p>
+            One of the main challenges was maintaining continuous
+            audio acquisition while handling wireless communication.
+            With alternating microphone buffers, Core 0 has only
+            8 ms to finish reading a completed buffer before DMA
+            begins overwriting it. Tracking frame numbers allowed
+            us to detect missed frames and prevent discontinuities
+            from going unnoticed by the echo canceller.
+        </p>
+
+        <p>
+            Another challenge was synchronizing microphone acquisition
+            with speaker playback. Although both interfaces operate
+            at 16 kHz, their DMA transfers begin independently.
+            Simply pairing the most recently completed microphone
+            and playback buffers could therefore introduce a timing
+            error into the echo reference. Maintaining a timestamped
+            playback history allowed us to align the two signals
+            at individual sample resolution.
+        </p>
+
+        <nav class="section-footer-nav" aria-label="Section navigation">
+            <a href="hardware.html">
+                <span class="dir">Previous</span>
+                Hardware
+            </a>
+            <a href="networking.html" class="next">
+                <span class="dir">Next</span>
+                Networking
+            </a>
+        </nav>
+
+    </article>
+</div>
+<footer class="site-footer">
+    <p class="footer-brand">pico_phone</p>
+    <p class="footer-authors">
+        Guillaume Ah-Hot (gaa59) &middot; Aariv Mody (aam325)
+    </p>
+    <p class="footer-course">
+        ECE 4760 &middot; Cornell University &middot; Fall 2026
+    </p>
+    <a href="#" class="footer-top">&uarr; Back to top</a>
+</footer>
+<script>
+window.MathJax = {
+    tex: {
+        inlineMath: [['$', '$'], ["\\(", "\\)"]],
+        displayMath: [["$$", "$$"], ["\\[", "\\]"]],
+        processEscapes: true,
+        tags: "ams"
+    },
+    options: { skipHtmlTags: ["script", "noscript", "style", "textarea", "pre", "code"] }
+};
+</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js" id="MathJax-script" async></script>
+<script>
+(function () {
+    const links = document.querySelectorAll('.sidebar-nav a');
+    const headings = Array.from(links).map(l => document.getElementById(l.getAttribute('href').slice(1))).filter(Boolean);
+    function onScroll() {
+        let current = headings[0];
+        headings.forEach(h => { if (h.getBoundingClientRect().top <= 120) current = h; });
+        links.forEach(l => l.classList.toggle('active', l.getAttribute('href') === '#' + current.id));
+    }
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+})();
+</script>
+</body>
+</html>

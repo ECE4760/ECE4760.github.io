@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hardware Design · pico_phone</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=STIX+Two+Text:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Source+Code+Pro:wght@400;600&display=swap">
+    <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+<nav class="topnav" aria-label="Site navigation">
+    <a class="topnav-brand" href="../index.html">pico_phone</a>
+    <ul class="topnav-links">
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="high_level_design.html">High Level Design</a></li>
+        <li><a href="hardware.html" class="active">Hardware</a></li>
+        <li>
+            <span>Software <span class="caret">▾</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="audio_io.html">Audio I/O</a></li>
+                <li><a href="networking.html">Networking</a></li>
+                <li><a href="echo_canceller.html">Echo Canceller</a></li>
+            </ul>
+        </li>
+        <li>
+            <span>Results <span class="caret">▾</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="performance.html">System Performance</a></li>
+                <li><a href="aec_results.html">Echo Cancellation Results</a></li>
+            </ul>
+        </li>
+        <li><a href="conclusions.html">Conclusions</a></li>
+        <li><a href="appendix.html">Appendix</a></li>
+    </ul>
+</nav>
+<div class="section-layout">
+    <aside class="sidebar" aria-label="Page contents">
+        <p class="sidebar-label">On this page</p>
+        <ul class="sidebar-nav">
+            <li><a href="#overview">Overview</a></li>
+            <li><a href="#schematic">Schematic</a></li>
+            <li><a href="#mic">INMP441 I2S Microphone</a></li>
+            <li><a href="#dac">MCP4822 DAC and Output</a></li>
+            <li><a href="#speaker">Speaker</a></li>
+            <li><a href="#controls">Button, LED, and Role Jumper</a></li>
+            <li><a href="#pinmap">Pin Map</a></li>
+            <li><a href="#bom">Parts List</a></li>
+            <li><a href="#build-notes">Build Notes</a></li>
+            <li><a href="#setup">Setup</a></li>
+        </ul>
+    </aside>
+    <article class="section-content">
+        <header class="section-header">
+            <p class="section-eyebrow">Hardware</p>
+            <h1>Hardware Design</h1>
+        </header>
+
+        <p>
+            Both speakerphone nodes use identical hardware and run the same
+            firmware binary. The only physical difference between the access
+            point (AP) and station (STA) units is a single role-select jumper
+            on GPIO 5. Each node consists of a Raspberry Pi Pico 2 W, an
+            INMP441 digital I2S MEMS microphone, an MCP4822 12-bit SPI DAC,
+            and a tactile push button assembled on a solderless breadboard.
+            Audio playback is provided by an external powered speaker
+            connected through a 3.5 mm audio jack.
+        </p>
+
+        <h2 id="overview">Overview</h2>
+        <p>
+            Keeping the external circuitry minimal allowed us to build two
+            identical units while leaving audio capture and playback timing
+            to the RP2350's PIO and DMA peripherals. Each Pico 2 W is powered
+            over USB, with its onboard 3.3 V regulator supplying both the
+            INMP441 microphone and the MCP4822 DAC. The external speakers
+            are powered separately over USB.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-node-photo">
+                <img src="../figures/annotated_photo.jpg"
+                     alt="Annotated photograph of a single speakerphone node showing the Raspberry Pi Pico 2 W and its Wi-Fi module, the INMP441 I2S microphone, the MCP4822 DAC, the 3.5 mm audio jack, the GPIO 5 role jumper, and the GPIO 11 AEC toggle button.">
+            </a>
+            <figcaption>
+                Figure 3. Annotated view of one completed speakerphone node.
+            </figcaption>
+        </figure>
+        <div class="zoom-overlay" id="zoom-node-photo">
+            <a href="#_">
+                <img src="../figures/annotated_photo.jpg" alt="Enlarged annotated photograph of one speakerphone node.">
+            </a>
+        </div>
+
+        <h2 id="schematic">Schematic</h2>
+        <p>
+            The complete circuit schematic for a single node is shown below and corresponds directly
+            to the GPIO assignments listed in the <a href="#pinmap">Pin Map</a> section.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-schematic">
+                <img src="../figures/schematic.png"
+                     alt="Full circuit schematic for one speakerphone node showing the Pico 2 W, INMP441 I2S microphone, MCP4822 DAC, push button, role jumper, and speaker output.">
+            </a>
+            <figcaption>
+                Figure 4. Complete one-node circuit schematic. Both AP and STA units share this
+                wiring, with the GPIO 5 jumper installed only on the AP node.
+            </figcaption>
+        </figure>
+        <div class="zoom-overlay" id="zoom-schematic">
+            <a href="#_">
+                <img src="../figures/schematic.png" alt="Enlarged one-node circuit schematic.">
+            </a>
+        </div>
+
+        <h2 id="mic">INMP441 I2S Microphone</h2>
+        <p>
+            We selected the InvenSense INMP441 omnidirectional MEMS microphone breakout because its
+            integrated 24-bit I2S output eliminates the need for an external analog preamplifier and
+            ADC, while offering a flat 60 Hz to 15 kHz frequency response and 61 dBA SNR. The
+            breakout exposes six pins: <code>VDD</code>, <code>GND</code>, <code>SCK</code>,
+            <code>WS</code>, <code>SD</code>, and <code>L/R</code>.
+        </p>
+        <p>
+            Because the INMP441 is rated for 1.8 V to 3.3 V operation (3.63 V absolute maximum; not
+            5 V tolerant), we power it directly from the Pico's 3.3 V output. Tying <code>L/R</code>
+            to <code>GND</code> configures the microphone to drive <code>SD</code> during the left
+            channel slot and tri-state during the right slot. The Pico's PIO state machine supplies
+            64 serial clock cycles per 16 kHz sample frame (two 32-bit channel slots), producing an
+            <code>SCK</code> frequency of
+        </p>
+
+        $$
+        f_{\text{SCK}} = 64 \times 16\text{ kHz} = 1.024\text{ MHz},
+        $$
+
+        <p>
+            which sits well within the INMP441 datasheet's specified 0.5 MHz to 3.2 MHz clock range
+            (and 7.8 kHz to 50 kHz word-select range). Because the PIO program uses two side-set pins
+            for <code>WS</code> and <code>SCK</code>, they must occupy consecutive GPIOs (GPIO 26
+            and GPIO 27), which is enforced at compile time in <code>pico_phone.c</code>.
+        </p>
+
+        <h2 id="dac">MCP4822 DAC and Output</h2>
+        <p>
+            Audio playback uses a Microchip MCP4822 dual 12-bit buffered voltage-output DAC driven
+            over <code>SPI0</code> at 10 MHz (well below its 20 MHz maximum) in Mode 0 (CPOL 0,
+            CPHA 0) with 16-bit MSB-first transfers. Firmware writes to channel A with 1×
+            internal gain and active output enabled (configuration nibble <code>0x3000</code>),
+            yielding a 0 to 2.048 V output range (0.5 mV/LSB) from the DAC's internal 2.048 V
+            reference. Midscale (code 2048, command <code>0x3800</code>, ~1.024 V) represents
+            digital silence.
+        </p>
+        <p>
+            The <code>LDAC</code> pin is tied directly to <code>GND</code> so each new 12-bit sample
+            latches immediately on the rising edge of <code>CS</code>. The analog output
+            (<code>VOUTA</code>) routes directly to the 3.5 mm audio jack with no external
+            reconstruction filter or series DC-blocking capacitor, relying on the powered speaker's
+            internal input stage for AC coupling and high-frequency roll-off.
+        </p>
+
+        <h2 id="speaker">Speaker</h2>
+        <p>
+            For audio playback, we used Amazon Basics V216US powered desktop
+            speakers that were already available in the ECE 4760 laboratory.
+            These provided a convenient means of testing audio playback
+            without having to construct a separate amplifier circuit.
+            Each speaker connects to the analog output of the MCP4822
+            through a 3.5 mm audio jack and receives power through USB.
+        </p>
+
+        <p>
+            During testing, we kept the speakers at a moderate volume to
+            limit distortion and acoustic feedback. Each speaker was
+            positioned a few inches from its corresponding INMP441
+            microphone, allowing the microphone to pick up the speaker's
+            output and providing an acoustic echo path for evaluating
+            the echo canceller.
+        </p>
+
+        <h2 id="controls">Button, LED, and Role Jumper</h2>
+        <p>
+            All user interaction and node configuration is handled through three simple digital I/Os
+            so that both speakerphones operate standalone without a laptop:
+        </p>
+        <ul>
+            <li>
+                <strong>AEC toggle button (GPIO 11):</strong> A momentary push button wired between
+                GPIO 11 and <code>GND</code> using the RP2350's internal pull-up resistor and a
+                25 ms software debounce interval. Pressing the button switches transmitted audio
+                between processed AEC output and raw high-passed microphone audio for live A/B
+                testing.
+            </li>
+            <li>
+                <strong>AEC status LED (onboard CYW43 LED):</strong> Lit when local AEC output is
+                being transmitted and off when bypassed.
+            </li>
+            <li>
+                <strong>Network role jumper (GPIO 5):</strong> Configured with an internal pull-down
+                resistor and read once at boot. Jumpering GPIO 5 to <code>3V3</code> boots the board
+                as the WiFi access point (<code>192.168.4.1</code>); leaving it unconnected boots
+                the board as the station.
+            </li>
+        </ul>
+
+        <h2 id="pinmap">Pin Map</h2>
+        <p>
+            Table H1 lists all GPIO connections implemented in <code>pico_phone.c</code>. Both nodes
+            share this exact pinout, with the GPIO 5 jumper installed only on the AP unit.
+        </p>
+
+        <table>
+            <caption>
+                Table H1. Raspberry Pi Pico 2 W GPIO assignments per speakerphone node.
+            </caption>
+            <thead>
+                <tr>
+                    <th>GPIO</th>
+                    <th>Function</th>
+                    <th>Connects to</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>26</td><td>I2S WS (PIO side-set bit 0)</td><td>INMP441 WS</td></tr>
+                <tr><td>27</td><td>I2S SCK (PIO side-set bit 1)</td><td>INMP441 SCK</td></tr>
+                <tr><td>28</td><td>I2S SD (PIO input)</td><td>INMP441 SD</td></tr>
+                <tr><td>1</td><td>SPI0 CS</td><td>MCP4822 CS</td></tr>
+                <tr><td>2</td><td>SPI0 SCK</td><td>MCP4822 SCK</td></tr>
+                <tr><td>3</td><td>SPI0 TX</td><td>MCP4822 SDI</td></tr>
+                <tr><td>5</td><td>Role select (internal pull-down)</td><td>Jumper to 3V3 for AP; floating for STA</td></tr>
+                <tr><td>11</td><td>AEC toggle (internal pull-up)</td><td>Push button to GND</td></tr>
+                <tr><td>CYW43 LED</td><td>AEC transmit indicator</td><td>Onboard LED</td></tr>
+            </tbody>
+        </table>
+
+        <h2 id="bom">Parts List</h2>
+        <p>
+            Table H2 lists the hardware components for the two-node speakerphone pair. The INMP441
+            microphone breakouts were purchased as a 3-pack from Amazon ($8.99; two used), and all
+            remaining parts came from ECE 4760 lab stock.
+        </p>
+
+        <table>
+            <caption>
+                Table H2. Bill of materials for the two-node speakerphone system.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Part</th>
+                    <th>Qty</th>
+                    <th>Source</th>
+                    <th>Unit</th>
+                    <th>Total</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>Raspberry Pi Pico 2 W</td>
+                    <td>2</td>
+                    <td>Lab stock</td>
+                    <td>$7.00</td>
+                    <td>$14.00</td>
+                </tr>
+                <tr>
+                    <td>INMP441 I2S mic breakout (3-pack)</td>
+                    <td>1</td>
+                    <td>Amazon</td>
+                    <td>$8.99</td>
+                    <td>$8.99</td>
+                </tr>
+                <tr>
+                    <td>MCP4822 12-bit SPI DAC</td>
+                    <td>2</td>
+                    <td>Lab stock</td>
+                    <td>~$3.50</td>
+                    <td>~$7.00</td>
+                </tr>
+                <tr>
+                    <td>Amazon Basics V216US speaker</td>
+                    <td>2</td>
+                    <td>Lab stock</td>
+                    <td>—</td>
+                    <td>$0.00</td>
+                </tr>
+                <tr>
+                    <td>3.5 mm jacks, buttons, breadboards</td>
+                    <td>2 sets</td>
+                    <td>Lab stock</td>
+                    <td>—</td>
+                    <td>$0.00</td>
+                </tr>
+                <tr>
+                    <td><strong>Total</strong></td>
+                    <td></td>
+                    <td></td>
+                    <td></td>
+                    <td><strong>~$29.99</strong></td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2 id="build-notes">Build Notes</h2>
+        <p>
+            Our first breadboard layout placed the Raspberry Pi Pico 2 W with its micro-USB port at
+            the edge of the board for convenient cable access. However, that orientation positioned
+            the Pico's onboard 2.4 GHz PCB antenna in the middle of the breadboard, with the
+            MCP4822 DAC, jumper wires, and breadboard power strips sitting directly in front of the
+            antenna. The proximity of conductive components and breadboard contacts
+            to the antenna likely affected its radiation characteristics
+            and contributed to the connectivity problems we observed,
+            even at short distances.
+        </p>
+        <p>
+            We rebuilt both breadboards to orient the Pico 2 W with its antenna clear at the edge
+            of the board, keeping the DAC, microphone, and the I2S (1.024 MHz) and SPI (10 MHz)
+            jumper runs behind the microcontroller and away from the antenna. Reorienting the antenna resolved the short-range connectivity
+            problems and allowed us to establish communication at distances
+            of up to 15 m. The remaining effects of distance on frame loss
+            and playback stability are discussed in the
+            <a href="performance.html">System Performance</a> section.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-bb-before">
+                <img src="../figures/breadboard_before.jpg"
+                     alt="Initial breadboard wiring with the Pico 2 W USB port on the edge and the 2.4 GHz antenna buried in the middle behind the DAC.">
+            </a>
+            <figcaption>
+                Figure 5a. Initial breadboard layout with the Pico 2 W USB port on the edge,
+                placing the onboard WiFi antenna in the middle of the board behind the DAC.
+            </figcaption>
+        </figure>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-bb-after">
+                <img src="../figures/breadboard_after.jpg"
+                     alt="Rebuilt breadboard layout with the Pico 2 W antenna positioned at the clear edge of the board.">
+            </a>
+            <figcaption>
+                Figure 5b. Rebuilt breadboard layout with the Pico 2 W antenna positioned at the
+                clear edge of the board and the I2S/SPI wiring routed behind it.
+            </figcaption>
+        </figure>
+        <div class="zoom-overlay" id="zoom-bb-before">
+            <a href="#_">
+                <img src="../figures/breadboard_before.jpg" alt="Enlarged initial breadboard layout.">
+            </a>
+        </div>
+        <div class="zoom-overlay" id="zoom-bb-after">
+            <a href="#_">
+                <img src="../figures/breadboard_after.jpg" alt="Enlarged rebuilt breadboard layout.">
+            </a>
+        </div>
+
+        <h2 id="setup">Setup</h2>
+        <p>
+            Figure 6 shows the complete two-node communication system as we ran it in the lab.
+            Each speakerphone node is powered over USB and connected through its 3.5 mm jack to a
+            powered external speaker. When both boards boot, the AP node hosts the WiFi network and
+            the STA node joins it. The two nodes then stream microphone audio to each other over
+            UDP, so speech picked up at one node plays from the speaker at the other. In this
+            example setup, both boards are raised off the bench to keep their antennas clear of
+            nearby obstructions, which helps reduce packet loss.
+        </p>
+        <p>
+            The USB connection also carries telemetry to a lab PC. In Figure 6b, our Python
+            visualization tool is plotting the live audio and echo canceller signals from that node
+            during a call.
+        </p>
+
+        <div class="figure-pair">
+            <figure class="figure figure-zoomable">
+                <a href="#zoom-setup-1">
+                    <img src="../figures/setup_1.jpg"
+                         alt="One speakerphone node on a breadboard raised on a paper towel roll, with its 3.5 mm output cabled to a pair of powered computer speakers on the lab bench.">
+                </a>
+                <figcaption>
+                    Figure 6a. One node raised on the bench, driving a pair of powered computer
+                    speakers through its 3.5 mm jack.
+                </figcaption>
+            </figure>
+
+            <figure class="figure figure-zoomable">
+                <a href="#zoom-setup-2">
+                    <img src="../figures/setup_2.jpg"
+                         alt="The second speakerphone node on a breadboard raised on a cardboard box, with its USB cable running to a lab PC whose monitor shows live telemetry plots.">
+                </a>
+                <figcaption>
+                    Figure 6b. The second node, with live telemetry from our visualization tool on
+                    the monitor behind it.
+                </figcaption>
+            </figure>
+        </div>
+        <div class="zoom-overlay" id="zoom-setup-1">
+            <a href="#_">
+                <img src="../figures/setup_1.jpg" alt="Enlarged view of the first node's setup.">
+            </a>
+        </div>
+        <div class="zoom-overlay" id="zoom-setup-2">
+            <a href="#_">
+                <img src="../figures/setup_2.jpg" alt="Enlarged view of the second node's setup.">
+            </a>
+        </div>
+
+        <nav class="section-footer-nav" aria-label="Section navigation">
+            <a href="high_level_design.html">
+                <span class="dir">Previous</span>
+                High Level Design
+            </a>
+            <a href="audio_io.html" class="next">
+                <span class="dir">Next</span>
+                Audio I/O
+            </a>
+        </nav>
+    </article>
+</div>
+<footer class="site-footer">
+    <p class="footer-brand">pico_phone</p>
+    <p class="footer-authors">
+        Guillaume Ah-Hot (gaa59) &middot; Aariv Mody (aam325)
+    </p>
+    <p class="footer-course">
+        ECE 4760 &middot; Cornell University &middot; Fall 2026
+    </p>
+    <a href="#" class="footer-top">&uarr; Back to top</a>
+</footer>
+<script>
+window.MathJax = {
+    tex: {
+        inlineMath: [['$', '$'], ["\\(", "\\)"]],
+        displayMath: [["$$", "$$"], ["\\[", "\\]"]],
+        processEscapes: true,
+        tags: "ams"
+    },
+    options: { skipHtmlTags: ["script", "noscript", "style", "textarea", "pre", "code"] }
+};
+</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js" id="MathJax-script" async></script>
+<script>
+(function () {
+    const links = document.querySelectorAll('.sidebar-nav a');
+    const headings = Array.from(links).map(l => document.getElementById(l.getAttribute('href').slice(1))).filter(Boolean);
+    function onScroll() {
+        let current = headings[0];
+        headings.forEach(h => { if (h.getBoundingClientRect().top <= 120) current = h; });
+        links.forEach(l => l.classList.toggle('active', l.getAttribute('href') === '#' + current.id));
+    }
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+})();
+</script>
+</body>
+</html>

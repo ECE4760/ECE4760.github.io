@@ -1,0 +1,958 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>High Level Design &middot; pico_phone</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=STIX+Two+Text:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Source+Code+Pro:wght@400;600&display=swap">
+    <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+
+<nav class="topnav" aria-label="Site navigation">
+    <a class="topnav-brand" href="../index.html">pico_phone</a>
+    <ul class="topnav-links">
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="high_level_design.html" class="active">High Level Design</a></li>
+        <li><a href="hardware.html">Hardware</a></li>
+        <li>
+            <span>Software <span class="caret">&#9662;</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="audio_io.html">Audio I/O</a></li>
+                <li><a href="networking.html">Networking</a></li>
+                <li><a href="echo_canceller.html">Echo Canceller</a></li>
+            </ul>
+        </li>
+        <li>
+            <span>Results <span class="caret">&#9662;</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="performance.html">System Performance</a></li>
+                <li><a href="aec_results.html">Echo Cancellation Results</a></li>
+            </ul>
+        </li>
+        <li><a href="conclusions.html">Conclusions</a></li>
+        <li><a href="appendix.html">Appendix</a></li>
+    </ul>
+</nav>
+
+<div class="section-layout">
+
+    <aside class="sidebar" aria-label="Page contents">
+        <p class="sidebar-label">On this page</p>
+        <ul class="sidebar-nav">
+            <li><a href="#rationale">Rationale and Sources</a></li>
+            <li><a href="#math">Background Math</a></li>
+            <li><a href="#sampling" class="sub">Audio Sampling</a></li>
+            <li><a href="#bandwidth" class="sub">Network Bandwidth</a></li>
+            <li><a href="#frames" class="sub">Frame Size and Buffering</a></li>
+            <li><a href="#echo-model" class="sub">Echo Path Model</a></li>
+            <li><a href="#nlms" class="sub">Normalized LMS</a></li>
+            <li><a href="#structure">Logical Structure</a></li>
+            <li><a href="#architecture" class="sub">System Architecture</a></li>
+            <li><a href="#dual-core" class="sub">Dual-Core Processing</a></li>
+            <li><a href="#tradeoffs">Hardware/Software Tradeoffs</a></li>
+            <li><a href="#audio-tradeoffs" class="sub">Audio Acquisition</a></li>
+            <li><a href="#network-tradeoffs" class="sub">Wireless Communication</a></li>
+            <li><a href="#processing-tradeoffs" class="sub">Signal Processing</a></li>
+            <li><a href="#ip">Related Intellectual Property</a></li>
+        </ul>
+    </aside>
+
+    <article class="section-content">
+
+        <header class="section-header">
+            <h1>High Level Design</h1>
+        </header>
+
+        <h2 id="rationale">Rationale and Sources</h2>
+
+        <p>
+            We wanted to pursue a project that combined our interests
+            in wireless communication and digital signal processing.
+            Guillaume was particularly interested in developing
+            firmware for real-time communication over WiFi, while
+            Aariv was interested in implementing signal processing
+            algorithms on embedded hardware.
+        </p>
+
+        <p>
+            Acoustic echo cancellation (AEC) is a common application
+            of digital signal processing in mobile phones,
+            speakerphones, and video conferencing systems. We were
+            interested in exploring whether we could implement this
+            functionality on a relatively inexpensive microcontroller
+            while simultaneously handling audio acquisition,
+            wireless communication, and playback.
+        </p>
+
+        <p>
+            Previous ECE 4760 projects have also explored wireless
+            audio transmission, including a
+            <a href="https://ece4760.github.io/Projects/Fall2025/ocn3_pz269_kh873/index.html"
+            target="_blank" rel="noopener">wireless audio transceiver</a>
+            developed by Owen Neuman and Pengcheng Zhang in Fall 2025.
+            Their project demonstrated audio transmission between
+            Raspberry Pi Pico W boards using UDP.
+        </p>
+
+        <p>
+            Our objective was to develop a standalone, full-duplex
+            system that allowed two users to communicate simultaneously
+            without wearing headphones or pressing a button to speak.
+            We also wanted the devices to establish their own wireless
+            network so they could operate independently of existing
+            WiFi infrastructure.
+        </p>
+
+        <h2 id="math">Background Math</h2>
+
+        <p>
+            The choice of sampling frequency, audio resolution, and frame
+            size determines how much data must be processed and transmitted
+            by each Pico. These parameters also affect the computational
+            requirements of the echo canceller and the delay experienced
+            by the users.
+        </p>
+
+        <h3 id="sampling">Audio Sampling and Quantization</h3>
+
+        <p>
+            We selected a sampling frequency of 16 kHz because
+            it provides sufficient bandwidth for speech while
+            keeping the computational and networking requirements
+            manageable. According to the Nyquist-Shannon sampling
+            theorem, the sampling frequency must be at least twice
+            the highest frequency component of a band-limited
+            signal.
+        </p>
+
+        $$
+        f_s \geq 2f_{\max}
+        $$
+
+        <p>
+            Our sampling frequency corresponds to a Nyquist
+            frequency of 8 kHz, which accommodates wideband
+            speech. Compared with the 44.1 kHz or 48 kHz sampling
+            rates commonly used for general-purpose audio, this
+            considerably reduces the number of samples that each
+            Pico must process and transmit.
+        </p>
+
+        <p>
+            The INMP441 microphone produces 24-bit signed audio
+            samples over its I2S interface. We retain the upper
+            16 bits of each sample and transmit the audio as
+            signed 16-bit pulse-code modulation (PCM). This
+            reduces the required transmission bandwidth by one
+            third compared with transmitting all 24 bits.
+        </p>
+
+        <p>
+            During playback, the received samples are converted
+            to the unsigned 12-bit representation required by
+            the MCP4822 DAC. Retaining 16-bit samples until this
+            stage avoids introducing additional quantization
+            earlier in the audio processing chain.
+        </p>
+
+        <h3 id="bandwidth">Network Bandwidth</h3>
+
+        <p>
+            For uncompressed mono audio, the required audio bitrate is
+            given by the product of the sampling frequency $f_s$ and
+            the number of bits per sample $b$.
+        </p>
+
+        $$
+        R_{\text{audio}} = f_s b
+        $$
+
+        <p>
+            At our selected sampling frequency and resolution, the
+            one-way audio bitrate is
+        </p>
+
+        $$
+        R_{\text{audio}} = 16000 \times 16
+        = 256000 \text{ bits/s}.
+        $$
+
+        <p>
+            Since both devices transmit continuously, the combined
+            audio bitrate is
+        </p>
+
+        $$
+        R_{\text{total}} = 2 \times 256000
+        = 512000 \text{ bits/s}.
+        $$
+
+        <p>
+            The following table illustrates how the sampling frequency
+            and sample resolution affect the amount of data transmitted.
+        </p>
+
+        <table>
+            <caption>
+                Table 1. Theoretical PCM audio bitrates, excluding
+                packet headers and network overhead.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Sampling Rate</th>
+                    <th>Resolution</th>
+                    <th>One-Way Bitrate</th>
+                    <th>Full-Duplex Bitrate</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>16 kHz</td>
+                    <td>16 bits</td>
+                    <td>256 kbps</td>
+                    <td>512 kbps</td>
+                </tr>
+                <tr>
+                    <td>16 kHz</td>
+                    <td>24 bits</td>
+                    <td>384 kbps</td>
+                    <td>768 kbps</td>
+                </tr>
+                <tr>
+                    <td>44.1 kHz</td>
+                    <td>16 bits</td>
+                    <td>705.6 kbps</td>
+                    <td>1411.2 kbps</td>
+                </tr>
+                <tr>
+                    <td>48 kHz</td>
+                    <td>16 bits</td>
+                    <td>768 kbps</td>
+                    <td>1536 kbps</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            Each UDP packet contains 128 audio samples and a 16-bit
+            sequence number. The sequence number allows the receiver
+            to identify gaps in the incoming audio stream. The total
+            UDP payload size is therefore
+        </p>
+
+        $$
+        L_{\text{payload}} =
+        128 \times \frac{16}{8} + 2
+        = 258 \text{ bytes}.
+        $$
+
+        <p>
+            At 16 kHz, each device generates
+        </p>
+
+        $$
+        f_{\text{packet}} = \frac{16000}{128}
+        = 125 \text{ packets/s}.
+        $$
+
+        <p>
+            Including the sequence numbers, the combined application-level
+            bitrate is
+        </p>
+
+        $$
+        R_{\text{application}} =
+        2 \times 258 \times 8 \times 125
+        = 516 \text{ kbps}.
+        $$
+
+        <p>
+            The actual wireless traffic is higher due to UDP, IP, and
+            WiFi headers, as well as link-layer acknowledgments and
+            any retransmissions.
+        </p>
+
+        <h3 id="frames">Frame Size and Playback Buffering</h3>
+
+        <p>
+            Transmitting each audio sample individually would require
+            each Pico to generate 16,000 packets per second. Instead,
+            we group consecutive samples into frames and transmit one
+            frame per UDP packet.
+        </p>
+
+        <p>
+            For a frame containing $N$ samples, the time required to
+            acquire a complete frame is
+        </p>
+
+        $$
+        T_{\text{frame}} = \frac{N}{f_s}.
+        $$
+
+        <p>
+            Increasing the frame size reduces the number of packets
+            that must be handled by the networking stack. However,
+            it also increases the time spent collecting audio before
+            a frame can be transmitted. Additionally, the loss of a
+            single packet results in a longer interruption in the
+            received audio.
+        </p>
+
+        <table>
+            <caption>
+                Table 2. Effect of frame size on packet rate and frame
+                duration at a sampling frequency of 16 kHz.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Samples per Frame</th>
+                    <th>Frame Duration</th>
+                    <th>Packets per Second</th>
+                    <th>UDP Payload</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>64</td>
+                    <td>4 ms</td>
+                    <td>250</td>
+                    <td>130 bytes</td>
+                </tr>
+                <tr>
+                    <td>128</td>
+                    <td>8 ms</td>
+                    <td>125</td>
+                    <td>258 bytes</td>
+                </tr>
+                <tr>
+                    <td>256</td>
+                    <td>16 ms</td>
+                    <td>62.5</td>
+                    <td>514 bytes</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            We selected a frame size of 128 samples as a compromise
+            between packet processing overhead and latency. This
+            results in a new frame every
+        </p>
+
+        $$
+        T_{\text{frame}} =
+        \frac{128}{16000}
+        = 8 \text{ ms}.
+        $$
+
+        <p>
+            Although the transmitter generates audio at regular
+            intervals, packets do not necessarily arrive at the
+            receiver at equally spaced intervals. Variations in
+            packet arrival time, commonly referred to as jitter,
+            can cause interruptions in playback if the receiver
+            runs out of audio samples.
+        </p>
+
+        <p>
+            To accommodate these variations, the receiver stores
+            incoming audio in a playback buffer and waits until
+            six frames are available before beginning playback.
+            This corresponds to
+        </p>
+
+        $$
+        T_{\text{prefill}} = 6 \times 8
+        = 48 \text{ ms}
+        $$
+
+        <p>
+            of buffered audio. The playback ring has a total
+            capacity of 16 frames, corresponding to 128 ms of
+            audio. A larger initial prefill provides additional
+            protection against interruptions in packet delivery
+            at the expense of increased playback latency.
+        </p>
+
+        <p>
+            These values describe the amount of audio stored in
+            the buffer. The measured end-to-end latency also
+            depends on audio acquisition, processing, wireless
+            transmission, and playback scheduling.
+        </p>
+
+        <h3 id="echo-model">Acoustic Echo Path Model</h3>
+
+        <p>
+            At each speakerphone, the microphone captures a combination
+            of the local user's voice, background noise, and sound
+            produced by the local speaker. The audio received from
+            the other device is referred to as the far-end signal,
+            while the voice of the local user is referred to as the
+            near-end signal.
+        </p>
+
+        <p>
+            The sound reaching the microphone from the speaker differs
+            from the original digital audio signal. The speaker and
+            microphone have their own frequency responses, and the
+            sound travels through the air and reflects off surrounding
+            surfaces before reaching the microphone.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-echo-model">
+                <img src="../figures/echo_path_model.png"
+                    alt="Adaptive acoustic echo cancellation model showing the
+                    physical acoustic path, adaptive FIR filter, echo subtraction,
+                    and NLMS coefficient update.">
+            </a>
+            <figcaption>
+                Figure 1. Simplified acoustic echo cancellation model. The adaptive
+                filter estimates the acoustic path between the speaker and microphone
+                using the far-end playback signal as a reference.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-echo-model">
+            <a href="#_">
+                <img src="../figures/echo_path_model.png"
+                    alt="Enlarged acoustic echo cancellation model.">
+            </a>
+        </div>
+
+        <p>
+            We approximate this acoustic path using a finite impulse
+            response (FIR) filter. Let $x[n]$ represent the far-end
+            reference signal, $h[k]$ represent the impulse response
+            of the acoustic path, and $v[n]$ represent the near-end
+            speech and background noise. The microphone signal
+            $d[n]$ can then be modeled as
+        </p>
+
+        $$
+        d[n] =
+        \sum_{k=0}^{L-1} h[k]x[n-k] + v[n].
+        $$
+
+        <p>
+            If the impulse response were known, the echo could be
+            estimated directly from the far-end reference and
+            subtracted from the microphone signal. In practice, the
+            acoustic path depends on factors such as speaker volume,
+            microphone placement, and the surrounding environment.
+            It can also change during operation, making a fixed set
+            of filter coefficients unsuitable.
+        </p>
+
+        <p>
+            We therefore use an adaptive filter with 256 coefficients
+            to estimate the acoustic path. At a sampling frequency
+            of 16 kHz, this corresponds to a filter duration of
+        </p>
+
+        $$
+        T_{\text{filter}} =
+        \frac{256}{16000}
+        = 16 \text{ ms}.
+        $$
+
+        <p>
+            This allows the filter to model a 16 ms portion of the
+            acoustic impulse response relative to the aligned
+            playback reference. Reflections extending beyond this
+            interval cannot be fully represented by the filter.
+        </p>
+
+        <h3 id="nlms">Normalized Least Mean Squares</h3>
+
+        <p>
+            We use the normalized least mean squares (NLMS) algorithm
+            to adapt the filter coefficients. The algorithm iteratively
+            adjusts its estimate of the acoustic path using the
+            difference between the measured microphone signal and
+            the estimated echo.
+        </p>
+
+        <p>
+            Let the vector of recent far-end samples be
+        </p>
+
+        $$
+        \mathbf{x}[n] =
+        \begin{bmatrix}
+        x[n] & x[n-1] & \cdots & x[n-L+1]
+        \end{bmatrix}^{T}
+        $$
+
+        <p>
+            and let $\mathbf{w}[n]$ represent the current estimate
+            of the acoustic path coefficients. The estimated echo is
+            given by
+        </p>
+
+        $$
+        \hat{y}[n] =
+        \mathbf{w}^{T}[n]\mathbf{x}[n].
+        $$
+
+        <p>
+            Subtracting the estimated echo from the microphone signal
+            produces the residual error
+        </p>
+
+        $$
+        e[n] = d[n] - \hat{y}[n].
+        $$
+
+        <p>
+            During adaptation, the filter coefficients are updated
+            according to the leaky NLMS equation
+        </p>
+
+        $$
+        \mathbf{w}[n+1] =
+        \lambda\mathbf{w}[n]
+        + \frac{\mu e[n]\mathbf{x}[n]}
+        {\delta + \|\mathbf{x}[n]\|^2}.
+        $$
+
+        <p>
+            Here, $\mu$ controls the adaptation rate, $\lambda$
+            is a leakage factor, and $\delta$ is a regularization
+            constant that prevents excessively large updates when
+            the reference signal has very little energy.
+        </p>
+
+        <p>
+            Normalizing the coefficient update by the energy of
+            the reference signal reduces the dependence of the
+            adaptation rate on the volume of the far-end audio.
+            This is useful in a speech application, where the input
+            amplitude varies considerably over time.
+        </p>
+
+        <p>
+            An additional complication arises when both users speak
+            simultaneously, a condition referred to as double talk.
+            During double talk, the error signal contains near-end
+            speech that is unrelated to the acoustic echo. Continuing
+            to adapt under these conditions can degrade the estimate
+            of the acoustic path.
+        </p>
+
+        <p>
+            Our implementation incorporates double-talk detection
+            and maintains separate active and candidate filters.
+            The candidate filter adapts using NLMS, while the active
+            filter provides the echo estimate used for cancellation.
+            The implementation and criteria for selecting between
+            these filters are discussed in the
+            <a href="echo_canceller.html">Echo Canceller</a> section.
+        </p>
+
+        <h2 id="structure">Logical Structure</h2>
+
+        <h3 id="architecture">System Architecture</h3>
+
+        <p>
+            The system consists of two identical speakerphones,
+            each containing a Raspberry Pi Pico 2 W, an INMP441
+            digital microphone, an MCP4822 digital-to-analog
+            converter, and a powered speaker. Both devices run
+            the same firmware. A jumper connected to GPIO 5
+            determines which device operates as the WiFi access
+            point and which operates as the station.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-system">
+                <img src="../figures/block_diagram.png"
+                    alt="System architecture of the two full-duplex WiFi
+                    speakerphones, showing audio acquisition, echo cancellation,
+                    wireless communication, and playback.">
+            </a>
+            <figcaption>
+                Figure 2. Overall system architecture. Both speakerphones perform
+                simultaneous audio transmission and reception. Each echo canceller
+                uses a time-aligned reference derived from its local playback path.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-system">
+            <a href="#_">
+                <img src="../figures/block_diagram.png"
+                    alt="Enlarged system architecture diagram.">
+            </a>
+        </div>
+
+        <p>
+            Each speakerphone maintains two audio paths operating
+            concurrently. The transmit path captures audio from
+            the local microphone, processes it through the echo
+            canceller, and sends the resulting samples to the
+            other device. The receive path accepts incoming UDP
+            packets, buffers the audio, and sends it to the DAC
+            for playback.
+        </p>
+
+        <p>
+            The microphone communicates with the Pico through I2S.
+            A programmable I/O (PIO) state machine generates the
+            required clock signals and reads the incoming audio
+            data. Direct memory access (DMA) transfers the samples
+            into alternating memory buffers, allowing one frame
+            to be processed while the next frame is being acquired.
+        </p>
+
+        <p>
+            On the receive side, incoming audio is placed into a
+            queue before being transferred to the playback ring.
+            A timer-paced DMA transfer supplies the DAC with audio
+            samples over SPI at the required playback rate.
+        </p>
+
+        <p>
+            The transmit and receive paths are connected through
+            the echo canceller. Each device maintains a history
+            of the samples sent to its DAC and uses this history
+            to construct a reference signal corresponding to the
+            audio played during microphone acquisition. This is
+            important because the time at which a packet arrives
+            can differ considerably from the time at which its
+            audio is played through the speaker.
+        </p>
+
+        <h3 id="dual-core">Dual-Core Processing</h3>
+
+        <p>
+            The RP2350 on the Raspberry Pi Pico 2 W contains two
+            processor cores. We divided the workload between them
+            to allow the computationally intensive echo cancellation
+            algorithm to execute concurrently with networking and
+            audio acquisition.
+        </p>
+
+        <table>
+            <caption>
+                Table 3. Distribution of processing tasks between
+                the two RP2350 cores.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Core 0</th>
+                    <th>Core 1</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>WiFi initialization and peer discovery</td>
+                    <td>Acoustic echo estimation</td>
+                </tr>
+                <tr>
+                    <td>UDP transmission and reception</td>
+                    <td>Adaptive filter coefficient updates</td>
+                </tr>
+                <tr>
+                    <td>Microphone acquisition and preprocessing</td>
+                    <td>Double-talk detection</td>
+                </tr>
+                <tr>
+                    <td>DAC playback and buffer management</td>
+                    <td>Active and candidate filter evaluation</td>
+                </tr>
+                <tr>
+                    <td>Playback reference alignment</td>
+                    <td>Residual echo suppression</td>
+                </tr>
+                <tr>
+                    <td>User input and diagnostic reporting</td>
+                    <td>Echo canceller execution timing</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            When a microphone frame becomes available, Core 0
+            preprocesses the samples and retrieves the corresponding
+            playback reference. Both arrays are placed in a shared
+            structure in memory, and Core 0 notifies Core 1 through
+            the RP2350 multicore FIFO.
+        </p>
+
+        <p>
+            Core 1 processes the frame and writes the resulting
+            audio back into the shared structure. Once processing
+            is complete, Core 0 retrieves the output and transmits
+            it to the other speakerphone.
+        </p>
+
+        <p>
+            Since a new microphone frame becomes available every
+            8 ms, Core 1 must process 125 frames per second.
+            If the previous frame is still being processed when
+            the next frame arrives, the new frame is dropped.
+            The firmware records these events to help evaluate
+            real-time performance.
+        </p>
+
+        <h2 id="tradeoffs">Hardware/Software Tradeoffs</h2>
+
+        <h3 id="audio-tradeoffs">Audio Acquisition and Playback</h3>
+
+        <p>
+            We selected the INMP441 digital microphone over an
+            analog microphone connected to the Pico's onboard ADC.
+            The INMP441 performs analog-to-digital conversion
+            internally and provides a digital output over I2S.
+            This simplifies the external analog circuitry and
+            reduces the susceptibility of the microphone signal
+            to noise introduced along the connection between the
+            microphone and the Pico.
+        </p>
+
+        <p>
+            The disadvantage of using an I2S microphone is that
+            the RP2350 does not provide a dedicated I2S
+            peripheral. We therefore implemented the interface
+            using PIO. Each I2S sample period contains 64 serial
+            clock cycles, resulting in a bit clock frequency of
+        </p>
+
+        $$
+        f_{\text{SCK}} =
+        64 \times 16000
+        = 1.024 \text{ MHz}.
+        $$
+
+        <p>
+            Generating this clock and reading individual bits
+            directly in software would place strict timing
+            requirements on the processor. Using PIO allows the
+            interface to operate independently of the CPU once
+            configured, while DMA transfers the captured samples
+            directly into memory.
+        </p>
+
+        <p>
+            We applied a similar approach to audio playback.
+            Using a DMA pacing timer to control transfers to
+            the SPI peripheral avoids the need to service a
+            processor interrupt for every output sample.
+            Together, these decisions reduce the CPU time spent
+            servicing audio peripherals and leave more processing
+            time available for wireless communication and echo
+            cancellation.
+        </p>
+
+        <h3 id="network-tradeoffs">Wireless Communication</h3>
+
+        <p>
+            We chose UDP over TCP because maintaining timely
+            audio playback was a higher priority than guaranteeing
+            the delivery of every individual sample. TCP provides
+            reliable, ordered delivery, but a lost packet can
+            delay the delivery of subsequent audio while the
+            missing data is retransmitted.
+        </p>
+
+        <p>
+            UDP allows the receiver to continue processing newly
+            arrived audio even when an earlier packet is missing.
+            The tradeoff is that the application must handle
+            missing packets and variations in arrival time.
+            We address these issues using sequence numbers,
+            playback buffering, and packet loss concealment.
+        </p>
+
+        <p>
+            We also chose to configure one Pico as a wireless
+            access point. An alternative would have been to
+            connect both devices to an external router or phone
+            hotspot. In that configuration, audio packets would
+            generally need to travel from the transmitting Pico
+            to the access point and then from the access point
+            to the receiving Pico.
+        </p>
+
+        <p>
+            Hosting the access point on one of the speakerphones
+            eliminates this additional wireless transmission
+            and removes the need for a third device. We expected
+            this arrangement to reduce communication overhead
+            and potential sources of delay, although we did not
+            perform a direct latency comparison between the two
+            configurations.
+        </p>
+
+        <p>
+            Finally, we transmitted uncompressed 16-bit PCM audio.
+            Audio compression techniques such as adaptive
+            differential pulse-code modulation (ADPCM) could
+            reduce the required network bandwidth, but would
+            introduce additional encoding and decoding operations
+            as well as quantization error. Using uncompressed PCM
+            simplified the audio pipeline and preserved the
+            transmitted sample values.
+        </p>
+
+        <h3 id="processing-tradeoffs">Signal Processing</h3>
+
+        <p>
+            The computational cost of the echo canceller depends
+            on both the sampling frequency and the number of
+            filter coefficients. For an FIR filter of length $L$,
+            calculating a single echo estimate requires $L$
+            multiply-accumulate operations per sample.
+        </p>
+
+        <p>
+            With a 256-tap filter operating at 16 kHz, the
+            computation required for one continuous echo estimate
+            is approximately
+        </p>
+
+        $$
+        256 \times 16000 =
+        4{,}096{,}000
+        \text{ MACs/s}.
+        $$
+
+        <p>
+            This calculation excludes the additional operations
+            required for coefficient adaptation, candidate filter
+            evaluation, normalization, and residual echo suppression.
+            It illustrates why we dedicated a processor core to
+            acoustic echo cancellation.
+        </p>
+
+        <p>
+            Increasing the filter length would allow the adaptive
+            filter to represent a longer acoustic impulse response,
+            including later reflections from the surrounding
+            environment. However, the computational cost of the
+            time-domain implementation increases linearly with
+            the number of coefficients.
+        </p>
+
+        <p>
+            For example, increasing the filter length to 2048
+            taps would extend the modeled response to 128 ms
+            while increasing the cost of a single time-domain
+            echo estimate by a factor of eight. A frequency-domain
+            implementation could reduce the computational cost
+            for longer filters, at the expense of additional
+            implementation complexity and memory requirements.
+        </p>
+
+        <p>
+            We used single-precision floating-point arithmetic
+            for the adaptive filter. The hardware floating-point
+            support available on the RP2350's Arm Cortex-M33
+            cores allowed us to implement the filter without
+            manually managing the scaling and overflow associated
+            with a fixed-point implementation.
+        </p>
+
+        <h2 id="ip">Related Intellectual Property</h2>
+
+        <p>
+            Acoustic echo cancellation is an established area of
+            digital signal processing with applications in mobile
+            phones and hands-free communication systems. Existing
+            patents cover various approaches to adaptive filtering
+            and double-talk detection. For example,
+            <a href="https://patents.google.com/patent/US9083783/en"
+            target="_blank" rel="noopener">
+                US9083783
+            </a>
+            describes a method of detecting double talk using
+            zero-crossing rates. Our implementation uses a
+            comparison between microphone and playback reference
+            peak amplitudes to control filter adaptation.
+        </p>
+
+        <p>
+            Software licensing, reused code, trademarks, and
+            potential patent opportunities are discussed in the
+            <a href="conclusions.html#ip">Conclusions</a> section.
+        </p>
+
+        <nav class="section-footer-nav" aria-label="Section navigation">
+            <a href="../index.html">
+                <span class="dir">Previous</span>
+                Home
+            </a>
+            <a href="hardware.html" class="next">
+                <span class="dir">Next</span>
+                Hardware
+            </a>
+        </nav>
+
+    </article>
+</div>
+
+<footer class="site-footer">
+    <p class="footer-brand">pico_phone</p>
+    <p class="footer-authors">
+        Guillaume Ah-Hot (gaa59) &middot; Aariv Mody (aam325)
+    </p>
+    <p class="footer-course">
+        ECE 4760 &middot; Cornell University &middot; Fall 2026
+    </p>
+    <a href="#" class="footer-top">&uarr; Back to top</a>
+</footer>
+
+<script>
+window.MathJax = {
+    tex: {
+        inlineMath: [['$', '$'], ["\\(", "\\)"]],
+        displayMath: [["$$", "$$"], ["\\[", "\\]"]],
+        processEscapes: true,
+        tags: "ams"
+    },
+    options: {
+        skipHtmlTags: ["script", "noscript", "style", "textarea", "pre", "code"]
+    }
+};
+</script>
+
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"
+        id="MathJax-script" async></script>
+
+<script>
+(function () {
+    const links = document.querySelectorAll('.sidebar-nav a');
+
+    const headings = Array.from(links)
+        .map(l => document.getElementById(l.getAttribute('href').slice(1)))
+        .filter(Boolean);
+
+    function onScroll() {
+        let current = headings[0];
+
+        headings.forEach(h => {
+            if (h.getBoundingClientRect().top <= 120) {
+                current = h;
+            }
+        });
+
+        links.forEach(l => {
+            l.classList.toggle(
+                'active',
+                l.getAttribute('href') === '#' + current.id
+            );
+        });
+    }
+
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+})();
+</script>
+
+</body>
+</html>

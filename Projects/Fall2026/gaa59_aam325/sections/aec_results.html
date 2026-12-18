@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Echo Cancellation Results · pico_phone</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=STIX+Two+Text:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Source+Code+Pro:wght@400;600&display=swap">
+    <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+<nav class="topnav" aria-label="Site navigation">
+    <a class="topnav-brand" href="../index.html">pico_phone</a>
+    <ul class="topnav-links">
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="high_level_design.html">High Level Design</a></li>
+        <li><a href="hardware.html">Hardware</a></li>
+        <li>
+            <span>Software <span class="caret">▾</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="audio_io.html">Audio I/O</a></li>
+                <li><a href="networking.html">Networking</a></li>
+                <li><a href="echo_canceller.html">Echo Canceller</a></li>
+            </ul>
+        </li>
+        <li>
+            <span class="active">Results <span class="caret">▾</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="performance.html">System Performance</a></li>
+                <li><a href="aec_results.html" class="active">Echo Cancellation Results</a></li>
+            </ul>
+        </li>
+        <li><a href="conclusions.html">Conclusions</a></li>
+        <li><a href="appendix.html">Appendix</a></li>
+    </ul>
+</nav>
+<div class="section-layout">
+    <aside class="sidebar" aria-label="Page contents">
+        <p class="sidebar-label">On this page</p>
+        <ul class="sidebar-nav">
+            <li><a href="#setup">Test Setup</a></li>
+            <li><a href="#waveforms">Time-Domain Waveforms</a></li>
+            <li><a href="#spectrograms">Spectrograms</a></li>
+            <li><a href="#erle-results">ERLE</a></li>
+            <li><a href="#speech-return">End-to-End Speech Return</a></li>
+            <li><a href="#dtd-results">Double-Talk Behavior</a></li>
+            <li><a href="#ab-test">AEC On/Off Comparison</a></li>
+            <li><a href="#limitations">Limitations</a></li>
+        </ul>
+    </aside>
+    <article class="section-content">
+        <header class="section-header">
+            <p class="section-eyebrow">Results</p>
+            <h1>Echo Cancellation Results</h1>
+        </header>
+
+        <p>
+            We evaluated the effectiveness of our acoustic echo canceller
+            using three types of audio signals: white noise, prerecorded
+            speech, and simultaneous speech from both users. Our goal was
+            to determine how effectively the system could remove acoustic
+            echo while preserving the local user's voice. Table 14
+            summarizes the results.
+        </p>
+
+        <table>
+            <caption>
+                Table 14. Summary of measured acoustic echo cancellation performance.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Test Condition</th>
+                    <th>Measured Reduction</th>
+                    <th>Notes</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>White noise (sustained windows)</td>
+                    <td>18.97 dB / 16.48 dB</td>
+                    <td>Pooled over 18 to 30 s and 42 to 53 s (0% packet gaps)</td>
+                </tr>
+                <tr>
+                    <td>White noise (all active frames)</td>
+                    <td>13.59 dB (vs. 0.00 dB bypass)</td>
+                    <td>Pooled across all qualifying ON frames</td>
+                </tr>
+                <tr>
+                    <td>Prerecorded speech (narration)</td>
+                    <td>11.31 dB sustained (5.96 dB pooled)</td>
+                    <td>Sustained narration over 26 to 32 s</td>
+                </tr>
+                <tr>
+                    <td>End-to-end speech return</td>
+                    <td>12.03 dB (93.7% power reduction)</td>
+                    <td>Aligned 7 s narration across two boards, remote AEC ON vs. OFF (0% gaps)</td>
+                </tr>
+                <tr>
+                    <td>Double-talk: remote only</td>
+                    <td>17.34 dB</td>
+                    <td>6 to 12 s far-end narration, near-end quiet</td>
+                </tr>
+                <tr>
+                    <td>Double-talk: overlap / local only</td>
+                    <td>0.30 dB / −0.08 dB</td>
+                    <td>Near-end speech passed without heavy attenuation</td>
+                </tr>
+                <tr>
+                    <td>Live visualizer A/B toggle</td>
+                    <td>20.7 dB ON vs. 0.0 dB OFF</td>
+                    <td>Illustrative live capture during continuous white noise</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2 id="setup">Test Setup</h2>
+        <p>
+            We collected audio samples directly from the local Pico 2 W
+            over USB serial using our Python logging and visualization
+            tools. Each recorded frame contained three synchronized
+            audio signals sampled at 16 kHz.
+        </p>
+
+        <ul>
+            <li>
+                <strong>Playback reference (<code>far</code>).</strong>
+                The audio played through the local speaker.
+            </li>
+            <li>
+                <strong>Microphone input (<code>near</code>).</strong>
+                The microphone signal after the 150 Hz high-pass filter
+                and before echo cancellation.
+            </li>
+            <li>
+                <strong>Transmitted output (<code>out</code>).</strong>
+                The audio transmitted to the other speakerphone,
+                with or without echo cancellation enabled.
+            </li>
+        </ul>
+
+        <p>
+            For the single-talk experiments, the remote microphone
+            captured the test audio and transmitted it over WiFi to
+            the local speaker. The remote speaker was kept off to
+            prevent acoustic feedback between the two devices.
+        </p>
+
+        <p>
+            We used the push button on GPIO 11 to enable and disable
+            echo cancellation during testing. The adaptive filter
+            continued running in the background during bypass,
+            allowing us to compare processed and unprocessed audio
+            under the same acoustic conditions.
+        </p>
+
+        <h2 id="waveforms">Time-Domain Waveforms</h2>
+        <p>
+            During steady-state white noise playback, the echo canceller reduced the microphone
+            echo waveform to near the ambient noise floor. Figure 21 shows a 500 ms excerpt from
+            19.0 to 19.5 s of the white-noise trial. While the local speaker plays a broadband
+            reference spanning roughly ±4,000 PCM counts, the local microphone captures an
+            acoustic echo around ±300 PCM counts; after cancellation, the transmitted signal
+            drops to a narrow residual band near zero.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-waveforms">
+                <img src="../figures/aec_waveforms.png"
+                     alt="Stacked 500 ms time-domain waveforms of speaker reference, microphone before AEC, and transmitted audio after AEC during white noise playback.">
+            </a>
+            <figcaption>
+                Figure 21. Synchronized 500 ms excerpt (19.0 to 19.5 s) from the white-noise trial.
+                The microphone and transmitted traces share the same ±500 PCM vertical scale,
+                while the speaker reference uses a wider ±5,000 PCM scale.
+            </figcaption>
+        </figure>
+        <div class="zoom-overlay" id="zoom-waveforms">
+            <a href="#_">
+                <img src="../figures/aec_waveforms.png" alt="Enlarged time-domain waveforms before and after AEC.">
+            </a>
+        </div>
+
+        <h2 id="spectrograms">Spectrograms</h2>
+        <p>
+            Echo reduction extends across the full active speech and speaker passband from roughly
+            150 Hz to 4 kHz. Figure 22 compares spectrograms of the microphone input and transmitted
+            output over the entire 60 s white-noise trial on a shared power scale (512-sample Hann
+            window, 128-sample hop). Whenever local AEC is enabled (16.96 to 31.77 s and 41.30 to
+            60 s), broadband spectral energy drops sharply across all frequencies excited by the
+            speaker, returning immediately when switched to bypass.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-spectrograms">
+                <img src="../figures/aec_spectrograms.png"
+                     alt="Before and after spectrograms of the 60 second white noise trial showing broadband attenuation during both AEC-on intervals.">
+            </a>
+            <figcaption>
+                Figure 22. Microphone (top) and transmitted output (bottom) spectrograms over the
+                60 s white-noise trial on a common power density scale (16 kHz sampling, 512-sample
+                Hann window, 128-sample hop). Bars indicate AEC-enabled intervals; the white-noise
+                stimulus stopped near 54 s.
+            </figcaption>
+        </figure>
+        <div class="zoom-overlay" id="zoom-spectrograms">
+            <a href="#_">
+                <img src="../figures/aec_spectrograms.png" alt="Enlarged before and after AEC spectrograms.">
+            </a>
+        </div>
+
+        <h2 id="erle-results">Echo Return Loss Enhancement (ERLE)</h2>
+        <p>
+            During far-end single talk, the system achieved <strong>18.97 dB</strong> and
+            <strong>16.48 dB</strong> of echo reduction across the two sustained white-noise
+            intervals (18 to 30 s and 42 to 53 s), and <strong>11.31 dB</strong> during sustained
+            prerecorded narration (26 to 32 s). We compute echo return loss enhancement (ERLE) over
+            far-end-only intervals as
+        </p>
+
+        $$
+        \text{ERLE} = 10 \log_{10}
+        \left(
+            \frac{\sum d^2[n]}{\sum e^2[n]}
+        \right),
+        $$
+
+        <p>
+            where $d[n]$ is the preprocessed microphone signal and $e[n]$ is the transmitted output
+            after both the adaptive FIR filter and the residual echo suppressor.
+        </p>
+        <p>
+            Figure 23 shows the ERLE calculated over consecutive
+            250 ms intervals during the 60 s white-noise experiment.
+            With AEC disabled, the transmitted signal matches the
+            microphone input, resulting in an ERLE of 0 dB. When
+            AEC was enabled, the ERLE increased to approximately
+            <strong>16 to 22 dB</strong> within the first 250 ms
+            interval. This rapid transition was possible because
+            the adaptive filter continued updating during bypass.
+        </p>
+
+        <p>
+            Across all AEC-enabled frames with a playback reference
+            RMS above 50 counts, the overall echo reduction was
+            <strong>13.59 dB for white noise</strong> and
+            <strong>5.96 dB for prerecorded speech</strong>.
+            The white-noise experiment experienced no sequence gaps,
+            while the speech experiment experienced 5.19% sequence
+            gaps, concentrated between 15.3 and 17.7 s.
+        </p>
+
+        <p>
+            Near the 54 s mark, the white noise was switched off.
+            With little remaining acoustic echo to cancel, the
+            measured level reduction returned to approximately 0 dB.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-erle">
+                <img src="../figures/erle_vs_time.png"
+                     alt="ERLE in dB over 60 seconds showing 18.97 dB and 16.48 dB sustained reduction during the two AEC-enabled windows.">
+            </a>
+            <figcaption>
+                Figure 23. Echo reduction over time in 250 ms windows during the white-noise trial.
+                Shaded regions mark AEC-enabled transmission; horizontal bars report pooled power
+                ratios over 18 to 30 s (18.97 dB) and 42 to 53 s (16.48 dB). White noise stopped
+                near 54 s.
+            </figcaption>
+        </figure>
+        <div class="zoom-overlay" id="zoom-erle">
+            <a href="#_">
+                <img src="../figures/erle_vs_time.png" alt="Enlarged ERLE versus time plot.">
+            </a>
+        </div>
+
+        <h2 id="speech-return">End-to-End Speech Return</h2>
+        <p>
+            The previous experiments measured echo reduction directly
+            on the device performing cancellation. We also wanted to
+            determine how much of a user's own voice would return
+            to their speakerphone during normal operation.
+        </p>
+
+        <p>
+            We transmitted the same prerecorded narration twice from
+            the local device, first with echo cancellation disabled
+            on the remote device and then with it enabled. Both
+            trials experienced zero sequence gaps. We aligned the
+            two 7 s recordings using cross-correlation and accounted
+            for the measured 266.9 ms round-trip delay.
+        </p>
+
+        <p>
+            As shown in Figure 24, the transmitted speech levels
+            differed by only 0.05 dB between trials. However, the
+            RMS amplitude of the returning audio decreased from
+            465.43 to 115.89 counts when remote echo cancellation
+            was enabled.
+        </p>
+
+        <p>
+            After accounting for the small difference in transmitted
+            speech levels, we measured an end-to-end echo reduction
+            of <strong>12.03 dB</strong>, corresponding to a
+            <strong>93.7% reduction in returned signal power</strong>.
+            This result was consistent with the 11.31 dB reduction
+            observed during the single-device speech experiment.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-speech-return">
+                <img src="../figures/speech_return.png"
+                     alt="Two-panel plot comparing sent speech and returned audio RMS levels in dBFS over a 7 second aligned narration window with remote AEC off versus on, showing 12.03 dB lower returned audio with AEC enabled.">
+            </a>
+            <figcaption>
+                Figure 24. End-to-end speech return across two matched trials (0% packet gaps),
+                aligned by cross-correlation and compensated for the 266.9 ms round-trip delay.
+                Sent speech levels matched within 0.05 dB (top), while returned audio dropped by
+                12.03 dB with remote AEC enabled (bottom).
+            </figcaption>
+        </figure>
+        <div class="zoom-overlay" id="zoom-speech-return">
+            <a href="#_">
+                <img src="../figures/speech_return.png" alt="Enlarged end-to-end speech return plot.">
+            </a>
+        </div>
+
+        <h2 id="dtd-results">Double-Talk Behavior</h2>
+        <p>
+            An important requirement of a full-duplex speakerphone
+            is that both users can speak simultaneously without
+            having their voices suppressed by the echo canceller.
+            To evaluate this behavior, we conducted a 40 s experiment
+            combining prerecorded speech from the remote device with
+            live speech from the local user.
+        </p>
+
+        <p>
+            Figure 25 shows the recorded signal levels during three
+            intervals of the experiment. When only the remote
+            narrator was speaking, the echo canceller reduced the
+            microphone signal by <strong>17.34 dB</strong>.
+            When both users were speaking simultaneously, the
+            overall reduction dropped to <strong>0.30 dB</strong>.
+            During local-only speech, the microphone and transmitted
+            signal levels differed by just <strong>0.08 dB</strong>.
+        </p>
+
+        <p>
+            The double-talk detector suspended adaptation during
+            6.72% of the overlapping speech frames. Throughout
+            the experiment, we recorded zero sequence gaps, zero
+            missed microphone frames, and one playback reference
+            resynchronization.
+        </p>
+
+        <p>
+            These results indicate that the echo canceller did
+            not heavily attenuate the overall audio signal during
+            simultaneous speech. The RMS measurements alone cannot
+            distinguish between local speech and any remaining
+            acoustic echo.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-doubletalk">
+                <img src="../figures/doubletalk.png"
+                     alt="100 ms RMS levels of speaker reference, microphone, and transmitted output across remote-only, overlap, and local-only speech intervals.">
+            </a>
+            <figcaption>
+                Figure 25. 100 ms RMS levels during the double-talk test. Shaded intervals highlight
+                remote-only speech (17.3 dB reduction), simultaneous overlap (0.3 dB), and local-only
+                speech (−0.1 dB).
+            </figcaption>
+        </figure>
+        <div class="zoom-overlay" id="zoom-doubletalk">
+            <a href="#_">
+                <img src="../figures/doubletalk.png" alt="Enlarged double-talk RMS behavior plot.">
+            </a>
+        </div>
+
+        <table>
+            <caption>
+                Table 15. RMS signal levels and total level reduction across the three activity
+                intervals in Figure 25.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Interval</th>
+                    <th>Activity</th>
+                    <th>Mic RMS (counts)</th>
+                    <th>Output RMS (counts)</th>
+                    <th>Level Reduction</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>6 to 12 s</td>
+                    <td>Remote only</td>
+                    <td>172.06</td>
+                    <td>23.38</td>
+                    <td>17.34 dB</td>
+                </tr>
+                <tr>
+                    <td>16 to 21 s</td>
+                    <td>Overlap (double talk)</td>
+                    <td>424.44</td>
+                    <td>410.17</td>
+                    <td>0.30 dB</td>
+                </tr>
+                <tr>
+                    <td>24 to 30 s</td>
+                    <td>Local only</td>
+                    <td>180.74</td>
+                    <td>182.49</td>
+                    <td>−0.08 dB</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2 id="ab-test">AEC On/Off Comparison</h2>
+        <p>
+            Pressing the GPIO 11 button toggles the transmitted stream immediately between processed
+            and bypassed audio for side-by-side A/B evaluation. Figures 26 and 27 show illustrative
+            captures from our live serial visualizer during continuous white-noise playback.
+        </p>
+        <p>
+            With AEC enabled (Figure 26), the transmitted waveform
+            has a considerably smaller amplitude than the microphone
+            signal, with a live ERLE of <strong>20.7 dB</strong>.
+            When AEC is disabled (Figure 27), the transmitted
+            waveform matches the microphone input, resulting in
+            an ERLE of <strong>0.0 dB</strong>. Core 1 continues
+            processing audio in both modes, allowing cancellation
+            to resume without restarting the adaptive filter.
+        </p>
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-vis-on">
+                <img src="../figures/vis_on.png"
+                     alt="Live serial visualizer screenshot with AEC enabled showing 20.7 dB ERLE, flattened transmitted audio, and Core 1 execution at 5716 microseconds.">
+            </a>
+            <figcaption>
+                Figure 26. Live visualizer capture with local AEC enabled during white-noise
+                playback, showing 20.7 dB live ERLE and Core 1 runtime at 5,716 µs of the
+                8,000 µs frame budget.
+            </figcaption>
+        </figure>
+        <div class="zoom-overlay" id="zoom-vis-on">
+            <a href="#_">
+                <img src="../figures/vis_on.png" alt="Enlarged live visualizer capture with AEC enabled.">
+            </a>
+        </div>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-vis-off">
+                <img src="../figures/vis_off.png"
+                     alt="Live serial visualizer screenshot with AEC disabled showing 0.0 dB ERLE, matching microphone and transmitted waveforms, and Core 1 still running at 5716 microseconds.">
+            </a>
+            <figcaption>
+                Figure 27. Live visualizer capture with local AEC bypassed, showing 0.0 dB ERLE
+                while Core 1 continues running adaptation in the background at 5,716 µs per
+                frame.
+            </figcaption>
+        </figure>
+        <div class="zoom-overlay" id="zoom-vis-off">
+            <a href="#_">
+                <img src="../figures/vis_off.png" alt="Enlarged live visualizer capture with AEC disabled.">
+            </a>
+        </div>
+
+        <h2 id="limitations">Limitations</h2>
+
+        <p>
+            Although the echo canceller performed well during
+            sustained white-noise playback, its effectiveness
+            varied with the audio signal and acoustic environment.
+            Several factors limited its performance.
+        </p>
+
+        <ul>
+            <li>
+                <strong>Filter length.</strong>
+                The 256-tap adaptive filter models 16 ms of the
+                acoustic impulse response. Reflections arriving
+                beyond this interval cannot be fully represented
+                by the filter.
+            </li>
+            <li>
+                <strong>Speaker distortion.</strong>
+                The adaptive FIR filter assumes a linear
+                relationship between the playback reference
+                and the acoustic echo. Nonlinear distortion
+                introduced by the speaker, particularly at
+                higher volumes, can reduce cancellation
+                performance.
+            </li>
+            <li>
+                <strong>Variation in audio content.</strong>
+                White noise provides continuous excitation across
+                a broad range of frequencies, while speech varies
+                considerably in amplitude and frequency content.
+                We observed lower sustained echo reduction during
+                speech and some audible residual echo during
+                brief sounds such as finger snaps.
+            </li>
+        </ul>
+
+        <nav class="section-footer-nav" aria-label="Section navigation">
+            <a href="performance.html">
+                <span class="dir">Previous</span>
+                System Performance
+            </a>
+            <a href="conclusions.html" class="next">
+                <span class="dir">Next</span>
+                Conclusions
+            </a>
+        </nav>
+    </article>
+</div>
+<footer class="site-footer">
+    <p class="footer-brand">pico_phone</p>
+    <p class="footer-authors">
+        Guillaume Ah-Hot (gaa59) &middot; Aariv Mody (aam325)
+    </p>
+    <p class="footer-course">
+        ECE 4760 &middot; Cornell University &middot; Fall 2026
+    </p>
+    <a href="#" class="footer-top">&uarr; Back to top</a>
+</footer>
+<script>
+window.MathJax = {
+    tex: {
+        inlineMath: [['$', '$'], ["\\(", "\\)"]],
+        displayMath: [["$$", "$$"], ["\\[", "\\]"]],
+        processEscapes: true,
+        tags: "ams"
+    },
+    options: { skipHtmlTags: ["script", "noscript", "style", "textarea", "pre", "code"] }
+};
+</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js" id="MathJax-script" async></script>
+<script>
+(function () {
+    const links = document.querySelectorAll('.sidebar-nav a');
+    const headings = Array.from(links).map(l => document.getElementById(l.getAttribute('href').slice(1))).filter(Boolean);
+    function onScroll() {
+        let current = headings[0];
+        headings.forEach(h => { if (h.getBoundingClientRect().top <= 120) current = h; });
+        links.forEach(l => l.classList.toggle('active', l.getAttribute('href') === '#' + current.id));
+    }
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+})();
+</script>
+</body>
+</html>

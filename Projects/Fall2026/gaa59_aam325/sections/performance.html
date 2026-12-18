@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>System Performance · pico_phone</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=STIX+Two+Text:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Source+Code+Pro:wght@400;600&display=swap">
+    <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+
+<nav class="topnav" aria-label="Site navigation">
+    <a class="topnav-brand" href="../index.html">pico_phone</a>
+    <ul class="topnav-links">
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="high_level_design.html">High Level Design</a></li>
+        <li><a href="hardware.html">Hardware</a></li>
+        <li>
+            <span>Software <span class="caret">▾</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="audio_io.html">Audio I/O</a></li>
+                <li><a href="networking.html">Networking</a></li>
+                <li><a href="echo_canceller.html">Echo Canceller</a></li>
+            </ul>
+        </li>
+        <li>
+            <span class="active">Results <span class="caret">▾</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="performance.html" class="active">System Performance</a></li>
+                <li><a href="aec_results.html">Echo Cancellation Results</a></li>
+            </ul>
+        </li>
+        <li><a href="conclusions.html">Conclusions</a></li>
+        <li><a href="appendix.html">Appendix</a></li>
+    </ul>
+</nav>
+
+<div class="section-layout">
+
+    <aside class="sidebar" aria-label="Page contents">
+        <p class="sidebar-label">On this page</p>
+        <ul class="sidebar-nav">
+            <li><a href="#aec-timing">AEC Execution Time</a></li>
+            <li><a href="#latency">End-to-End Latency</a></li>
+            <li><a href="#packet-loss">Packet Loss and Wireless Reliability</a></li>
+            <li><a href="#concurrency">Concurrency and Stability</a></li>
+            <li><a href="#safety">Safety</a></li>
+            <li><a href="#usability">Usability</a></li>
+        </ul>
+    </aside>
+
+    <article class="section-content">
+
+        <header class="section-header">
+            <p class="section-eyebrow">Results</p>
+            <h1>System Performance</h1>
+        </header>
+
+        <p>
+            We evaluated the performance of the two speakerphones
+            operating in full-duplex mode at a sampling rate of 16 kHz.
+            Each device transmitted 125 audio packets per second,
+            corresponding to an audio bitrate of 256 kb/s in each
+            direction. Our tests focused on processing time, audio
+            latency, wireless reliability, and playback stability.
+            Table 12 summarizes the primary results.
+        </p>
+
+        <table>
+            <caption>
+                Table 12. Summary of full-duplex system performance.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Metric</th>
+                    <th>Result</th>
+                    <th>Test Condition</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>Core 1 AEC runtime</td>
+                    <td>4.71 ms mean, 5.76 ms maximum</td>
+                    <td>42,344 frames across seven acoustic tests</td>
+                </tr>
+                <tr>
+                    <td>Round-trip latency</td>
+                    <td>267 to 281 ms measured</td>
+                    <td>Remote AEC disabled, median local buffer depth of 15 frames</td>
+                </tr>
+                <tr>
+                    <td>Estimated one-way latency</td>
+                    <td>133 to 140 ms</td>
+                    <td>Assuming symmetric communication paths</td>
+                </tr>
+                <tr>
+                    <td>Estimated one-way latency at startup buffer depth</td>
+                    <td>61 to 68 ms</td>
+                    <td>Assuming six buffered frames on both devices</td>
+                </tr>
+                <tr>
+                    <td>Audio sequence gaps</td>
+                    <td>0% at 1 m, 0.05% at 10 m, 1.33% at 15 m</td>
+                    <td>60 s trials, channel 11, RSSI polling disabled</td>
+                </tr>
+                <tr>
+                    <td>Short-range stability</td>
+                    <td>0 gaps, 0 underruns, 0 deadline overruns</td>
+                    <td>60 s full-duplex trial at 1 m (7,500 received frames)</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2 id="aec-timing">AEC Execution Time</h2>
+
+        <p>
+            Since the microphone produces a new frame every 8 ms,
+            the echo canceller must process each frame within this
+            interval to keep up with incoming audio. We measured
+            the execution time of <code>aec_process()</code> on
+            Core 1 using <code>time_us_32()</code> and recorded
+            the results through USB serial telemetry.
+        </p>
+
+        <p>
+            Across 42,344 logged frames from seven acoustic tests,
+            the echo canceller had an average execution time of
+            <strong>4.71 ms</strong> and a maximum execution time
+            of <strong>5.76 ms</strong>. These correspond to
+            58.9% and 72.0% of the available processing time,
+            respectively, leaving 2.24 ms of headroom in the
+            worst observed case. We recorded
+            <strong>zero deadline overruns</strong> and one
+            dropped AEC job.
+        </p>
+
+        <p>
+            Figure 17 shows two distinct peaks in the execution
+            time distribution. Frames with frozen adaptation had
+            a median execution time of 1.73 ms, since only the
+            active filter was evaluated. Frames with adaptation
+            enabled had a median execution time of 5.71 ms because
+            the candidate filter also had to be evaluated and its
+            256 coefficients updated.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-aec-timing">
+                <img src="../figures/aec_timing.png"
+                     alt="Histogram of Core 1 AEC execution times across seven acoustic tests showing peaks at 1.73 ms and 5.71 ms below the 8 ms deadline.">
+            </a>
+            <figcaption>
+                Figure 17. Core 1 AEC execution time across 42,344
+                logged frames (0.1 ms bins) compared against the
+                8 ms frame deadline. Peak labels indicate the median
+                execution time for each training state. The 99th
+                percentile was 5.72 ms and the maximum was 5.76 ms.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-aec-timing">
+            <a href="#_">
+                <img src="../figures/aec_timing.png"
+                     alt="Enlarged Core 1 AEC execution time histogram.">
+            </a>
+        </div>
+
+        <h2 id="latency">End-to-End Latency</h2>
+
+        <p>
+            We measured round-trip audio latency by muting the
+            local speaker, leaving the remote speaker active, and
+            disabling echo cancellation on the remote device.
+            Audio transmitted from the local microphone was played
+            through the remote speaker, captured by the remote
+            microphone, and transmitted back to the local device.
+        </p>
+
+        <p>
+            We then computed the cross-correlation between the
+            locally transmitted PCM audio and the returning DAC
+            playback reference. The location of the correlation
+            peak provides an estimate of the delay between the
+            two signals.
+        </p>
+
+        <p>
+            As shown in Figure 18, the measured round-trip delays
+            were <strong>266.9 ms for speech</strong> and
+            <strong>280.5 to 280.9 ms for white noise</strong>.
+            Assuming approximately symmetric communication paths,
+            these correspond to estimated one-way delays of
+            <strong>133 to 140 ms</strong>.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-latency">
+                <img src="../figures/latency.png"
+                     alt="Normalized cross-correlation versus round-trip delay showing peaks at 266.9 ms for speech and 280.5 ms and 280.9 ms for white noise.">
+            </a>
+            <figcaption>
+                Figure 18. Normalized cross-correlation between
+                transmitted local PCM audio and the returning DAC
+                reference with remote AEC disabled. The speech
+                window covers 6 to 13 s, while the white-noise
+                windows cover 6 to 14 s and 33 to 39 s.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-latency">
+            <a href="#_">
+                <img src="../figures/latency.png"
+                     alt="Enlarged round-trip delay cross-correlation plot.">
+            </a>
+        </div>
+
+        <p>
+            These delays were higher than our original one-way
+            latency target of 80 ms. Examining the playback buffer
+            occupancy revealed that the local playback ring
+            contained a median of 15 frames during both tests,
+            considerably above its initial six-frame prefill
+            threshold.
+        </p>
+
+        <p>
+            Since each frame contains 8 ms of audio, the additional
+            buffering on the local device accounts for
+        </p>
+
+        $$
+        \Delta T_{\text{buffer}} =
+        (15 - 6)\times 8
+        = 72\text{ ms}.
+        $$
+
+        <p>
+            Assuming similar buffer occupancy on both devices,
+            maintaining both playback queues at six frames would
+            yield an estimated one-way latency of
+            <strong>61 to 68 ms</strong>. We did not directly
+            measure mouth-to-ear latency under these conditions.
+        </p>
+
+        <p>
+            The increase in playback buffer occupancy following
+            interruptions in packet delivery is examined further
+            in the <a href="#concurrency">Concurrency and Stability</a>
+            section.
+        </p>
+
+        <h2 id="packet-loss">Packet Loss and Wireless Reliability</h2>
+
+        <p>
+            We evaluated wireless performance at four separations
+            between the speakerphones (1 m, 5 m, 10 m, and 15 m)
+            on WiFi channel 11. Each trial lasted 60 seconds,
+            with both devices transmitting audio continuously
+            and the speakers disconnected. The maximum separation
+            of 15 m was limited by the available space in the
+            laboratory.
+        </p>
+
+        <p>
+            We calculated the percentage of missing audio frames
+            using the receiver's sequence number counters.
+        </p>
+
+        $$
+        P_{\text{gap}} =
+        \frac{N_{\text{lost}}}
+        {N_{\text{received}} + N_{\text{lost}}}
+        \times 100\%.
+        $$
+
+        <p>
+            Since sequence numbers are assigned according to the
+            microphone frame counter, this measurement includes
+            both packets lost during wireless transmission and
+            frames skipped by the transmitting device.
+        </p>
+
+        <p>
+            We also investigated the effect of monitoring the
+            received signal strength indicator (RSSI). To measure
+            signal strength, the station device queried the CYW43
+            wireless driver once per second. During testing, we
+            discovered that these queries could interfere with
+            audio transmission, particularly at larger separations.
+            We therefore compared wireless performance with RSSI
+            polling enabled and disabled.
+        </p>
+
+        <p>
+            With RSSI polling disabled, frame gaps remained at or
+            below <strong>0.17% at distances up to 10 m</strong>
+            and reached <strong>1.33% at 15 m</strong>,
+            corresponding to an effective audio throughput of
+            252.6 kb/s out of the nominal 256 kb/s at 15 m.
+        </p>
+
+        <p>
+            With RSSI polling enabled at 15 m, individual polling
+            calls blocked for nearly two seconds. The percentage
+            of missing frames increased to <strong>48.9%</strong>,
+            reducing effective audio throughput to 130.9 kb/s.
+            Consequently, RSSI polling is disabled by default
+            in the submitted firmware.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-distance">
+                <img src="../figures/distance.png"
+                     alt="Two-panel plot of local RSSI mean and range and sequence gap percentage versus distance from 1 m to 15 m with RSSI polling enabled and disabled.">
+            </a>
+            <figcaption>
+                Figure 19. Local RSSI (top, mean and observed range
+                with polling enabled) and audio sequence gaps
+                (bottom, polling enabled versus disabled) across
+                60 s trials on channel 11. The lower y-axis is
+                linear through 0.1% and logarithmic above. The two
+                zero markers at 1 m are offset horizontally for
+                visibility.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-distance">
+            <a href="#_">
+                <img src="../figures/distance.png"
+                     alt="Enlarged RSSI and sequence gap plot versus distance.">
+            </a>
+        </div>
+
+        <table>
+            <caption>
+                Table 13. Summary of 60 s distance trials on
+                WiFi channel 11.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Distance</th>
+                    <th>Polling on (mean dBm / gap %)</th>
+                    <th>Polling off (gap %)</th>
+                    <th>Polling off, arrival SD</th>
+                    <th>Polling off, underruns</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>1 m</td>
+                    <td>−20.9 / 0%</td>
+                    <td>0%</td>
+                    <td>2.29 ms</td>
+                    <td>0</td>
+                </tr>
+                <tr>
+                    <td>5 m</td>
+                    <td>−39.6 / 0%</td>
+                    <td>0.17%</td>
+                    <td>3.62 ms</td>
+                    <td>2</td>
+                </tr>
+                <tr>
+                    <td>10 m</td>
+                    <td>−45.1 / 0.45%</td>
+                    <td>0.05%</td>
+                    <td>2.39 ms</td>
+                    <td>0</td>
+                </tr>
+                <tr>
+                    <td>15 m</td>
+                    <td>−46.7 / 48.9%</td>
+                    <td>1.33%</td>
+                    <td>4.92 ms</td>
+                    <td>8</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            Table 13 also shows the standard deviation of the
+            time between consecutive packet arrivals and the
+            number of playback underruns. At 15 m, the standard
+            deviation increased to 4.92 ms, more than twice
+            the value observed at 1 m.
+        </p>
+
+        <p>
+            We observed some variation between connection
+            attempts. The 10 m results were obtained after
+            reconnecting from a stalled session that exhibited
+            37.8% frame gaps. At 1 m, we report the trial
+            conducted using the consistent test setup, which
+            produced a mean RSSI of −20.9 dBm and zero
+            frame gaps.
+        </p>
+
+        <h2 id="concurrency">Concurrency and Stability</h2>
+
+        <p>
+            At a separation of 1 m with RSSI polling disabled,
+            the system operated continuously for 60 seconds,
+            receiving 7,500 frames and transmitting 7,501.
+            We observed <strong>no sequence gaps or playback
+            underruns</strong> during this interval. The
+            firmware also recorded no missed microphone frames,
+            dropped AEC jobs, invalid playback references, or
+            reference resynchronizations.
+        </p>
+
+        <p>
+            At 15 m, the receiver recorded 100 missing frames,
+            three missed microphone frames, and
+            <strong>eight playback underruns</strong>, resulting
+            in a total of 248 ms of rebuffering silence.
+        </p>
+
+        <p>
+            Figure 20 illustrates how temporary interruptions
+            in packet delivery can increase playback latency.
+            During the 5 m trial with RSSI polling disabled,
+            a <strong>177.8 ms interruption</strong> in packet
+            arrivals depleted the six-frame playback buffer,
+            resulting in 128 ms of silence during this event
+            and 144 ms across the entire trial.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-ring">
+                <img src="../figures/ring.png"
+                     alt="Playback ring occupancy and packet arrival ticks during a 177.8 ms stall at 5 m showing the queue draining from six frames to empty and then filling to 16 frames.">
+            </a>
+            <figcaption>
+                Figure 20. Playback ring occupancy and packet
+                arrival times during a 177.8 ms interruption
+                in the 5 m trial with RSSI polling disabled.
+                The burst of arriving packets at 47.94 s
+                filled the 16-frame queue to capacity.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-ring">
+            <a href="#_">
+                <img src="../figures/ring.png"
+                     alt="Enlarged playback ring occupancy plot.">
+            </a>
+        </div>
+
+        <p>
+            When the delayed packets arrived in a burst at
+            47.94 s, the playback ring filled to its maximum
+            capacity of 16 frames. Since the firmware consumes
+            audio at a fixed rate and does not actively remove
+            excess buffered frames, the queue occupancy remained
+            elevated after playback resumed.
+        </p>
+
+        <p>
+            This behavior explains how a temporary wireless
+            interruption can produce a persistent increase in
+            audio latency, even after normal packet delivery
+            resumes.
+        </p>
+
+        <h2 id="safety">Safety</h2>
+
+        <p>
+            Both speakerphones operate from 5 V USB supplies,
+            with the microphone and DAC powered from the Pico's
+            regulated 3.3 V output. The external speakers are
+            powered separately over USB.
+        </p>
+
+        <p>
+            The primary safety concern was acoustic feedback,
+            which could produce a sudden, loud, sustained sound
+            when both microphones and speakers were active.
+            We kept the speaker volume moderate during testing,
+            particularly when disabling echo cancellation.
+        </p>
+
+        <p>
+            In firmware, we clamp DAC samples to the valid
+            12-bit range to prevent numerical wraparound and
+            use gradual gain transitions when applying or
+            removing echo correction within the adaptive filter.
+            These measures help reduce abrupt audio transients,
+            although the physical speaker volume must still
+            be controlled by the user.
+        </p>
+
+        <h2 id="usability">Usability</h2>
+
+        <p>
+            Both speakerphones operate independently of a host
+            computer. Once the role jumper is configured, the
+            devices establish their wireless connection and
+            discover each other automatically. Users can begin
+            speaking without pressing a transmit button or
+            manually configuring network addresses.
+        </p>
+
+        <p>
+            A single push button allows the user to enable or
+            disable acoustic echo cancellation, with the onboard
+            LED indicating its current state. An additional
+            connection status LED or audible notification would
+            make it easier for users to determine when the
+            speakerphones are ready for use.
+        </p>
+
+        <p>
+            During laboratory demonstrations with the instructor
+            and teaching assistants, we were able to hold
+            full-duplex conversations without additional setup.
+            Disabling echo cancellation on both devices produced
+            immediate acoustic feedback. Re-enabling cancellation
+            on <strong>either speakerphone was sufficient to
+            break the feedback loop</strong> during our
+            demonstrations.
+        </p>
+
+        <p>
+            Echo cancellation was most noticeable during
+            continuous broadband audio playback, such as
+            white noise. Brief impulsive sounds, including
+            finger snaps, still produced audible echoes.
+            A more detailed evaluation of echo cancellation
+            performance is presented in the
+            <a href="aec_results.html">Echo Cancellation Results</a>
+            section.
+        </p>
+
+        <nav class="section-footer-nav" aria-label="Section navigation">
+            <a href="echo_canceller.html">
+                <span class="dir">Previous</span>
+                Echo Canceller
+            </a>
+            <a href="aec_results.html" class="next">
+                <span class="dir">Next</span>
+                Echo Cancellation Results
+            </a>
+        </nav>
+
+    </article>
+</div>
+
+<footer class="site-footer">
+    <p class="footer-brand">pico_phone</p>
+    <p class="footer-authors">
+        Guillaume Ah-Hot (gaa59) &middot; Aariv Mody (aam325)
+    </p>
+    <p class="footer-course">
+        ECE 4760 &middot; Cornell University &middot; Fall 2026
+    </p>
+    <a href="#" class="footer-top">&uarr; Back to top</a>
+</footer>
+
+<script>
+window.MathJax = {
+    tex: {
+        inlineMath: [['$', '$'], ["\\(", "\\)"]],
+        displayMath: [["$$", "$$"], ["\\[", "\\]"]],
+        processEscapes: true,
+        tags: "ams"
+    },
+    options: {
+        skipHtmlTags: ["script", "noscript", "style", "textarea", "pre", "code"]
+    }
+};
+</script>
+
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"
+        id="MathJax-script" async></script>
+
+<script>
+(function () {
+    const links = document.querySelectorAll('.sidebar-nav a');
+
+    const headings = Array.from(links)
+        .map(l => document.getElementById(l.getAttribute('href').slice(1)))
+        .filter(Boolean);
+
+    function onScroll() {
+        let current = headings[0];
+
+        headings.forEach(h => {
+            if (h.getBoundingClientRect().top <= 120) {
+                current = h;
+            }
+        });
+
+        links.forEach(l => {
+            l.classList.toggle(
+                'active',
+                l.getAttribute('href') === '#' + current.id
+            );
+        });
+    }
+
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+})();
+</script>
+
+</body>
+</html>

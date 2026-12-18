@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Conclusions · pico_phone</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=STIX+Two+Text:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Source+Code+Pro:wght@400;600&display=swap">
+    <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+<nav class="topnav" aria-label="Site navigation">
+    <a class="topnav-brand" href="../index.html">pico_phone</a>
+    <ul class="topnav-links">
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="high_level_design.html">High Level Design</a></li>
+        <li><a href="hardware.html">Hardware</a></li>
+        <li>
+            <span>Software <span class="caret">▾</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="audio_io.html">Audio I/O</a></li>
+                <li><a href="networking.html">Networking</a></li>
+                <li><a href="echo_canceller.html">Echo Canceller</a></li>
+            </ul>
+        </li>
+        <li>
+            <span>Results <span class="caret">▾</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="performance.html">System Performance</a></li>
+                <li><a href="aec_results.html">Echo Cancellation Results</a></li>
+            </ul>
+        </li>
+        <li><a href="conclusions.html" class="active">Conclusions</a></li>
+        <li><a href="appendix.html">Appendix</a></li>
+    </ul>
+</nav>
+<div class="section-layout">
+    <aside class="sidebar" aria-label="Page contents">
+        <p class="sidebar-label">On this page</p>
+        <ul class="sidebar-nav">
+            <li><a href="#expectations">Results vs Expectations</a></li>
+            <li><a href="#next-time">What We Would Do Differently</a></li>
+            <li><a href="#standards">Applicable Standards</a></li>
+            <li><a href="#ip">Intellectual Property</a></li>
+            <li><a href="#reuse" class="sub">Reused Code and Designs</a></li>
+            <li><a href="#public-domain" class="sub">Public Domain Code</a></li>
+            <li><a href="#reverse-eng" class="sub">Reverse Engineering</a></li>
+            <li><a href="#nda" class="sub">Non-Disclosure Agreements</a></li>
+            <li><a href="#patent-opps" class="sub">Patent Opportunities</a></li>
+            <li><a href="#ai-usage">AI Usage</a></li>
+        </ul>
+    </aside>
+    <article class="section-content">
+        <header class="section-header">
+            <p class="section-eyebrow">Conclusions</p>
+            <h1>Conclusions</h1>
+        </header>
+
+        <p>
+            Our primary goal was to build a wireless speakerphone that
+            allowed two people to communicate simultaneously without
+            wearing headphones or pressing a button to speak. We
+            successfully demonstrated this functionality using two
+            Raspberry Pi Pico 2 W boards, with each device performing
+            audio acquisition, wireless communication, playback, and
+            acoustic echo cancellation in real time.
+        </p>
+
+        <p>
+            One of the most encouraging outcomes was the ability of
+            the echo canceller to interrupt acoustic feedback between
+            the two speakerphones. During demonstrations, disabling
+            echo cancellation on both devices produced immediate
+            feedback, while re-enabling it on either device was
+            sufficient to restore normal conversation.
+        </p>
+
+        <h2 id="expectations">Results vs Expectations</h2>
+
+        <p>
+            Table 16 compares the objectives established in our
+            original proposal with the measured performance of
+            the completed system.
+        </p>
+
+        <p>
+            Although the echo canceller exceeded our original
+            execution-time target of 4 ms, its maximum measured
+            execution time of <strong>5.76 ms</strong> remained
+            within the available 8 ms processing interval.
+            Dedicating the second processor core to echo
+            cancellation allowed us to maintain continuous audio
+            acquisition and wireless communication while running
+            the adaptive filter.
+        </p>
+
+        <p>
+            Echo cancellation performance varied with the input
+            signal. We achieved our target of 15 to 20 dB of
+            echo reduction during sustained white-noise playback,
+            while sustained prerecorded speech produced a lower
+            reduction of <strong>11.31 dB</strong>. Across the
+            complete wireless link, enabling echo cancellation
+            reduced returned speech power by approximately
+            <strong>93.7%</strong>.
+        </p>
+
+        <p>
+            The largest discrepancy between our expectations and
+            measured performance was communication latency.
+            Although we initially buffered only 48 ms of audio,
+            temporary interruptions in packet delivery caused the
+            playback queues to accumulate additional frames.
+            This increased conversational delay beyond our
+            original target of 80 ms.
+        </p>
+
+       <table>
+            <caption>
+                Table 16. Original project objectives compared with
+                experimental results.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Metric</th>
+                    <th>Original Target</th>
+                    <th>Experimental Result</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>Two-way communication</td>
+                    <td>Simultaneous communication without push-to-talk</td>
+                    <td>Full-duplex 16 kHz audio over WiFi</td>
+                </tr>
+                <tr>
+                    <td>Echo reduction</td>
+                    <td>15 to 20 dB</td>
+                    <td>16.48 to 18.97 dB during sustained white noise
+                        and 11.31 dB during sustained narration</td>
+                </tr>
+                <tr>
+                    <td>One-way latency</td>
+                    <td>&lt; 80 ms</td>
+                    <td>133 to 140 ms estimated from measured
+                        round-trip delays</td>
+                </tr>
+                <tr>
+                    <td>Packet loss tolerance</td>
+                    <td>No audible dropouts at 5% packet loss</td>
+                    <td>Up to 1.33% frame gaps at 15 m with RSSI polling
+                        disabled. Controlled testing at 5% loss was
+                        not performed.</td>
+                </tr>
+                <tr>
+                    <td>DSP execution time</td>
+                    <td>&le; 4 ms per frame</td>
+                    <td>4.71 ms average and 5.76 ms maximum,
+                        with no recorded deadline overruns</td>
+                </tr>
+                <tr>
+                    <td>Continuous operation</td>
+                    <td>30 minutes without buffer underruns or overflows</td>
+                    <td>No underruns or frame gaps during a 60 s
+                        trial at 1 m. A formal 30-minute test
+                        was not recorded.</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2 id="next-time">What We Would Do Differently</h2>
+
+        <p>
+            If we were to continue developing this project, our
+            first priority would be reducing communication latency.
+            Several other improvements could also make the system
+            more reliable and practical for everyday use.
+        </p>
+
+        <ul>
+            <li>
+                <strong>Playback buffer management.</strong>
+                Our current implementation allows the playback
+                buffer to remain nearly full following a temporary
+                interruption in packet delivery. We would implement
+                a mechanism to gradually reduce excess buffered
+                audio during periods of silence, allowing playback
+                latency to return closer to its initial value.
+            </li>
+
+            <li>
+                <strong>Longer adaptive filters.</strong>
+                The current 256-tap filter represents 16 ms of the
+                acoustic impulse response. We would investigate
+                frequency-domain adaptive filtering to support
+                longer acoustic responses while keeping the
+                computational requirements within the capabilities
+                of the RP2350.
+            </li>
+
+            <li>
+                <strong>Packet loss concealment.</strong>
+                Our current implementation inserts silence when
+                audio frames are missing. Repeating or interpolating
+                portions of previously received audio could make
+                short interruptions less noticeable to the listener.
+            </li>
+
+            <li>
+                <strong>Hardware integration.</strong>
+                We would replace the breadboard assemblies with
+                dedicated printed circuit boards and integrate
+                the microphone, speaker, and audio amplifier into
+                a single enclosure. This would make the devices
+                more portable and provide consistent microphone
+                and speaker placement for echo cancellation.
+            </li>
+        </ul>
+
+        <h2 id="standards">Applicable Standards</h2>
+
+        <p>
+            Our project uses several standard communication
+            interfaces. The two Pico 2 W boards communicate over
+            a 2.4 GHz WiFi network using the IEEE 802.11 support
+            provided by the onboard wireless hardware. Audio
+            transmission uses UDP over IPv4 through the lwIP
+            networking stack, while DHCP assigns an IP address
+            to the station device.
+        </p>
+
+        <p>
+            For audio acquisition, we implemented the I2S interface
+            using PIO according to the timing requirements specified
+            in the INMP441 datasheet. The MCP4822 DAC communicates
+            over SPI using the clock configuration and 16-bit
+            command format specified by its manufacturer.
+            We verified the operation of these interfaces through
+            audio capture and playback testing. We did not perform
+            formal standards compliance testing.
+        </p>
+
+        <h2 id="ip">Intellectual Property</h2>
+
+        <h3 id="reuse">Reused Code and Designs</h3>
+
+        <p>
+            We developed the speakerphone firmware using the
+            Raspberry Pi Pico C/C++ SDK, the lwIP networking
+            stack, and the CYW43 wireless driver. These libraries
+            provided the interfaces for peripheral configuration,
+            multicore communication, and wireless networking.
+        </p>
+
+        <p>
+            We reused the DHCP server implementation provided
+            in the Raspberry Pi <code>pico-examples</code>
+            repository to assign an IP address to the station
+            device. This implementation was originally developed
+            by Damien P. George for MicroPython and is distributed
+            under the MIT License. The original copyright and
+            license notices are preserved in the source files.
+        </p>
+
+        <p>
+            We also adapted portions of our MCP4822 DAC
+            initialization and SPI configuration code from
+            ECE 4760 Lab 1. The remaining application firmware
+            and Python analysis tools were developed specifically
+            for this project.
+        </p>
+
+        <p>
+            References to the software libraries, component
+            datasheets, and external designs used during
+            development are included in the
+            <a href="appendix.html">Appendix</a>.
+        </p>
+
+        <h3 id="public-domain">Public Domain Code</h3>
+
+        <p>
+            We did not knowingly use any public-domain code.
+            The third-party software incorporated into our
+            project remains subject to its respective licenses.
+        </p>
+
+        <h3 id="reverse-eng">Reverse Engineering</h3>
+
+        <p>
+            We did not reverse engineer any commercial products
+            or proprietary communication protocols. Our hardware
+            interfaces were developed using publicly available
+            component datasheets and documentation. Trademarked
+            names such as Raspberry Pi and Wi-Fi are used to
+            identify the hardware and technologies incorporated
+            into our project.
+        </p>
+
+        <h3 id="nda">Non-Disclosure Agreements</h3>
+
+        <p>
+            We did not sign any non-disclosure agreements to
+            obtain components, software, or documentation
+            for this project.
+        </p>
+
+        <h3 id="patent-opps">Patent Opportunities</h3>
+
+        <p>
+            Acoustic echo cancellation and adaptive filtering
+            are established techniques used in many commercial
+            communication systems. Our project focused on
+            implementing these techniques within the computational
+            and memory constraints of a low-cost microcontroller.
+            We did not identify any specific patent opportunities
+            arising from our implementation.
+        </p>
+
+        <h2 id="ai-usage">AI Usage</h2>
+        <p>
+            During firmware development, AI served as an explanatory and
+            debugging aid. For example, when we encountered intermittent
+            interruptions in audio transmission between the two Picos,
+            we used AI to help trace the execution of the networking code
+            and identify potential sources of packet loss and playback
+            buffer underruns. It also helped us reason through the
+            interaction between asynchronous UDP reception and the
+            fixed sampling rate of the DAC. Suggested explanations were
+            evaluated against our firmware and observations from the
+            physical system.
+        </p>
+
+        <p>
+            AI was also used to help develop a testing and verification
+            plan for the completed system. This included identifying
+            relevant performance metrics, suggesting experimental
+            procedures for evaluating wireless reliability and echo
+            cancellation, and helping interpret diagnostic data.
+            We conducted the experiments using our physical hardware
+            and collected the resulting measurements.
+        </p>
+
+
+        <nav class="section-footer-nav" aria-label="Section navigation">
+            <a href="aec_results.html">
+                <span class="dir">Previous</span>
+                Echo Cancellation Results
+            </a>
+            <a href="appendix.html" class="next">
+                <span class="dir">Next</span>
+                Appendix
+            </a>
+        </nav>
+    </article>
+</div>
+<footer class="site-footer">
+    <p class="footer-brand">pico_phone</p>
+    <p class="footer-authors">
+        Guillaume Ah-Hot (gaa59) &middot; Aariv Mody (aam325)
+    </p>
+    <p class="footer-course">
+        ECE 4760 &middot; Cornell University &middot; Fall 2026
+    </p>
+    <a href="#" class="footer-top">&uarr; Back to top</a>
+</footer>
+<script>
+window.MathJax = {
+    tex: {
+        inlineMath: [['$', '$'], ["\\(", "\\)"]],
+        displayMath: [["$$", "$$"], ["\\[", "\\]"]],
+        processEscapes: true,
+        tags: "ams"
+    },
+    options: { skipHtmlTags: ["script", "noscript", "style", "textarea", "pre", "code"] }
+};
+</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js" id="MathJax-script" async></script>
+<script>
+(function () {
+    const links = document.querySelectorAll('.sidebar-nav a');
+    const headings = Array.from(links).map(l => document.getElementById(l.getAttribute('href').slice(1))).filter(Boolean);
+    function onScroll() {
+        let current = headings[0];
+        headings.forEach(h => { if (h.getBoundingClientRect().top <= 120) current = h; });
+        links.forEach(l => l.classList.toggle('active', l.getAttribute('href') === '#' + current.id));
+    }
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+})();
+</script>
+</body>
+</html>

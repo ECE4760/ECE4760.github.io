@@ -1,0 +1,966 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Echo Canceller &middot; pico_phone</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=STIX+Two+Text:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Source+Code+Pro:wght@400;600&display=swap">
+    <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+
+<nav class="topnav" aria-label="Site navigation">
+    <a class="topnav-brand" href="../index.html">pico_phone</a>
+    <ul class="topnav-links">
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="high_level_design.html">High Level Design</a></li>
+        <li><a href="hardware.html">Hardware</a></li>
+        <li>
+            <span class="active">Software <span class="caret">&#9662;</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="audio_io.html">Audio I/O</a></li>
+                <li><a href="networking.html">Networking</a></li>
+                <li><a href="echo_canceller.html" class="active">Echo Canceller</a></li>
+            </ul>
+        </li>
+        <li>
+            <span>Results <span class="caret">&#9662;</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="performance.html">System Performance</a></li>
+                <li><a href="aec_results.html">Echo Cancellation Results</a></li>
+            </ul>
+        </li>
+        <li><a href="conclusions.html">Conclusions</a></li>
+        <li><a href="appendix.html">Appendix</a></li>
+    </ul>
+</nav>
+
+<div class="section-layout">
+
+    <aside class="sidebar" aria-label="Page contents">
+        <p class="sidebar-label">On this page</p>
+        <ul class="sidebar-nav">
+            <li><a href="#core-handoff">Inter-Core Communication</a></li>
+            <li><a href="#ref-alignment">Playback Reference</a></li>
+            <li><a href="#nlms-impl">NLMS Implementation</a></li>
+            <li><a href="#delay-line" class="sub">Delay Line</a></li>
+            <li><a href="#adaptation" class="sub">Coefficient Updates</a></li>
+            <li><a href="#shadow-filter">Active and Candidate Filters</a></li>
+            <li><a href="#promotion" class="sub">Filter Selection</a></li>
+            <li><a href="#dtd-impl">Double-Talk Detection</a></li>
+            <li><a href="#fallback">Fallback and Gain Ramping</a></li>
+            <li><a href="#suppression">Residual Echo Suppression</a></li>
+            <li><a href="#history-reset">History Resets</a></li>
+            <li><a href="#aec-control">User Control</a></li>
+        </ul>
+    </aside>
+
+    <article class="section-content">
+
+        <header class="section-header">
+            <p class="section-eyebrow">Software</p>
+            <h1>Echo Canceller</h1>
+        </header>
+
+        <p>
+            We implemented the acoustic echo canceller (AEC) on
+            Core 1 of the RP2350 using a 256-tap adaptive filter.
+            The algorithm estimates the acoustic echo captured by
+            the microphone using a reference of the audio played
+            through the local speaker. This estimate is then
+            subtracted from the microphone signal before transmission.
+        </p>
+
+        <p>
+            Our implementation builds on the normalized least mean
+            squares (NLMS) algorithm described in
+            <a href="high_level_design.html#nlms">High Level Design</a>.
+            We also implemented a secondary adaptive filter,
+            double-talk detection, and residual echo suppression
+            to improve performance during live conversations.
+        </p>
+
+        <h2 id="core-handoff">Inter-Core Communication</h2>
+
+        <p>
+            The echo canceller performs several hundred arithmetic
+            operations for each audio sample. To prevent this
+            workload from interfering with wireless communication
+            and audio buffer management, we dedicated Core 1 to
+            echo cancellation.
+        </p>
+
+        <p>
+            Core 0 and Core 1 exchange audio through a shared
+            structure called <code>aec_job</code>. The structure
+            contains three arrays of 128 signed 16-bit samples,
+            along with the frame sequence number, processing
+            flags, and execution time.
+        </p>
+
+        <table>
+            <caption>
+                Table 10. Audio buffers shared between the two cores.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Buffer</th>
+                    <th>Contents</th>
+                    <th>Written By</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>far_ref</code></td>
+                    <td>Time-aligned playback reference</td>
+                    <td>Core 0</td>
+                </tr>
+                <tr>
+                    <td><code>near</code></td>
+                    <td>Preprocessed microphone samples</td>
+                    <td>Core 0</td>
+                </tr>
+                <tr>
+                    <td><code>out</code></td>
+                    <td>Echo-cancelled audio samples</td>
+                    <td>Core 1</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            Access to the shared structure is coordinated using
+            a state variable with three possible values.
+        </p>
+
+<pre><code>enum { AEC_IDLE = 0, AEC_BUSY = 1, AEC_DONE = 2 };
+
+static volatile uint8_t aec_state = AEC_IDLE;</code></pre>
+
+        <p>
+            When the state is <code>AEC_IDLE</code>, Core 0
+            can populate the structure with a new microphone
+            frame and its corresponding playback reference.
+            Once the data is ready, Core 0 changes the state
+            to <code>AEC_BUSY</code> and writes a notification
+            to the RP2350 multicore FIFO.
+        </p>
+
+<pre><code>__dmb();
+aec_state = AEC_BUSY;
+
+if (!multicore_fifo_push_timeout_us(1, 0)) {
+    aec_state = AEC_IDLE;
+    aec_drop++;
+    pending_discont = true;
+}</code></pre>
+
+        <p>
+            Only a single notification word is transferred
+            through the FIFO. The audio samples are already
+            available to both cores in shared SRAM. This avoids
+            transferring all 768 bytes of audio buffer storage
+            through the FIFO for every processing job.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-handoff">
+                <img src="../figures/aec_handoff.png"
+                     alt="Inter-core communication through the
+                     shared audio processing structure and
+                     multicore FIFO.">
+            </a>
+            <figcaption>
+                Figure 14. Coordination between Core 0 and Core 1
+                during echo cancellation. The multicore FIFO
+                notifies Core 1 when a new frame is available,
+                while the shared state variable indicates when
+                processing is complete.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-handoff">
+            <a href="#_">
+                <img src="../figures/aec_handoff.png"
+                     alt="Enlarged inter-core communication diagram.">
+            </a>
+        </div>
+
+        <p>
+            Core 1 waits for a notification using
+            <code>multicore_fifo_pop_blocking()</code>.
+            Upon receiving one, it checks the reference validity
+            and continuity flags before executing the echo
+            cancellation algorithm.
+        </p>
+
+<pre><code>multicore_fifo_pop_blocking();
+__dmb();
+
+uint32_t t0 = time_us_32();
+
+if (!aec_job.ref_valid) {
+    aec_reset_history();
+
+    memcpy(aec_job.out, aec_job.near,
+           sizeof(aec_job.out));
+} else {
+    if (aec_job.discontinuous) {
+        aec_reset_history();
+    }
+
+    aec_process(aec_job.far_ref,
+                aec_job.near,
+                aec_job.out,
+                FRAME_SAMPLES);
+}
+
+aec_job.aec_us = time_us_32() - t0;</code></pre>
+
+        <p>
+            Once processing is complete, Core 1 sets the state
+            to <code>AEC_DONE</code>. Core 0 retrieves the
+            appropriate output samples, prepares the UDP packet,
+            and returns the state to <code>AEC_IDLE</code>.
+            Data memory barriers ensure that updates to the
+            shared buffers are visible before the corresponding
+            state transitions are acted upon.
+        </p>
+
+        <p>
+            This implementation permits only one outstanding
+            processing job at a time. If a new microphone frame
+            becomes available while the previous job still
+            occupies the structure, the firmware increments
+            <code>aec_drop</code> and marks the audio stream
+            as discontinuous.
+        </p>
+
+        <p>
+            Recording the execution time of each job in
+            <code>aec_us</code> allows us to compare the
+            processing time against the 8 ms frame interval.
+        </p>
+
+        <h2 id="ref-alignment">Playback Reference</h2>
+
+        <p>
+            The adaptive filter requires a reference signal
+            corresponding to the audio played through the local
+            speaker. Core 0 constructs this reference from the
+            DAC playback history, accounting for digital gain,
+            clipping, playback buffering, and any silence inserted
+            during interruptions in audio delivery.
+        </p>
+
+        <p>
+            Before submitting a processing job to Core 1,
+            <code>ref_snapshot_build()</code> selects the 128
+            reference samples corresponding to the microphone
+            acquisition interval. The timestamp-based alignment
+            procedure is described in the
+            <a href="audio_io.html#ref-alignment">Audio I/O</a>
+            section.
+        </p>
+
+        <h2 id="nlms-impl">NLMS Implementation</h2>
+
+        <p>
+            The echo cancellation algorithm is implemented in
+            <code>aec.c</code> using single-precision floating-point
+            arithmetic. The main processing function,
+            <code>aec_process()</code>, processes 128 samples
+            at a time using a 256-tap adaptive FIR filter.
+        </p>
+
+        <table>
+            <caption>
+                Table 11. Adaptive filter parameters used in
+                the firmware.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Parameter</th>
+                    <th>Value</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>Sampling frequency</td>
+                    <td>16 kHz</td>
+                </tr>
+                <tr>
+                    <td>Frame size</td>
+                    <td>128 samples</td>
+                </tr>
+                <tr>
+                    <td>Filter length</td>
+                    <td>256 taps</td>
+                </tr>
+                <tr>
+                    <td>Filter duration</td>
+                    <td>16 ms</td>
+                </tr>
+                <tr>
+                    <td>Adaptation rate, $\mu$</td>
+                    <td>0.10</td>
+                </tr>
+                <tr>
+                    <td>Leakage factor, $\lambda$</td>
+                    <td>0.99999</td>
+                </tr>
+                <tr>
+                    <td>Regularization constant, $\delta$</td>
+                    <td>4,194,304</td>
+                </tr>
+                <tr>
+                    <td>Arithmetic</td>
+                    <td>32-bit floating point</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            The processing function is declared using the Pico
+            SDK's <code>__not_in_flash_func</code> macro, which
+            places the function in SRAM for execution. This
+            reduces the dependence of the processing loop on
+            external flash access and instruction cache behavior.
+        </p>
+
+        <h3 id="delay-line">Reference Delay Line</h3>
+
+        <p>
+            Computing the FIR output requires access to the
+            current reference sample and the preceding 255
+            samples. A straightforward implementation would
+            shift all 256 values whenever a new sample arrives.
+            At 16 kHz, this would introduce several million
+            unnecessary memory operations per second.
+        </p>
+
+        <p>
+            We instead maintain a circular delay line with a
+            moving head index. The reference history is stored
+            twice in a single array so that a contiguous window
+            of 256 samples is always available.
+        </p>
+
+<pre><code>static float history[2 * TAPS];
+
+static float active[TAPS];
+static float candidate[TAPS];</code></pre>
+
+        <p>
+            Each new sample is written to two locations separated
+            by exactly 256 entries.
+        </p>
+
+<pre><code>head = (head - 1u) &amp; (TAPS - 1u);
+
+float old = history[head];
+
+history[head] = sample;
+history[head + TAPS] = sample;
+
+const float *x = &amp;history[head];</code></pre>
+
+        <p>
+            Since the filter length is a power of two, the
+            bitwise AND operation wraps the head index between
+            0 and 255. Duplicating the history requires an
+            additional 1024 bytes of SRAM, but eliminates the
+            need to perform circular indexing inside each
+            256-iteration multiply-accumulate loop.
+        </p>
+
+        <p>
+            The estimated echo is calculated as the dot product
+            of the active filter coefficients and the current
+            reference window.
+        </p>
+
+<pre><code>float estimate = 0.0f;
+
+for (int k = 0; k &lt; TAPS; k++) {
+    estimate += active[k] * x[k];
+}
+
+frame_estimate[i] = estimate;</code></pre>
+
+        <h3 id="adaptation">Coefficient Updates</h3>
+
+        <p>
+            The NLMS algorithm normalizes each coefficient
+            update by the energy of the reference window.
+            Recalculating this quantity from all 256 samples
+            for every input sample would require another
+            complete pass through the delay line.
+        </p>
+
+        <p>
+            Instead, we calculate the initial reference energy
+            at the beginning of each processing frame and
+            update it as new samples enter the delay line.
+        </p>
+
+        $$
+        P[n] = P[n-1] + x^2[n] - x^2[n-L].
+        $$
+
+        <p>
+            Here, $L$ is the filter length. The squared amplitude
+            of the newest sample is added to the accumulated
+            energy, and the squared amplitude of the oldest
+            sample is removed.
+        </p>
+
+<pre><code>power += sample * sample - old * old;
+
+if (power &lt; 0.0f) {
+    power = 0.0f;
+}</code></pre>
+
+        <p>
+            The lower bound prevents floating-point rounding
+            errors from producing a negative energy estimate.
+            Recomputing the initial energy at each frame boundary
+            also limits the accumulation of numerical errors.
+        </p>
+
+        <p>
+            When adaptation is enabled, the candidate filter
+            produces its own echo estimate. The difference
+            between this estimate and the microphone sample
+            determines the coefficient update.
+        </p>
+
+<pre><code>float err = mic - trial;
+
+float step = 0.10f * err
+           / (power + 4194304.0f);
+
+for (int k = 0; k &lt; TAPS; k++) {
+    candidate[k] = 0.99999f * candidate[k]
+                 + step * x[k];
+}</code></pre>
+
+        <p>
+            The regularization constant of $2048^2$ limits
+            the magnitude of the coefficient updates when
+            the reference energy is small. The leakage factor
+            of 0.99999 introduces a gradual decay in the
+            coefficients during adaptation.
+        </p>
+
+        <h2 id="shadow-filter">Active and Candidate Filters</h2>
+
+        <p>
+            One difficulty with directly applying an adaptive
+            filter to live audio is that the estimated coefficients
+            can become inaccurate during changes in the acoustic
+            environment or periods of simultaneous speech.
+            Subtracting an inaccurate echo estimate can introduce
+            additional distortion into the transmitted audio.
+        </p>
+
+        <p>
+            To reduce this risk, we maintain two independent
+            sets of filter coefficients. The active filter
+            generates the echo estimate used to produce the
+            transmitted output. The candidate filter, also
+            referred to as a shadow filter, continuously attempts
+            to improve the estimate whenever adaptation is enabled.
+        </p>
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-filters">
+                <img src="../figures/aec_filters.png"
+                     alt="Active and candidate adaptive filter
+                     architecture showing parallel echo estimates,
+                     residual energy comparison, and coefficient
+                     selection.">
+            </a>
+            <figcaption>
+                Figure 15. Active and candidate filter architecture.
+                Both filters use the same playback reference.
+                The candidate filter adapts independently, and its
+                coefficients are copied into the active filter
+                after a sustained improvement in residual energy.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-filters">
+            <a href="#_">
+                <img src="../figures/aec_filters.png"
+                     alt="Enlarged active and candidate filter diagram.">
+            </a>
+        </div>
+
+        <h3 id="promotion">Filter Selection</h3>
+
+        <p>
+            During each training frame, the firmware calculates
+            the residual energy associated with both filters.
+            For a frame containing $N$ samples, these energies
+            are
+        </p>
+
+        $$
+        E_a =
+        \sum_{i=0}^{N-1}
+        \left(d[i]-\hat{y}_a[i]\right)^2
+        $$
+
+        $$
+        E_c =
+        \sum_{i=0}^{N-1}
+        \left(d[i]-\hat{y}_c[i]\right)^2,
+        $$
+
+        <p>
+            where $\hat{y}_a$ and $\hat{y}_c$ are the active
+            and candidate echo estimates, respectively.
+        </p>
+
+        <p>
+            The candidate filter is considered an improvement
+            when its residual energy satisfies
+        </p>
+
+        $$
+        E_c + N(12)^2 &lt; 0.92E_a.
+        $$
+
+        <p>
+            This requires an improvement of more than 8% of
+            the active residual energy, together with an
+            additional fixed energy margin. The margin prevents
+            insignificant differences between very small
+            residuals from triggering a coefficient replacement.
+        </p>
+
+        <p>
+            Conversely, the candidate filter is considered
+            substantially worse when
+        </p>
+
+        $$
+        E_c &gt; 2E_a + N(32)^2.
+        $$
+
+        <p>
+            Either condition must hold for three consecutive
+            training frames before the firmware replaces a
+            set of coefficients. At our frame rate, this
+            corresponds to 24 ms of consecutive observations.
+        </p>
+
+<pre><code>if (better_frames &gt;= 3) {
+    memcpy(active, candidate, sizeof(active));
+
+    better_frames = 0;
+    promotions++;
+}
+else if (worse_frames &gt;= 3) {
+    memcpy(candidate, active, sizeof(candidate));
+
+    worse_frames = 0;
+}</code></pre>
+
+        <p>
+            If the candidate consistently performs better, its
+            coefficients are promoted to the active filter.
+            If it consistently performs worse, the candidate
+            coefficients are replaced with the current active
+            coefficients. This gives the adaptive filter a
+            previously validated starting point from which
+            to resume training.
+        </p>
+
+        <p>
+            When training is disabled, both comparison counters
+            are reset. This prevents observations separated by
+            periods of double talk from being treated as
+            consecutive improvements.
+        </p>
+
+        <h2 id="dtd-impl">Double-Talk Detection</h2>
+
+        <p>
+            Double talk occurs when both users speak simultaneously.
+            Under these conditions, the microphone captures
+            near-end speech in addition to the acoustic echo.
+            The near-end speech contributes to the adaptive
+            filter's error signal even though it is unrelated
+            to the far-end reference.
+        </p>
+
+        <p>
+            To reduce the effect of double talk on coefficient
+            adaptation, we implemented a peak-based detector.
+            For each frame, the firmware determines the maximum
+            absolute microphone amplitude and the maximum
+            absolute playback reference amplitude.
+        </p>
+
+        <p>
+            The reference peak is taken as the larger of the
+            current and previous frame peaks. Including the
+            preceding frame allows the detector to account
+            for speech that continues to produce an acoustic
+            echo after the reference amplitude has decreased.
+        </p>
+
+<pre><code>float ref_peak = far_peak &gt; previous_far_peak
+               ? far_peak : previous_far_peak;
+
+previous_far_peak = far_peak;
+
+if ((ref_peak &gt; 300.0f &amp;&amp;
+     mic_peak &gt; 1.5f * ref_peak + 256.0f)
+     || mic_peak &gt;= 32000.0f) {
+
+    hold_frames = 15;
+}
+
+int train = hold_frames == 0 &amp;&amp; ref_peak &gt; 300.0f;
+
+if (hold_frames) {
+    hold_frames--;
+}</code></pre>
+
+        <p>
+            The detector identifies a potential double-talk event
+            when the microphone peak exceeds 1.5 times the
+            reference peak plus 256 counts, provided that the
+            reference peak exceeds 300 counts. A microphone peak
+            of 32,000 or greater also triggers the detector to
+            prevent adaptation near clipping.
+        </p>
+
+        <p>
+            Each detection suspends coefficient updates for
+            <strong>15 frames (120 ms)</strong>. During this
+            interval, the active filter continues estimating
+            and subtracting echo using its existing coefficients.
+            Additional detections restart the 120 ms interval.
+        </p>
+
+        <p>
+            Adaptation is also disabled when the reference peak
+            is at or below 300 counts. Since the detector relies
+            on fixed amplitude thresholds, its effectiveness
+            depends on speaker volume, microphone sensitivity,
+            and the relative positions of the speaker and
+            microphone.
+        </p>
+
+        <h2 id="fallback">Fallback and Gain Ramping</h2>
+
+        <p>
+            Even previously accepted filter coefficients can
+            become inaccurate if the acoustic environment changes.
+            For example, moving the microphone relative to the
+            speaker changes the acoustic impulse response.
+            Under these conditions, subtracting the existing
+            echo estimate can increase the energy of the
+            microphone signal.
+        </p>
+
+        <p>
+            To detect this condition, the firmware compares
+            the active filter's residual energy with the
+            original microphone energy.
+        </p>
+
+        $$
+        E_m = \sum_{i=0}^{N-1} d^2[i]
+        $$
+
+        <p>
+            The fallback condition is triggered when
+        </p>
+
+        $$
+        E_a &gt; 1.5E_m + N(32)^2.
+        $$
+
+        <p>
+            When this condition is satisfied, the firmware
+            gradually reduces the contribution of the estimated
+            echo and returns toward the preprocessed microphone
+            signal.
+        </p>
+
+<pre><code>float target_gain = fallback ? 0.0f : 1.0f;
+
+if (correction_gain &lt; target_gain) {
+    correction_gain += GAIN_STEP;
+}
+else if (correction_gain &gt; target_gain) {
+    correction_gain -= GAIN_STEP;
+}
+
+float residual = (float)near_end[base + i]
+               - correction_gain * frame_estimate[i];</code></pre>
+
+        <p>
+            The constant <code>GAIN_STEP</code> is set to
+            $1/64$. A complete transition between a correction
+            gain of zero and one therefore takes 64 samples,
+            corresponding to 4 ms.
+        </p>
+
+        <p>
+            Gradually changing the correction gain reduces the
+            abrupt waveform discontinuities that can produce
+            audible clicks when switching between filtered and
+            unfiltered audio.
+        </p>
+
+        <h2 id="suppression">Residual Echo Suppression</h2>
+
+        <p>
+            An adaptive FIR filter can remove a significant
+            portion of the acoustic echo while still leaving
+            some audible residual energy. This can arise from
+            reflections extending beyond the filter duration,
+            nonlinearities in the speaker, or inaccuracies in
+            the estimated acoustic response.
+        </p>
+
+        <p>
+            We implemented an additional amplitude suppression
+            stage that attenuates the residual signal when
+            the active filter accounts for a substantial
+            fraction of the microphone energy.
+        </p>
+
+        <p>
+            The fraction of microphone energy removed by the
+            active filter is estimated as
+        </p>
+
+        $$
+        r = 1-\frac{E_a}{E_m+1}.
+        $$
+
+        <p>
+            The firmware maps this fraction to a confidence
+            value between zero and one.
+        </p>
+
+        $$
+        c =
+        \min\left(1,
+        \max\left(0,\frac{r-0.20}{0.55}\right)\right).
+        $$
+
+        <p>
+            The target residual amplitude gain is then
+        </p>
+
+        $$
+        G_{\text{target}} = 1-0.80c.
+        $$
+
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-suppression">
+                <img src="../figures/aec_suppression.png"
+                     alt="Residual suppression gain as a function
+                     of the fraction of microphone energy removed
+                     by the active echo filter.">
+            </a>
+            <figcaption>
+                Figure 16. Target residual suppression gain when
+                suppression is enabled. The gain decreases linearly
+                as the estimated fraction of removed microphone
+                energy increases from 20% to 75%.
+            </figcaption>
+        </figure>
+
+        <div class="zoom-overlay" id="zoom-suppression">
+            <a href="#_">
+                <img src="../figures/aec_suppression.png"
+                     alt="Enlarged residual suppression gain curve.">
+            </a>
+        </div>
+
+        <p>
+            When the filter removes less than 20% of the
+            microphone energy, the target gain remains at
+            unity. Between 20% and 75%, the target gain
+            decreases linearly. Once the removed fraction
+            reaches 75%, the gain is limited to 0.20,
+            corresponding to an additional amplitude
+            attenuation of approximately 14 dB.
+        </p>
+
+        <p>
+            Suppression is enabled only when adaptation is
+            permitted, the fallback condition is inactive,
+            and the microphone energy exceeds $N(48)^2$.
+            Otherwise, the target gain returns to unity.
+        </p>
+
+        <p>
+            To avoid abrupt changes in volume, the firmware
+            gradually adjusts the suppression gain from its
+            previous value to the new target over the duration
+            of each frame. The resulting gain is applied to
+            each residual sample before conversion back to
+            signed 16-bit PCM.
+        </p>
+
+<pre><code>float suppress_step =
+    (suppress_target - suppress_gain) / (float)count;
+
+/* Within the sample processing loop */
+suppress_gain += suppress_step;
+
+out[base + i] = pcm16(suppress_gain * residual);</code></pre>
+
+        <p>
+            This approach applies a single gain to the entire
+            residual signal. Consequently, any remaining
+            near-end speech is also attenuated when suppression
+            is active. The double-talk detector helps limit
+            this effect by disabling suppression when near-end
+            speech is detected.
+        </p>
+
+        <h2 id="history-reset">Handling Discontinuities</h2>
+
+        <p>
+            The adaptive filter assumes that consecutive entries
+            in its delay line represent consecutive audio samples.
+            A missed microphone frame, dropped processing job,
+            or change in reference alignment can violate this
+            assumption.
+        </p>
+
+        <p>
+            When a discontinuity occurs, Core 1 calls
+            <code>aec_reset_history()</code> to clear the reference
+            delay line and reset the associated processing state.
+            Both sets of filter coefficients are retained so
+            that the system does not need to relearn the acoustic
+            response after a brief interruption.
+        </p>
+
+        <p>
+            The firmware then collects 256 consecutive valid
+            reference samples to refill the delay line. During
+            these two frames (16 ms), the preprocessed microphone
+            signal passes directly to the output. Echo cancellation
+            resumes once the delay line has been replenished.
+            The firmware also bypasses cancellation whenever
+            a valid playback reference is unavailable.
+        </p>
+
+        <h2 id="aec-control">User Control</h2>
+
+        <p>
+            A push button connected to GPIO 11 allows the user
+            to toggle echo cancellation during operation. The
+            firmware applies a 25 ms debounce interval, and the
+            onboard LED indicates whether echo cancellation
+            is enabled.
+        </p>
+
+        <p>
+            Core 1 continues processing audio even when echo
+            cancellation is disabled. Core 0 simply selects
+            between the processed output and the preprocessed
+            microphone samples when constructing the outgoing
+            UDP packet. This allows us to compare both modes
+            without restarting the adaptive filter or losing
+            its learned coefficients.
+        </p>
+
+        <p>
+            Since each speakerphone performs echo cancellation
+            on its outgoing audio, toggling the button affects
+            the echo heard by the user at the opposite end
+            of the conversation. The results of these comparisons
+            are presented in
+            <a href="aec_results.html#ab-test">Echo Cancellation Results</a>.
+        </p>
+
+        <nav class="section-footer-nav" aria-label="Section navigation">
+            <a href="networking.html">
+                <span class="dir">Previous</span>
+                Networking
+            </a>
+            <a href="performance.html" class="next">
+                <span class="dir">Next</span>
+                System Performance
+            </a>
+        </nav>
+
+    </article>
+</div>
+
+<footer class="site-footer">
+    <p class="footer-brand">pico_phone</p>
+    <p class="footer-authors">
+        Guillaume Ah-Hot (gaa59) &middot; Aariv Mody (aam325)
+    </p>
+    <p class="footer-course">
+        ECE 4760 &middot; Cornell University &middot; Fall 2026
+    </p>
+    <a href="#" class="footer-top">&uarr; Back to top</a>
+</footer>
+
+<script>
+window.MathJax = {
+    tex: {
+        inlineMath: [['$', '$'], ["\\(", "\\)"]],
+        displayMath: [["$$", "$$"], ["\\[", "\\]"]],
+        processEscapes: true,
+        tags: "ams"
+    },
+    options: {
+        skipHtmlTags: ["script", "noscript", "style", "textarea", "pre", "code"]
+    }
+};
+</script>
+
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"
+        id="MathJax-script" async></script>
+
+<script>
+(function () {
+    const links = document.querySelectorAll('.sidebar-nav a');
+
+    const headings = Array.from(links)
+        .map(l => document.getElementById(l.getAttribute('href').slice(1)))
+        .filter(Boolean);
+
+    function onScroll() {
+        let current = headings[0];
+
+        headings.forEach(h => {
+            if (h.getBoundingClientRect().top <= 120) {
+                current = h;
+            }
+        });
+
+        links.forEach(l => {
+            l.classList.toggle(
+                'active',
+                l.getAttribute('href') === '#' + current.id
+            );
+        });
+    }
+
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+})();
+</script>
+
+</body>
+</html>

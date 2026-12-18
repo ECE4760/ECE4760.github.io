@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Full-Duplex WiFi Speakerphone with Acoustic Echo Cancellation</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=STIX+Two+Text:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Source+Code+Pro:wght@400;600&display=swap">
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<nav class="topnav" aria-label="Site navigation">
+    <a class="topnav-brand" href="index.html">pico_phone</a>
+    <ul class="topnav-links">
+        <li><a href="index.html" class="active">Home</a></li>
+        <li><a href="sections/high_level_design.html">High Level Design</a></li>
+        <li><a href="sections/hardware.html">Hardware</a></li>
+        <li>
+            <span>Software <span class="caret">&#9662;</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="sections/audio_io.html">Audio I/O</a></li>
+                <li><a href="sections/networking.html">Networking</a></li>
+                <li><a href="sections/echo_canceller.html">Echo Canceller</a></li>
+            </ul>
+        </li>
+        <li>
+            <span>Results <span class="caret">&#9662;</span></span>
+            <ul class="topnav-dropdown">
+                <li><a href="sections/performance.html">System Performance</a></li>
+                <li><a href="sections/aec_results.html">Echo Cancellation Results</a></li>
+            </ul>
+        </li>
+        <li><a href="sections/conclusions.html">Conclusions</a></li>
+        <li><a href="sections/appendix.html">Appendix</a></li>
+    </ul>
+</nav>
+
+<main class="page-wrapper">
+
+    <header class="hero">
+        <p class="hero-eyebrow">
+            ECE 4760 &middot; Cornell University &middot; Fall 2026
+        </p>
+
+        <h1>Full-Duplex WiFi Speakerphone with Acoustic Echo Cancellation</h1>
+
+        <p class="hero-authors">
+            Guillaume Ah-Hot (gaa59)
+            &nbsp;&middot;&nbsp;
+            Aariv Mody (aam325)
+        </p>
+
+        <p class="hero-meta">
+            Source code:
+            <a href="sections/appendix.html#code">Appendix B</a>
+            &nbsp;&middot;&nbsp;
+            Demo video:
+            <a href="https://www.youtube.com/watch?v=PhDQUoa3IzU"
+            target="_blank" rel="noopener">YouTube</a>
+        </p>
+
+        <p class="hero-soundbite">
+            We built two WiFi speakerphones using Raspberry Pi Pico 2 W
+            boards that allow users to hold a hands-free conversation
+            with real-time acoustic echo cancellation.
+        </p>
+    </header>
+
+    <section class="demo-video">
+        <div class="video-container">
+            <iframe
+                src="https://www.youtube.com/embed/PhDQUoa3IzU"
+                title="Full-Duplex WiFi Speakerphone Demonstration"
+                referrerpolicy="strict-origin-when-cross-origin"
+                allow="accelerometer; autoplay; clipboard-write;
+                    encrypted-media; gyroscope; picture-in-picture;
+                    web-share"
+                allowfullscreen>
+            </iframe>
+        </div>
+
+        <p class="video-caption">
+            Project demonstration &middot;
+            <a href="https://www.youtube.com/watch?v=PhDQUoa3IzU"
+            target="_blank" rel="noopener">
+                Watch on YouTube
+            </a>
+        </p>
+    </section>
+
+    <div class="figure-pair">
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-hero-1">
+                <img src="figures/setup_1.jpg"
+                     alt="One speakerphone node on a breadboard raised on a paper towel roll, with its 3.5 mm output cabled to a pair of powered computer speakers on the lab bench.">
+            </a>
+        </figure>
+        <figure class="figure figure-zoomable">
+            <a href="#zoom-hero-2">
+                <img src="figures/setup_2.jpg"
+                     alt="The second speakerphone node on a breadboard raised on a cardboard box, with its USB cable running to a lab PC whose monitor shows live telemetry plots.">
+            </a>
+        </figure>
+    </div>
+    <p class="figure-pair-caption">
+        The two speakerphones. Each unit consists of a Raspberry Pi Pico 2 W,
+        an INMP441 microphone, an MCP4822 DAC, and a speaker.
+    </p>
+    <div class="zoom-overlay" id="zoom-hero-1">
+        <a href="#_">
+            <img src="figures/setup_1.jpg" alt="Enlarged view of the first speakerphone.">
+        </a>
+    </div>
+    <div class="zoom-overlay" id="zoom-hero-2">
+        <a href="#_">
+            <img src="figures/setup_2.jpg" alt="Enlarged view of the second speakerphone.">
+        </a>
+    </div>
+
+    <section>
+        <h2>Project Motivation</h2>
+
+        <p>
+            In a typical phone call, both people can speak, interrupt each other,
+            and respond without having to press a button or wait for their turn.
+            This form of communication is known as full-duplex communication.
+            Our goal was to recreate this experience using two low-cost
+            microcontrollers communicating over WiFi.
+        </p>
+
+        <p>
+            One of the main challenges of a hands-free speakerphone is acoustic
+            echo. When one person speaks, their voice is played through the
+            speaker at the other end, where it is also picked up by the nearby
+            microphone and transmitted back. As a result, the original speaker
+            hears a delayed copy of their own voice.
+        </p>
+
+        <p>
+            To address this, we implemented an adaptive acoustic echo canceller
+            on each Pico. Using the audio being sent to the local speaker as a
+            reference, the algorithm estimates the echo captured by the
+            microphone and subtracts it before transmitting the audio back
+            to the other user.
+        </p>
+    </section>
+
+    <section>
+        <h2>How It Works</h2>
+
+        <p>
+            Both speakerphones run the same firmware, with one Pico acting as
+            a WiFi access point and the other connecting to it as a station.
+            Each Pico performs the following operations concurrently.
+        </p>
+
+        <ol class="flow-steps">
+            <li>
+                <strong>Capture.</strong>
+                A PIO state machine reads the INMP441 microphone at 16 kHz.
+                DMA alternates between two buffers, collecting 128 samples
+                every 8 ms.
+            </li>
+
+            <li>
+                <strong>Echo Cancellation.</strong>
+                Core 1 runs a 256-tap adaptive filter that estimates
+                the acoustic echo and subtracts it from the microphone
+                signal.
+            </li>
+
+            <li>
+                <strong>Transmission.</strong>
+                Core 0 sends each frame of 16-bit PCM audio to the other
+                Pico in a single UDP packet over WiFi.
+            </li>
+
+            <li>
+                <strong>Playback.</strong>
+                The receiving Pico initially buffers six frames of audio.
+                Timer-paced DMA then feeds the MCP4822 digital-to-analog
+                converter, which supplies the audio signal to a powered speaker.
+            </li>
+        </ol>
+
+        <p>
+            During testing, the echo canceller completed processing
+            within the available 8 ms frame interval, with a maximum
+            measured execution time of <strong>5.76 ms</strong>.
+            Across the complete wireless link, enabling echo
+            cancellation reduced the power of returning speech by
+            approximately <strong>93.7%</strong>.
+        </p>
+    </section>
+
+    <section>
+        <h2>Report Contents</h2>
+
+        <div class="card-grid">
+
+            <a class="card" href="sections/high_level_design.html">
+                <p class="card-title">High Level Design</p>
+                <p class="card-desc">
+                    Rationale, background math, system structure, and design tradeoffs.
+                </p>
+            </a>
+
+            <a class="card" href="sections/hardware.html">
+                <p class="card-title">Hardware</p>
+                <p class="card-desc">
+                    Circuit schematic, pin assignments, microphone, DAC, speaker, and controls.
+                </p>
+            </a>
+
+            <a class="card" href="sections/audio_io.html">
+                <p class="card-title">Audio I/O</p>
+                <p class="card-desc">
+                    PIO I2S capture, ping-pong DMA, and timer-paced DAC playback.
+                </p>
+            </a>
+
+            <a class="card" href="sections/networking.html">
+                <p class="card-title">Networking</p>
+                <p class="card-desc">
+                    WiFi configuration, peer discovery, UDP packets, and playback buffering.
+                </p>
+            </a>
+
+            <a class="card" href="sections/echo_canceller.html">
+                <p class="card-title">Echo Canceller</p>
+                <p class="card-desc">
+                    Reference alignment, adaptive filtering, shadow filter, and double-talk detection.
+                </p>
+            </a>
+
+            <a class="card" href="sections/performance.html">
+                <p class="card-title">System Performance</p>
+                <p class="card-desc">
+                    Execution timing, end-to-end latency, packet loss, and system reliability.
+                </p>
+            </a>
+
+            <a class="card" href="sections/aec_results.html">
+                <p class="card-title">Echo Cancellation Results</p>
+                <p class="card-desc">
+                    Echo reduction measurements, audio comparisons, and double-talk performance.
+                </p>
+            </a>
+
+            <a class="card" href="sections/conclusions.html">
+                <p class="card-title">Conclusions</p>
+                <p class="card-desc">
+                    Evaluation of project objectives, potential improvements, standards, and intellectual property.
+                </p>
+            </a>
+
+            <a class="card card-wide" href="sections/appendix.html">
+                <p class="card-title">Appendix</p>
+                <p class="card-desc">
+                    Permissions, source code, schematics, individual contributions, and references.
+                </p>
+            </a>
+
+        </div>
+    </section>
+
+</main>
+
+<footer class="site-footer">
+    <p class="footer-brand">pico_phone</p>
+    <p class="footer-authors">
+        Guillaume Ah-Hot (gaa59) &middot; Aariv Mody (aam325)
+    </p>
+    <p class="footer-course">
+        ECE 4760 &middot; Cornell University &middot; Fall 2026
+    </p>
+    <a href="#" class="footer-top">&uarr; Back to top</a>
+</footer>
+
+</body>
+</html>
