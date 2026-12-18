@@ -1,0 +1,714 @@
+<!doctype html>
+<!-- Heading -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Cornell ECE 4760 final project: an RP2350 audio pitch estimation game.">
+  <title>FreqGuessr | ECE 4760</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+  <!-- Words on heading -->
+<body>
+  <a class="skip" href="#introduction">Skip to report</a>
+  <header class="hero" id="top">
+    <div class="hero-inner">
+      <p class="course">CORNELL UNIVERSITY <span></span> ECE 4760 <span></span> FALL 2026</p>
+      <h1>FreqGuessr</h1>
+      <p class="soundbite">An interactive audio guessing game that challenges players to estimate the pitch shift applied to their recorded voice by an RP2350 microcontroller.</p>
+      <div class="author-line">
+        <div><strong>Rawsen Weideman</strong><span>rlw332</span></div>
+        <div><strong>David Mayorga</strong><span>dsm283</span></div>
+        <div><strong>Joanna Saint-Pierre</strong><span>jes624</span></div>
+      </div>
+    </div>
+    <!-- Table of Contents (on the side) -->
+  </header>
+  <div class="report-shell">
+    <aside class="sidebar">
+      <nav aria-label="Report contents">
+        <p class="nav-title">Contents</p>
+        <a href="#introduction">Introduction</a>
+        <a href="#high_level">High-Level Design</a>
+        <a href="#implementation">Program &amp; Hardware Design</a>
+        <a href="#results">Results</a>
+        <a href="#conclusions">Conclusions</a>
+        <a href="#appendices">Appendices</a>
+        <a href="#references">References</a>
+        <a class="back" href="#top">↑ Back to top</a>
+      </nav>
+    </aside>
+    <!-- Main section, Project Intro -->
+    <main>
+      <section id="introduction">
+        <div class="section-label">01 / PROJECT INTRODUCTION</div>
+        <h2>What we Built</h2>
+        <p>
+    For our final project of ECE 4760, our group implemented FreqGuessr, an interactive survivor-style guessing game that challenges 
+          players' ability to identify the degree to which an input sample voice recording has been modulated to a different pitch.
+    </p>
+    
+        <p>Our final project is a pitch estimation game built around the Raspberry Pi Pico 2 (RP2350) microcontroller. 
+          The system records a player's voice, digitally changes its pitch, and asks the player to estimate the resulting 
+          shift using a graphical interface displayed on a VGA monitor. The project combines embedded audio processing, 
+          human-computer interaction, and real-time microcontroller design.</p>
+        
+        <figure>
+          
+          <img src="images/complete_round.png" alt="Completed pitch estimation game hardware">
+          <figcaption>Figure 1. Completed pitch estimation game.</figcaption>
+        </figure>
+
+         <p>Below is a video walk-through that demonstartes the full functionality of the device.</p>
+
+        <!-- Video Demo -->
+      <figure>
+          <iframe
+              width="100%"
+              style="aspect-ratio: 16/9; border: 0;"
+              src="https://www.youtube.com/embed/yCnfokCuCDM"
+              title="FreqGuessr Final Project Demonstration"
+              allowfullscreen>
+          </iframe>
+      
+          <figcaption>
+              FreqGuessr final project demonstration.
+          </figcaption>
+      </figure>
+        
+      </section>
+      <!-- High Level Design -->
+      <section id="high_level">
+        <div class="section-label">02 / HIGH-LEVEL DESIGN</div>
+        <h2>Design Rationale</h2>
+        <!-- Rationale and Source of Inspiration -->
+        <h3>Rationale and Inspiration</h3>
+        <p>Inspiration regarding FreqGuessr came largely following the completion of Lab 1, 
+          where we created a bird song synthesizer. When writing the report, we considered an 
+          alternative application to the synthesizer to be something similar to an autotuner, 
+          given that concepts such as frequency, audio manipulation, and logical user-input 
+          sequencing via the use of a keypad were all relevant to said lab. Following the completion 
+          of Labs 2 and 3, the idea of FreqGuessr became more complete as we took inspiration from memory 
+          utilization and the plots used from PID control in our implementation of the final product. 
+          Additionally relevant in shaping the idea of FreqGuessr were the use of autotuners, 
+          deepfake machines, and guessing games.
+            </p>
+
+        <!-- Background Math -->
+        <h3>Background Mathematics</h3>
+        <h4>Sampling and Pitch</h4>
+          <p>An audio interrupt occurs every 50 microseconds, which gives us a sample rate of 20 kHz.</p>
+          <div class="equation">f<sub>s</sub> = 1 / (50 &micro;s) = 20 kHz</div>
+          <p>We use a frequency <i>F</i> (the frequency of the transform bin) in hertz to find the angular frequency in radians per sample, which we use when applying SWIFT. SWIFT is elaborated on in the next section.</p>
+          <div class="equation">&omega; = 2&pi;F / f<sub>s</sub></div>
+          <p>Human ears respond to frequency ratios rather than raw differences in hertz, so we can say that pitch is perceived logarithmically. With this in mind, the game measures shifts in semitones. A shift of <i>s</i> semitones multiplies every frequency by the ratio:</p>
+          <div class="equation">r = 2<sup>s/12</sup></div>
+          <p>The hidden shift, which the user is trying to guess, ranges from 3.00 to 9.99 semitones with a random sign, so <i>r</i> falls between approximately 0.56 and 0.84 (pitched down) or 1.19 and 1.78 (pitched up).</p>
+        
+        <h4>Sliding Windowed Infinite Fourier Transform (SWIFT)</h4>
+          <p>An FFT analyzes a block of samples, while SWIFT updates each frequency bin on every new sample. Each bin is independent of the others, so they are placed at different frequencies such that they cover a large usable range. Each bin is treated as a damped complex resonator that uses a real input:</p>
+          <div class="equation">X[n] = e<sup>&minus;1/&tau;</sup> e<sup>j&omega;</sup>X[n&minus;1] + x[n]</div>
+          <p><i>x</i>[n] is our real input, e<sup>j&omega;</sup> is the factor that advances the phase by one sample, and e<sup>&minus;1/&tau;</sup> decays the old samples over time. X[n] is computed iteratively and can be seen as a Fourier sum with an exponential window over past input, where <i>m</i> is the age of the sample and &tau; is the time constant in samples:</p>
+          <div class="equation">X[n] = &sum;<sub>m=0</sub><sup>&infin;</sup> e<sup>&minus;m/&tau;</sup> e<sup>j&omega;m</sup>x[n&minus;m]</div>
+          <p>This expression assumes that the resonator starts at zero and that input before the recording is zero.</p>
+        
+        <h4>Alpha SWIFT</h4>
+          <p>SWIFT uses one exponential window, which causes a jump from zero to the full weight of the sample once it is received. This first sample gets the largest weight and can cause spectral leakage that contaminates the magnitude and phase estimates. Our phase vocoder relies on clean phase, so to remedy this, we use Alpha-SWIFT. Alpha-SWIFT runs a slow and fast resonator at the same frequency and subtracts them:</p>
+          <div class="equation">X<sub>&alpha;</sub>[n] = X<sub>slow</sub>[n] &minus; X<sub>fast</sub>[n]</div>
+          <p>Both resonators begin with the same weight, so they subtract to 0. They decay at different rates, so the combined window starts at 0, rises, and then decays. The time constants we used were:</p>
+          <div class="equation">&tau;<sub>s</sub> = 8f<sub>s</sub>/F</div>
+          <p>The slow resonator has a time constant of 8 periods of the bin frequency.</p>
+          <div class="equation">&tau;<sub>f</sub> = 0.8f<sub>s</sub>/F</div>
+          <p>The fast resonator has a time constant of 0.8 periods. Subtracting the fast resonator from the slow one changes how much each past sample counts. A new sample counts for nothing, but its influence grows until it is about 2 cycles old, then slowly fades away. The output at each sample therefore depends on previous cycles rather than just the current sample.</p>
+          <p>The length of that memory depends on the frequency being measured (&tau; scales with 1/F). At high frequencies, it is short, and the estimate reacts quicker. At lower frequencies, each cycle takes longer, so the estimate reacts more slowly. Low-frequency bins accumulate more samples, which can give a larger output for a tone of the same input amplitude.</p>
+          
+          <h4>Filter Bank</h4>
+          <p>We use 48 logarithmically spaced bins:</p>
+            <div class="equation">
+              F<sub>i</sub> = 90 &times; 1.085<sup>i</sup> Hz,
+              where i = 0, 1, ..., 47
+            </div>
+          <p>
+          This covers 90 Hz to about 4.16kHz, with about 1.4 semitones between neighbors<br>
+          (12 * log₂(1.085) = 1.41 semitones). The spacing (8.5% of F) is wider than the bandwidth (about<br>
+          4% of F), so a tone halfway between two bins is attenuated to a tone at a bin center.</p>
+          
+        <h4>Magnitude and Phase</h4>
+          <p>The magnitude of the complex resonator is:</p>
+          <div class="equation">|X| = &radic;(Re<sup>2</sup> + Im<sup>2</sup>)</div>
+          <p>We approximate the magnitude using alpha-max plus beta-min, which allows us to avoid the computationally expensive square root. We define:</p>
+          <div class="equation">M = max(|Re|, |Im|)</div>
+          <div class="equation">m = min(|Re|, |Im|)</div>
+          <div class="equation">|X| &asymp; max(M, 0.89820M + 0.48597m)</div>
+          <p>In our program, &alpha; = 0.89820 and &beta; = 0.48597. Note that this alpha is different from the one used in Alpha-SWIFT.</p>
+          <div class="equation">&phi;[n] = atan2(Im, Re)</div>
+          <p>The change in phase from one sample to the next measures how fast the signal in that bin is rotating. The change in phase therefore estimates the frequency of the signal inside the bin. To use the built-in sine table, which has indices 0&ndash;1023, the program wraps the phase and converts it to table units:</p>
+          <div class="equation">&phi;<sub>i</sub>[n] = ((atan2(Im, Re) + 2&pi;) % 2&pi;) &times; 1023/(2&pi;)</div>
+          <div class="equation">&Delta;&phi;<sub>i</sub>[n] = (&phi;<sub>i</sub>[n] &minus; &phi;<sub>i</sub>[n&minus;1]) % 1023</div>
+          <p>Here, % denotes a nonnegative remainder, as implemented by the phase-wrap calculation.</p>
+          
+        <h4>Resynthesis With Pitch Shift</h4>
+          <p>Each bin drives its own sine oscillator. The oscillator advances by the measured phase change multiplied by the pitch ratio and takes its amplitude from the bin magnitude. We are effectively grabbing the frequency, pitching it up or down with the ratio, and synthesizing it back for audio use with a sine table:</p>
+          <div class="equation">&theta;<sub>i</sub>[n] = (&theta;<sub>i</sub>[n&minus;1] + r &Delta;&phi;<sub>i</sub>[n]) % 1023</div>
+          <div class="equation">y[n] = &sum;<sub>i=0</sub><sup>47</sup> |X<sub>i</sub>[n]| &times; 1000 sin(2&pi; floor(&theta;<sub>i</sub>[n])/1024)</div>
+          <p>The factor of 1000 corresponds to the amplitude of the sine table. The sum is then scaled, clamped to a 12-bit range and offset for the DAC.</p>
+          <p>With this in mind, if a bin is following a tone at frequency <i>f</i>, its oscillator is intended to run at <i>rf</i>. The duration remains the same because the number of samples is unchanged while the pitch has been adjusted.</p>
+          <p>In twelve-tone equal temperament, a pitch shift of <i>s</i> semitones corresponds to the following frequency ratio:</p>
+          <div class="equation">r = 2<sup>s/12</sup></div>
+          <p>If the original frequency is <i>f</i>, an ideal transposition produces <i>rf</i>. This ratio describes the intended shift, not a measured estimate of the fundamental frequency of the recorded voice.</p>
+
+        <!-- Logical Structure -->
+        <h3>Logical Structure</h3>
+        <p>At a high level, the overall logical structure of the game is as follows:<br>
+          
+          A user first indicates to the program that they would like to record by pressing the <strong>*</strong> key on the keypad. 
+          Then, when ready, the user will press and hold the <strong>1</strong> key on the keypad, and speak directly into the microphone 
+          to record a voice sample which will be used continually throughout one full game, releasing the <strong>1</strong> key when finished 
+          to indicate the end of their recording to the program. The microcontroller will then store the input recording from 
+          the user, saving it to the <strong>1</strong> key on the keypad to be used during the guessing process before applying the Alpha-SWIFT 
+          algorithm and randomly selecting a target pitch shift to modulate the user’s input sample recording to. This modulated 
+          target recording will then be saved to the <strong>2</strong> key on the keypad, and can be played back to the user upon pressing the <strong>2</strong> 
+          key as often as the user wishes. It is the goal of the user to then guess the pitch shift that was applied to their input voice 
+          recording which can be done through the utilization of the LEDs, potentiometer, VGA display, and keypad. After using each of 
+          these tools to potentially tune an initial guess (done by utilizing the one-time playback of the potentiometer’s current 
+          position by pressing and releasing the <strong>3</strong> key) and then submitting a guess with <strong>#</strong>, the game will reveal where the user guessed on the plot, as well 
+          as the actual target answer, and the tolerated error bounds. If the user is within the error bounds, the green LED will turn on, 
+          indicating continuance of the user onto the next round by pressing <strong>5</strong>, where points will be added to a running game total, and the same audio 
+          recording will be once again applied to Alpha-SWIFT and modulated to a randomly selected (likely different) pitch shift. The game ends 
+          when the user makes a wrong guess outside of the allowed error bounds, indicated by the red LED turning on. Upon a wrong guess, 
+          the point total will be reset to 0, and the user will need to record a new voice sample to start the game up again. The goal is 
+          to get the highest score possible by getting correct answers on as many consecutive rounds as possible, before one wrong guess 
+          ends a user’s run. The user can toggle the on-screen instructions with <strong>8</strong>.
+            </p>
+
+        <!-- Logic Flow Figure -->
+        <figure>
+          <div class="flow" aria-label="Conceptual audio game block diagram">
+            <div>Record audio<small>Microphone · ADC</small></div>
+            <span aria-hidden="true">→</span>
+            <div>Shift pitch<small>DDS · Alpha-SWIFT</small></div>
+            <span aria-hidden="true">→</span>
+            <div>Play audio<small>DAC · Speaker</small></div>
+          </div>
+          <div class="flow return-flow">
+            <div>Player Input<small>Microphone · Keypad</small></div>
+            <span aria-hidden="true">→</span>
+            <div>Tune Initial Guess<small>Potentiometer · Keypad</small></div>
+            <span aria-hidden="true">→</span>
+            <div>Show Feedback<small>VGA · LEDs</small></div>
+          </div>
+          <figcaption>Figure 2. Conceptual overview of the audio and gameplay paths in gray and red, respectively.</figcaption>
+        </figure>
+
+        <!-- Tradeoffs -->
+        <h3>Hardware and software tradeoffs</h3>
+        <p>One of the main constraints of FreqGuessr was allocating the available memory on the RP2350 between audio recordings and the VGA display. In our program, we store the user-inputted recording in audio[0] and the modulated recording in audio[1]. At a sample rate of 20 kHz, each four-second recording requires 80,000 samples. Each sample is stored as a 16-bit unsigned integer, meaning that the two buffers require 320,000 bytes of memory. Instead of allocating another array to hold the potentiometer preview, we use the same modulated recording buffer for both the target and preview. This saves memory but means the target may need to be processed again after a preview.</p>
+        <p>Our VGA plot only utilizes four colors, so we reduced the color depth of the stored framebuffers from 4 bits per pixel to 2 bits per pixel. At a resolution of 640 &times; 480, each packed framebuffer was reduced from 153,600 to 76,800 bytes. Across the two framebuffers, this freed 153,600 bytes before accounting for the additional RGB staging buffers and lookup table. The PIO still accepts 4-bit RGB values, so we expand the packed pixels before transferring them to the display. This allowed us to allocate more memory towards the audio recordings, at the expense of additional work in the DMA refill interrupt.</p>
+        <p>With 48 bins being processed for every audio sample, we decided to separate the Alpha-SWIFT calculations from the user interface. Core 0 executes the VGA, keypad, potentiometer, LEDs, and interrupt-driven recording and playback, while Core 1 processes the stored audio recording. To account for mechanical bouncing of the keypad, we also use a debounce state machine that confirms the press and release over consecutive scans, with the keypad thread yielding for 10 ms between iterations.</p>
+
+        <!-- Patents and Legal -->
+        <h3>Patents, copyrights and trademarks</h3>
+        <p>FreqGuessr is our own application of existing signal-processing methods, rather than a claim of ownership over SWIFT, Alpha-SWIFT, DDS, or the VGA graphics libraries. In our program, we build upon Bruce R. Land's SWIFT implementation and V. Hunter Adams' starter code. We also used the VGA graphics and protothreads code from the course, with their original credits and license notices included in the source files. The specific sources used in our implementation are listed in the References section.</p>
+      </section>
+      
+      <!-- Program and Hardware Design -->
+      <section id="implementation">
+        <div class="section-label">03 / PROGRAM &amp; HARDWARE DESIGN</div>
+        <h2>Implementation</h2>
+        <!-- Program Details -->
+         <h3>Program Details</h3>
+          <h3>Microphone</h3>
+                <p>The microphone is wired to GPIO 27 (ADC input 1) and the potentiometer is wired to GPIO 26 (ADC input 0). 
+                  The microphone has a built in amplifier and its signal is biased to mid scale such that a reading of 2048 (out of 4095) 
+                  corresponds to silence, and sound moves the reading above and below that value. The code uses the same convention for the 
+                  speaker. While nothing is playing, the DAC is held at 2048.
+            </p>
+
+            <h4>Sampling</h4>
+                <p>The 50 microsecond timer interrupt that drives the DAC also does the sampling. While a recording is in progress, 
+                  each interrupt reads one 12 bit sample with adc_read() and stores it in audio[0]. The speaker output is held at midscale 
+                  during recording so the player hears silence. Playback uses the same interrupt at the same rate, so an unprocessed recording 
+                  plays back at its original pitch.
+            </p>
+
+        <h4>Recording Limit</h4>
+                <p>The audio[0] array holds 80,000 samples which is 4 seconds at 20kHz. No further samples are stored once the buffer is full, and recording 
+                  ends when key 1 is let go. The constraint comes from the limited memory the RP2350 has. The raw and shifted recordings in 
+                  total use 2*80,000*2 bytes = 320,000 bytes (312.5 KiB) of the RP2350’s 520 KiB of RAM. The rest of the RAM is preserved for the program itself, 
+                  the VGA display, and other variables.
+
+            </p>
+
+        <h4>Sharing ADC</h4>
+                <p>The ADC has one converter and a mux so the potentiometer and the mic can’t be read at the same time. Every 10ms, the main 
+                  loop switches back to the potentiometer, reads it, and switches back to the microphones. This is only allowed to happen when 
+                  a recording is not taking place so the interrupt can never take a sample from the potentiometer by mistake and skew the recording 
+                  samples.
+            </p>
+
+        <h4>After Recording</h4>
+                <p>When key 1 is released, the recording length is saved and the random pitch is chosen (3.00 to 9.99 semitones up or down). The 
+                  shift itself is not computed immediately. Core1 computes it the first time the player asks for it, reading audio[0] and writing 
+                  the result to audio[1]. Playback for audio[1] starts immediately after core1 finishes computing. The raw recording is never modified.</p>
+                
+                  <ul>
+                      <li>
+                        Key2 plays the random version. Generating it first if needed.
+                      </li>
+                      <li>
+                        Key3 generates a preview based on the potentiometer’s position when the key is released. 
+                        Can only be used once per round.
+                      </li>
+                      <li>
+                        Key5, only after a correct guess, picks a new shift and reprocesses the same recording from audio[0] such that 
+                        the game is ready to play again.
+                      </li>
+                  </ul>
+
+        <h5>One Last Note</h5>
+        <p>The audio[1] array can only hold one version at a time so a preview replaces the random version and key2 generates again 
+          once it's needed. This is the noticeable delay from pressing key2 after using your clue from key3.
+            </p>
+
+      <h3 id="dsp-details">Alpha-SWIFT Program Details</h3>
+          <h4>Structure</h4>
+            <p>The pitch shifter processes a finished recording rather than the live microphone signal. Core 0 runs the user interface 
+              and requests a job through a semaphore. Core 1 reads the raw recording in audio[0] and writes the shifted version into audio[1]. 
+              Once Core 1 finishes that task, it signals a second semaphore to indicate it is finished. Playback then starts.
+            </p>
+
+            <h4>Setup</h4>
+                <p>vocoder_setup() runs once at bootup. For each bin, it computes that bin’s center frequency, the two decay factors (dk_rate 
+                  and rise_rate), and two complex rotation coefficients (slow_OHMr/slow_OHMi and fast_OHMr/fast_OHMi), with the decay already multiplied in them. 
+                  It also fills a 1024 entry sine table with amplitude 1000. Precomputing these means no exponentials or cosines of the bin 
+                  frequencies are needed during processing.
+            </p>
+
+        <h4>Preparing the Input</h4>
+        <p>Before each job takes place, vocoder_reset() clears the resonator states and oscillator phases so one run cannot leak into the next. process_recording() starts with the mean of the whole recording, then tracks it with a low-pass filter and subtracts it:</p>
+          <div class="equation">mean = 0.98 &times; mean + 0.02 &times; x</div>
+          <div class="equation">input = x &minus; mean</div>
+        <p>This acts like a high-pass filter with a cutoff near 64 Hz, which is below the lowest bin and is intended to minimize the effect on the frequencies of interest. We use this filter because Alpha-SWIFT treats any constant offset as a real signal (the DC offset from the mic). A constant never changes phase, so its oscillator output can sit at a fixed value, adding a DC shift and clicks to the output. The high-pass filter subtracts the estimated offset from the sample.</p>
+
+        <h4>Per-sample Processing</h4>
+                <p>vocoder_step_through(x, ratio) loops over all 48 bins and for each one:
+            </p>
+
+            <ol>
+              <li>
+                Updates the slow and fast resonators with a complex multiply, adding x to the real part.
+              </li>
+              <li>
+                Subtracts fast from slow to get the Alpha-SWIFT value.
+              </li>
+              <li>
+                Estimates magnitude and then computes phase with atan2f, converted to sine table units
+              </li>
+              <li>
+                Finds the wrapped phase change since the previous sample, which estimates instantaneous frequency.
+              </li>
+              <li>
+                Advances that bin’s oscillator by the ratio times the phase change, which produces the pitch shift.
+              </li>
+              <li>
+                Adds the table sine, weighted by magnitude, to the output sum.
+              </li>
+            </ol>
+
+        <p>convert_for_DAC() multiplies the sum by OUT_SCALE (0.000008), clamps it to a 12-bit range (the signed range &minus;2048 to 2047), and adds the 2048 midscale offset.</p>
+
+        <h4>Putting Everything Together</h4>
+                <p>process_recording(ratio) ties these pieces together and runs on Core 1. It finds the recording's mean, calls vocoder_reset(), 
+                  then for every sample subtracts the running mean, passes the result through vocoder_step_through() and convert_for_DAC(), and stores 
+                  the output in audio[1]. It then sets the length of the shifted recording.
+                </p>
+
+        <!-- Hardware Arch -->
+        <h3>Hardware Architecture</h3>
+        <p>In hardware, the device works as follows. The microcontroller works as the central processing unit of the device, as it
+          performs the Alpha-SWIFT algorithm on input recording samples from the user, as well as keeps track of user inputs coming 
+          from the external peripherals of the keypad, microphone, and potentiometer. The keypad is the primary means through which the 
+          user interacts with FreqGuessr, with 7 of the 12 on-board buttons being utilized with various responsibilities (listed below), including recording, playback, and guess submission logic. The microphone and 
+          potentiometer serve as secondary user-input peripherals, and provide the means by which the user is able to input a sample recording
+          and vary and prepare a guess for submission to the device.
+            </p>
+            
+            <p>
+            Given our extensive comments throughout the code, we believe that other parties could reproduce the overall design of our device, 
+              provided they have all the hardware components (ADC microphone, slide potentiometer, keypad). Below is an image of the hardware 
+              implementation of the device as well as a general hardware schematic based on the final circuit made for FreqGuessr.
+            </p>
+
+            <!-- Figure for Overall Hardware -->
+            <figure>
+                <img src="images/hardware.png" alt="Final hardware implementation of FreqGuessr">
+                <figcaption>Final hardware implementation of FreqGuessr.</figcaption>
+            </figure>
+
+            <!-- Figure for High level schematic -->
+            <figure>
+                <img src="images/high_lev_schematic.png" alt="Final circuit schematic">
+                <figcaption>A high-level hardware schematic detailing connections made between components.</figcaption>
+            </figure>
+        
+        <h4>VGA Display</h4>
+          <p>
+          The primary means for playing FreqGuessr is done via the use of a VGA display. The display connects to the microcontroller 
+            through the use of a VGA cable connected to a soldered custom VGA board which makes connections for both video 
+            synchronization and RGB color pins (through the use of varying resistances). The graphics feature a plot in white with a 
+            black background, as well as labels in varying colors (white, red, or green) depending on their functionality. White labels 
+            represent general game information and context (such as the plot axes, as well as revealed error bounds after the submission 
+            of guess, and scoring for both the current round and the cumulative score of the game), while red and green labels represent 
+            the user guess and the targeted answer, respectively. Though FreqGuessr is able to be played without the use of the VGA display 
+            (via the use of keypad, potentiometer, and three LEDs that calibrate and validate user guesses), the game is substantially more 
+            visually appealing with the use of the display as it provides more concise and clarifying visual feedback. Below is an image of 
+            the startup display.
+          </p>
+
+        <!-- VGA Display Figure -->
+        <figure>
+            <img src="images/startup_display.png" alt="Startup display">
+            <figcaption>Startup display</figcaption>
+        </figure>
+
+        <h4>LED Logic</h4>
+            <p>
+        Three LEDs are used in FreqGuessr, and these LEDs are used to both calibrate a user towards the central position of the slide 
+              axis upon the start of the game or a new round, and validate a user’s guess after submission. A table below details the 
+              functionality and position of each of the LEDs used in FreqGuessr. Positioning of the LEDs is crucial to ensure that those 
+              with color-blindness (specifically red-green color-blindness) may also attain an immersive experience while playing the game.
+        </p>
+
+        <!-- LED Logic Table -->
+          <table>
+              <thead><tr><th>LED</th><th>Designated Functionality</th><th>Positioning</th><th>GPIO</th></tr></thead>
+              <tbody>
+                  <tr><td>Yellow</td><td>Indicates user calibration towards the center of the potentiometer’s sliding axis at the beginning of a round</td><td>Between the keypad and the microcontroller towards the edge of the board</td><td>2</td></tr>
+                  <tr><td>Green</td><td>Indicates a correct guess from the user after submission</td><td>Near the red LED but further from the RP2350</td><td>3</td></tr>
+                  <tr><td>Red</td><td>Indicates an incorrect guess from the user after submission</td><td>Near the green LED but closer to the RP2350</td><td>4</td></tr>
+              </tbody>
+          </table>
+
+        <!-- Keypad -->
+        <h4>Keypad</h4>
+        <p>
+          The 4x3 keypad was the primary means for interaction from the user. The column GPIOs are configured with pull-ups, and the program drives one row low at a time. A pressed key connects that row to a column, pulling the column low so the microcontroller can identify the user input. These inputs control recording, playback, guess submission, transitions to the next round, and the instructions. 
+          A table below details the functionality of each of the buttons on the keypad used in FreqGuessr.
+          </p>
+        <!-- Keypad Table -->
+            <table>
+                <thead><tr><th>Button</th><th>Designated Functionality</th></tr></thead>
+                <tbody>
+                    <tr><td>1</td><td>Record the user’s voice (pressed &amp; held in record mode and released to finish); play back the original recording outside record mode</td></tr>
+                    <tr><td>2</td><td>Playback the target modulated recording</td></tr>
+                    <tr><td>3</td><td>Playback the current-user recording as indicated by the potentiometer (one-time use)</td></tr>
+                    <tr><td>5</td><td>Continue to the next round (correct) or restart the game (incorrect) after a guess</td></tr>
+                    <tr><td>8</td><td>Display the instructions</td></tr>
+                    <tr><td>*</td><td>Entering record mode</td></tr>
+                    <tr><td>#</td><td>Submission of a guess</td></tr>
+                    <tr><td>4, 6, 7, 9, 0</td><td>Unused</td></tr>
+                </tbody>
+            </table>
+
+        <!-- Potentiometer -->
+        <h4>Potentiometer</h4>
+          <p>
+          The potentiometer served as the primary means for how a user tuned a guess for submission. Sliding the dial up 
+            and down along the potentiometer’s axis would indicate (from the central position) either a guess representative of 
+            a higher pitch shift or a lower modulated pitch shift output from the microcontroller to the DAC, respectively. The 
+            VGA display mirrored the user’s current position on the potentiometer through the use of a red ball that slid up and 
+            down the plot’s vertical axis. The potentiometer is connected to GPIO 26, and essentially acts as a voltage divider, 
+            with the dial towards the top of the sliding axis (away from the microphone) allowed 3.3V of voltage potential, whereas 
+            the the dial towards the bottom of the sliding axis (towards the microphone) allowed 0V of potential.
+          </p>
+
+      <!-- Audio Recording and Playback   -->
+      <h4>Microphone, Audio Recording, and Playback</h4>
+        <p>
+            The microphone served as the primary means for how a user submitted a recorded a voice clip that would be used across rounds. 
+          When the device was set in record mode through the use of pressing the “*” key and then pressing and holding the “1” key, the microphone would 
+          detect a user’s sample voice recording, and send the signal through GPIO 27 to the microcontroller, where the RP2350 would then store 
+          the recording in an array and perform the alpha-swift algorithm on it to modulate the recording to a set, randomized pitch shift. 
+          The device stops storing new audio samples once the 80,000-sample buffer is full (4 seconds at 20 kHz), and ends recording when the “1” key is released. This upper limit is due to the amount of RAM allocated to each audio buffer on the RP2350. An input recording from a user without the microphone, with the microphone, and modulated can be 
+          found below in the four voice clips.
+            </p>
+
+        <!-- Audio Demo (original, input on mic, modulated on mic -->
+        <h5>Audio Demonstration</h5>
+        <p>Original voice without Microphone</p>
+          <audio controls preload="none">
+              <source src="media/user_voice.mp3" type="audio/mpeg">
+          </audio>
+          <p>Voice Captured with Microphone</p>
+          <audio controls preload="none">
+              <source src="media/mic_input.mp3" type="audio/mpeg">
+          </audio>
+          <p>Modulated Voice - Pitch Down</p>
+          <audio controls preload="none">
+              <source src="media/pitch_down.mp3" type="audio/mpeg">
+          </audio>
+          <p>Modulated Voice - Pitch Up</p>
+          <audio controls preload="none">
+              <source src="media/pitch_up.mp3" type="audio/mpeg">
+          </audio>
+
+        <!-- Alpha Swift -->
+        <h3>Alpha-SWIFT pitch shifting</h3>
+        <p>In our program, Alpha-SWIFT is applied to each sample of the stored recording as described in the <a href="#dsp-details">Alpha-SWIFT program details</a>. Since the decay constants and complex rotation coefficients depend on the frequency of each bin and not on the incoming sample, we compute these values once during initialization. This means that for each sample we only have to update the two resonators per bin, find their difference, and calculate the magnitude and change in phase.</p>
+        <p>We use the change in phase to advance the oscillator for each bin, multiplying by the desired pitch ratio before indexing into the sine lookup table. The 48 oscillator outputs are weighted by the approximated magnitudes and summed. To account for the DC offset of the microphone, we first subtract the running mean from each input sample, and to account for the range of the DAC, we scale, clamp, and offset the summed output. The output array has the same number of samples as the original recording, which allows us to change the pitch without changing the playback duration.</p>
+
+        <!-- VGA + Memory -->
+        <h3>VGA graphics and memory optimization</h3>
+        <p>
+            The program utilizes 2 bit color as well, as there are only 4 total colors needed (black for the background, white for the plot, 
+          title, and labels of measurements, red for the user guess, and green for the revealed target guess). This was a change from the previously-implemented 
+          Lab 2 code that utilized 4-bit color for 16 total colors available. The excessive 12 colors were not utilized, and thus taking up valuable RAM that could 
+          be used elsewhere in the program. Given that FreqGuessr’s main feature of the program is the utilization of the alpha-swift algorithm on a stored input recording, 
+          it felt like a better choice to allocate as much memory as possible towards the storage of the audio recording. Initially only 2 seconds of audio could be stored per buffer (4 seconds across the original and processed buffers), which felt too short to say anything meaningful. After making this change from 4-bit to 2-bit color, 153,600 bytes of theoretical packed storage were freed across the two framebuffers, before accounting for the RGB staging buffers and lookup table. This allowed us to extend audio storage from 2 seconds to 4 seconds per buffer.
+            </p>
+
+        <p>For a packed 640 × 480 framebuffer, reducing color depth from four bits to two bits per pixel halves the theoretical pixel storage requirement. With two framebuffers, the packed memory requirement decreases from 307,200 to 153,600 bytes, a saving of 153,600 bytes (150 KiB) before the additional staging buffers and lookup table.</p>
+
+        <!-- Reduction in memory figure -->
+        <figure class="chart">
+          <div class="chart-heading">Theoretical packed framebuffer size</div>
+          <div class="chart-label"><span>4 bits per pixel</span><strong>150 KiB</strong></div>
+          <div class="track"><div class="bar original"></div></div>
+          <div class="chart-label"><span>2 bits per pixel</span><strong>75 KiB</strong></div>
+          <div class="track"><div class="bar optimized"></div></div>
+          <div class="chart-note">75 KiB saved per packed framebuffer (50%)</div>
+          <figcaption>Figure 4. Calculated storage per framebuffer; two packed framebuffers are used in the final driver. This excludes additional allocations and buffering overhead.</figcaption>
+        </figure>
+
+        <!-- Multicore -->
+        <h3>Tricky To Implement</h3>
+        <h4>Multicore Processing and Synchronization</h4>
+        <p>The program utilizes both cores and has capacity for 8 total seconds of audio storage (4 seconds worth of user input and 4 seconds worth of program modulation on that same user-inputted voice recording). Initially, the animation, LED validation, and toggle logic threads, along with the Alpha-SWIFT computation, were run on Core 0, but the processing workload was too great for one core, so we transitioned the Alpha-SWIFT computation logic to Core 1.</p>
+        <p>To account for the two cores accessing the audio buffers, Core 0 sets a busy flag and signals dsp_start_sem when a new recording needs to be processed. Core 1 waits on this semaphore, processes the audio, and writes the output into audio[1]. Once all samples have been computed, it signals dsp_done_sem, after which Core 0 can initiate playback. An image of what the program looked like during the initial single-core implementation can be seen below.</p>
+        <figure>
+          <img src="images/error_plot.png" alt="VGA corruption during single-core implementation">
+          <figcaption>Single-core implementation failure.</figcaption>
+        </figure>
+
+        <!-- Game Logic and UI -->
+        <h4>Game Logic and User Interface</h4>
+        <p>Additionally, tricky to work with was the error approximation and tolerance. Given that FreqGuessr was built using the slide potentiometer, which is quite sensitive to user input and is still quite finicky without being touched, we knew we had to have some tolerance for user error to make the game feel winnable. Therefore, we decided to implement error bounds above and below the new target pitch shift that the input voice recording was modulated to, bounding the error bounds at the extrema of the input range.</p>
+        <p>We needed to have the error be consistent across guesses, so instead of using the traditional relative error formula (which would create less error with higher frequencies and greater error with lower frequencies for the same absolute difference), we eventually consolidated our design to account for semitones, which provided a reasonable and linearly scalable difference across the entire range of pixels taken up by the plot. We convert the potentiometer ADC reading <i>a</i> into a guess <i>g</i> in semitones:</p>
+          <div class="equation">g = (a &minus; 2048) &times; 12/2048</div>
+        <p>Given the target <i>t</i> in semitones, the error is normalized to the full range of 24 semitones:</p>
+          <div class="equation">E = |g &minus; t| / 24</div>
+          <div class="equation">400 px / 24 semitones &asymp; 16.67 px/semitone</div>
+        <p>We decided to allow for 8% error in either direction, or:</p>
+          <div class="equation">0.08 &times; 24 = 1.92 semitones</div>
+          <div class="equation">0.08 &times; 400 = 32 px</div>
+        <p>For a guess within the error bounds, the points are calculated as follows:</p>
+          <div class="equation">Points = 1000(1 &minus; E/0.08), if E &le; 0.08</div>
+        <p>Otherwise, the player receives 0 points. This allows us to assign points based on how close the guess is to the target without the error being dependent on the direction of the pitch shift.</p>
+
+        <!-- LED Flickers -->
+        <h4>LED Flickering</h4>
+        <p>
+            Additionally, the LEDs were a tad tricky to work with too. After adjusting the logic so that the green and red LEDs only activated after a guess was submitted, 
+          it was noticed that around the middle of the plot, the plot value reading of the potentiometer (indicated by the red dot that denotes user position) would jump 
+          sporadically without reason whenever the yellow LED was activated by the potentiometer’s position being towards the center of the sliding axis. Testing was done to 
+          detect what the issue was, and it was found that in both setting the LED always on and always off, stable behavior was exhibited by the red ball. We suspected that switching the yellow LED was introducing a disturbance through the shared ground connection, so we moved the yellow LED’s connection to a separate GND pin on the Pico 2, and the issue was resolved. We did not measure the ground transient directly, so this is our explanation of the observed behavior rather than a verified electrical measurement.
+            </p>
+            
+        <!-- Failures -->
+        <h3>Unsuccessful Implementation Attempts</h3>
+        <p>Initially, we attempted to run the Alpha-SWIFT calculations on the same core that was running the animation and user input threads. With the program updating 48 bins for every sample, there was too much work being done on one core, and the VGA display became corrupted, as seen in the image under Multicore Processing and Synchronization. To account for this, we moved the Alpha-SWIFT calculations to Core 1 and chose to process the entire recording before playing it back rather than placing these calculations in the audio interrupt.</p>
+        <p>We were also constrained by the amount of memory available for audio when using the original 4-bit color graphics driver. Since only four colors were needed for the game, we reduced the stored VGA color depth to 2 bits and allocated the freed memory towards storing longer voice recordings. These changes allowed us to continue using the VGA display and physical user inputs while processing a stored recording.</p>
+
+        <!-- AI -->
+        <h3>Use of Artificial Intelligence</h3>
+          <p>AI assistance was used during development to help reason through microphone setup and the recording-processing sequence. In preparing this report, we also used AI assistance to compare the written explanations with the program, check calculations, revise the HTML, help format the website, and identify missing or unsupported claims. The original project code, hardware photographs, serial measurements and demonstration were used as the evidence for the report.</p>
+      </section>
+
+      
+      <!-- Results Section -->
+      <section id="results">
+        <div class="section-label">04 / RESULTS OF THE DESIGN</div>
+
+        <!-- Testing and Performance -->
+        <h2>Testing and Performance</h2>
+        <p>To evaluate the performance of our device, we looked at the capacity of the recording buffers, the time it took to process a recording, and the functionality of the display and scoring system. The table below differentiates measurements taken from the serial monitor, calculated values from our program, and qualitative observations from the demonstration.</p>
+        <div class="table-wrap"><table>
+          <caption>Results, test methods, conditions, and units</caption>
+          <thead><tr><th>Metric</th><th>Test method and conditions</th><th>Result / units</th><th>Evidence</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Recording capacity</th><td>80,000 samples per buffer at configured 20,000 samples/s</td><td>4.00 s per buffer</td><td>Calculated</td></tr>
+            <tr><th scope="row">DSP processing time</th><td>Firmware timer around process_recording(); ten jobs, 80,000 samples each; commanded ratios 0.592&ndash;1.649</td><td>3.700 s mean; 3.680&ndash;3.724 s range</td><td>Measured serial timing</td></tr>
+            <tr><th scope="row">Average processing per sample</th><td>Mean job time divided by 80,000 samples, including initialization overhead</td><td>46.25 &micro;s/sample</td><td>Calculated from measurements</td></tr>
+            <tr><th scope="row">Guess tolerance</th><td>Firmware scoring equation; 24-semitone full span and 8% tolerance</td><td>&plusmn;1.92 semitones</td><td>Calculated</td></tr>
+            <tr><th scope="row">Completed round</th><td>Photograph of a successful integrated game round; displayed guess and target</td><td>&minus;7.60, &minus;6.59 semitones; 4.21% error; 474.16 points</td><td>Observed</td></tr>
+            <tr><th scope="row">Voice transformation</th><td>Four supplied microphone/voice recordings; playback and decoded waveform/spectrum analysis</td><td>Qualitative pitch up/down demonstration; relative dB and Hz in plots below</td><td>Observed / postprocessed clips</td></tr>
+            <tr><th scope="row">Pitch accuracy</th><td>Would require known input frequency and measured output under specified ratio</td><td>Not measured (Hz or semitones)</td><td>Not established</td></tr>
+            <tr><th scope="row">VGA timing and responsiveness</th><td>Display and keypad functional during demo; no scope or latency measurements provided</td><td>Functional; refresh rate (Hz) and input latency (ms) not independently measured</td><td>Observed, not quantified</td></tr>
+          </tbody></table></div>
+
+        <!-- Execution Speed and Concurrency -->
+        <h3>Execution Speed and Concurrency</h3>
+        <figure>
+                <img src="images/serial.png" alt="Serial processing timing results">
+                <figcaption>Serial monitor output for ten DSP processing jobs of 80,000 samples, using a mix of target and preview ratios.</figcaption>
+            </figure>
+
+
+        <p>In our program, the audio interrupt is configured to execute every 50 &micro;s, resulting in a sample rate of 20 kHz. Given that we have a maximum recording capacity of 4 seconds, there are 80,000 samples to process for a full recording. We used time_us_32() before and after process_recording() to measure the time taken to compute the mean of the recording, reset the vocoder, process all 48 bins for each sample, and store the output. The serial monitor displays the number of samples, time in microseconds, and the pitch ratio used. Ten measurements are shown below.</p>
+        <div class="table-wrap"><table>
+          <caption>Processing time extracted from the serial monitor (80,000 samples per trial)</caption>
+          <thead><tr><th scope="col">Trial</th><th scope="col">Commanded ratio</th><th scope="col">Time (&micro;s)</th><th scope="col">Time (s)</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>0.974</td><td>3,699,448</td><td>3.699448</td></tr>
+            <tr><td>2</td><td>0.963</td><td>3,697,102</td><td>3.697102</td></tr>
+            <tr><td>3</td><td>0.971</td><td>3,700,391</td><td>3.700391</td></tr>
+            <tr><td>4</td><td>0.678</td><td>3,688,858</td><td>3.688858</td></tr>
+            <tr><td>5</td><td>0.998</td><td>3,700,767</td><td>3.700767</td></tr>
+            <tr><td>6</td><td>0.999</td><td>3,696,857</td><td>3.696857</td></tr>
+            <tr><td>7</td><td>1.649</td><td>3,722,678</td><td>3.722678</td></tr>
+            <tr><td>8</td><td>0.592</td><td>3,680,163</td><td>3.680163</td></tr>
+            <tr><td>9</td><td>1.577</td><td>3,724,257</td><td>3.724257</td></tr>
+            <tr><td>10</td><td>0.753</td><td>3,689,364</td><td>3.689364</td></tr>
+          </tbody>
+          <tfoot><tr><th colspan="2" scope="row">Mean</th><td>3,699,988.5</td><td>3.699989</td></tr></tfoot>
+        </table></div>
+
+        <figure><img src="images/processing_timing.png" alt="Scatter plot of ten measured DSP job times by commanded pitch ratio"><figcaption>Processing time in milliseconds versus the commanded pitch ratio, using the ten readings in the serial monitor. Numbers label trials; dashed line indicates mean. <a href="refs/processing_timing.csv">Recorded values (CSV)</a>.</figcaption></figure>
+        <p>For the 10 jobs, the average processing time was 3,699,988.5 &micro;s (3.700 s), with a minimum of 3.680 s and a maximum of 3.724 s. The sample standard deviation was approximately 14.0 ms. Dividing by the number of samples gives an average processing time of 46.25 &micro;s per sample, including the setup work for each recording. We varied the ratios for both the potentiometer preview and the target shifts. Although the times were relatively consistent, we cannot conclude that the ratio has no effect based on only ten measurements.</p>
+        <p>Given that a four-second recording took about 3.70 seconds to process on average, the average throughput was slightly greater than the nominal recording rate. However, the work was done on a stored recording, so this does not mean that every individual sample was processed within the 50 &micro;s interrupt deadline. Moving this computation to Core 1 allows Core 0 to handle the VGA and user inputs while the recording is being processed. This also means that when the user requests a new shift, there is a delay before playback begins. The serial readings do not include the full time from the keypad press to audio playback.</p>
+        
+
+        <!-- Accuracy  -->
+        <h3>Accuracy and Signal Quality</h3>
+        <p>To test the scoring system, we looked at the values displayed at the end of a round. In the image below, the user's guess was &minus;7.60 semitones and the actual shift was &minus;6.59 semitones. Using the displayed values, the difference is approximately 1.01 semitones.</p>
+          <div class="equation">Error = (1.01 / 24) &times; 100% &asymp; 4.21%</div>
+        <p>This means that the guess fell within the 8% error bound. The display showed 474.16 points and allowed the user to proceed to the next round. The firmware computes the score from the unrounded values, which accounts for the small difference if the displayed numbers are used to reproduce the score.</p>
+        <figure><img src="images/complete_round.png" alt="Completed game round showing user guess, target, error and score"><figcaption>Completed round with the target and guess plotted, along with error boundaries and score.</figcaption></figure>
+        <p>To examine the audio, we used the four recordings included in the Audio Demonstration section. The waveform plots show the decoded amplitude over time, while the spectra show the distribution of recorded energy across frequency. We decoded the supplied audio clips to mono at 48 kHz for plotting and used Welch's method with a 4096-sample Hann window and 50% overlap for the spectra. Each spectrum is normalized to its own maximum, so it is useful for comparing spectral shape, not absolute output power.</p>
+        <figure><img src="images/recorded_audio_analysis.png" alt="Four rows of actual audio recording waveforms and relative power spectra: microphone input, original voice, pitch down, pitch up"><figcaption>Waveforms and relative spectra calculated from the four supplied demonstration recordings, not calibrated oscilloscope measurements of the DAC. The recording lengths include any silence and capture outside the original device buffers.</figcaption></figure>
+        <p>Given that we use 48 bins over a finite range of frequencies, the magnitudes and phases of some components will not be recovered exactly. Additional sources of error include noise from the microphone, the magnitude approximation, rounding when indexing the sine table, and clipping when the computed sum falls outside the DAC range. These factors affect the signal that is reconstructed. The supplied demonstration clips provide evidence that the system records, plays back, and audibly shifts the user’s voice in both directions. We used those recordings and their computed waveforms and spectra to evaluate signal quality. We did not collect independent oscilloscope traces or known-tone frequency measurements to quantify the actual pitch accuracy or distortion; the displayed error measures game scoring, not DSP accuracy.</p>
+
+        <!-- Safety  -->
+        <h3>Safety</h3>
+        <p>Our device is powered using the Pico 2, with the microphone and the potentiometer connected to 3.3 V and current-limiting resistors connected in series with the LEDs and keypad rows. In software, we constrain the audio output to the 12-bit range of the DAC and check the length of the recording before storing each sample, which prevents writing beyond the allocated audio buffer. We used the device in the lab with an external speaker, but did not conduct formal electrical or hearing-safety testing.</p>
+        <p>Additionally, the user-inputted recordings are stored in SRAM rather than in persistent storage. When the device loses power, the recording is lost. Upon an unsuccessful run, the program invalidates the recording length so that the user has to input a new recording. This does not actively overwrite every sample in SRAM.</p>
+
+        <!-- Usability  -->
+        <h3>Usability</h3>
+        <p>During our demonstration, the professor was able to operate FreqGuessr. The user can press 8 on the keypad to toggle the instructions on the VGA display, allowing the device to be used even when we are not present to explain how to play. We also provided the user with the ability to replay the original and modulated voice recordings and hear the pitch associated with their current potentiometer position once before submitting a guess.</p>
+        <p>We utilized the yellow LED to allow the user to identify when the slide potentiometer is near the center of the plot, even without the VGA display. Upon submission of a guess, the green or red LED indicates whether the user can proceed to the next round. While these peripherals provide additional ways for the user to interact with the device, the system was not evaluated through a formal accessibility or usability study.</p>
+      </section>
+
+      
+      <!-- Conclusion Section -->
+      <section id="conclusions">
+        <div class="section-label">05 / CONCLUSIONS</div>
+
+        <!-- Evaluation -->
+        <h2>Evaluation and Future Work</h2>
+        <!-- Performance -->
+        <h3>Performance against original expectations</h3>
+        <p>Our goal for FreqGuessr was to capture a user-inputted voice recording, manipulate its pitch using the RP2350, and allow the user to guess the degree to which the recording was shifted. In our final implementation, the user is able to record a voice sample, play back the original and modulated recordings, vary their guess through the slide potentiometer, and receive feedback through the VGA display and LEDs. The accumulation of points across consecutive rounds allows the game to continue using the same input recording until the user makes an incorrect guess.</p>
+        <p>Initially, we were interested in processing and blending voice signals, but given the computational and memory constraints, we implemented the pitch shifting using a stored recording rather than a live input. We were able to increase the recording capacity to 4 seconds per buffer by altering the VGA color depth and separating the computations across both cores. Although our final design achieved the intended functionality of a pitch guessing game, the measured processing time of 3.70 seconds for a full recording means there is still a noticeable delay before playback of a newly modulated recording. We also did not independently quantify the pitch-shifting accuracy of Alpha-SWIFT.</p>
+
+        <!-- Future -->
+        <h3>Future improvements</h3>
+        <p>If we were to continue working on FreqGuessr, we would first test the algorithm using a known input frequency and compare the measured output to the expected frequency after multiplying by the pitch ratio. This would allow us to quantify the accuracy of the pitch shifting rather than relying solely on the voice recordings and the scoring system. We could then vary the number and spacing of the bins and the time constants to examine the effects on the reconstructed signal.</p>
+        <p>Given that a new modulation requires reprocessing the recording, we would also look into optimizing the phase calculations and the other repetitive operations across the 48 bins. With additional memory, we could allocate another audio buffer to store the preview separately from the target recording. To account for fluctuations in the potentiometer reading, we could use a consistent filtered reading for both the preview and submission. We would also improve the ground routing, test the scoring bounds and keypad response, and verify the VGA and audio timing using an oscilloscope. Testing the processing at the vendor-rated clock would help us determine how much optimization is needed to operate within the specified conditions.</p>
+        
+        <!-- Standards -->
+        <h3>Applicable standards</h3>
+        <p>In our program, we utilize a 640 &times; 480 VGA display with a nominal refresh rate of 60 Hz. The PIO programs generate the horizontal and vertical synchronization signals while DMA transfers RGB data to the display. The final game was displayed on the VGA monitor, but we did not use an oscilloscope to verify the pulse widths or pixel timing against the applicable VGA timing specification.</p>
+        <p>For the audio output, we interface the RP2350 with the MCP4822 DAC using SPI mode 0 and 16-bit transfers, with a configured baud rate of 20 MHz. We refer to the manufacturer's datasheet for the interface and 12-bit DAC range. The microphone and potentiometer use the RP2350 ADC inputs. The floating-point operations used in the pitch-shifting calculations relate to IEEE Std 754-2019, the IEEE standard for floating-point arithmetic. This is relevant to the arithmetic, rather than a standard specifically for implementing SWIFT or pitch-shifting games. Our build requests -Ofast, so we have not verified strict IEEE 754 behavior for all operations.</p>
+        <p>Our program configures the system clock to 300 MHz and the core regulator to 1.30 V, exceeding the published RP2350 CPU clock specification of 150 MHz. Therefore, although the prototype functioned in the laboratory, we have not established operation within all manufacturer-rated conditions or certified compliance with any standard.</p>
+        
+        <!-- IP -->
+        <h3>Intellectual property considerations</h3>
+        <p>For FreqGuessr, we built upon the ECE 4760 examples provided by V. Hunter Adams and Bruce R. Land, including the timer-based DDS, SWIFT phase vocoder, VGA graphics driver and protothreads. In the source code, there are also credits for the original Raspberry Pi examples, Adafruit graphics, and the fonts used in the VGA driver. These files have different licenses, so we include the original source and license notices with our code rather than treating all of the material as public domain. The References section lists the sources and the relevant versions and licenses where known.</p>
+        <p>Our contribution was integrating these methods with the microphone, keypad, potentiometer, LEDs, and VGA display to design a pitch guessing game. We did not perform a patent search or establish that the design is patentable. We did not identify any reverse-engineering work or non-disclosure agreement as part of the project, and we do not claim ownership of the underlying algorithms or third-party trademarks.</p>
+      </section>
+
+      
+      <!-- Appendix Section -->
+      <section id="appendices">
+        <div class="section-label">06 / APPENDICES</div>
+        <h2>Supporting materials</h2>
+        
+        <h3>Appendix A — Permissions</h3>
+        <div class="permission">
+          <h4>Course website</h4>
+          <p>The group approves this report for inclusion on the course website.</p>
+          <h4>Course YouTube channel</h4>
+          <p>The group approves the video for inclusion on the course youtube channel.</p>
+
+                </div>
+        
+        <h3>Appendix B — Commented source code</h3>
+        <p>The following listings are the project source files. Existing source comments and license notices are retained.</p>
+        <ul>
+          <li><a href="code/audio_vga.c">Main application, DSP and game logic (audio_vga.c)</a></li>
+          <li><a href="code/VGA_Display/vga16_graphics_v3.c">VGA graphics driver</a> and <a href="code/VGA_Display/vga16_graphics_v3.h">driver header</a></li>
+          <li>PIO programs: <a href="code/VGA_Display/hsync.pio">hsync.pio</a>, <a href="code/VGA_Display/vsync.pio">vsync.pio</a>, <a href="code/VGA_Display/rgb.pio">rgb.pio</a></li>
+          <li><a href="code/pt_cornell_rp2040_v1_4.h">Cornell protothreads header</a></li>
+          <li>Font files: <a href="code/VGA_Display/font_glcd.c">GLCD</a>, <a href="code/VGA_Display/font_ascii_characters.h">ASCII</a>, <a href="code/VGA_Display/font_rom_237_brl4.h">ROM 237</a>, <a href="code/VGA_Display/font_Arial_round_16x24.h">Arial Round</a>, <a href="code/VGA_Display/font_Grotesk16x32.h">Grotesk</a>, <a href="code/VGA_Display/font_Tiny8.h">Tiny8</a></li>
+          <li>Build configuration: <a href="code/CMakeLists.txt">CMakeLists.txt</a>, <a href="code/pico_sdk_import.cmake">pico_sdk_import.cmake</a></li>
+        </ul>
+        
+        <h3>Appendix C — Schematics</h3>
+        <p>See the <a href="images/high_lev_schematic.png">high-level hardware schematic</a> and the <a href="images/hardware.png">assembled breadboard photograph</a> for the external connections. The diagram identifies the ADC, SPI, VGA, LED, keypad and UART connections; the following table summarizes the firmware pin assignments. The schematic marks GPIO 18 as unused, while the VGA driver configures GPIO 18 as the low green output. Verify that connection against the physical board before reproducing the circuit.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Function</th><th>GPIO</th></tr></thead>
+          <tbody><tr><td>Microphone / potentiometer</td><td>27 (ADC1) / 26 (ADC0)</td></tr>
+          <tr><td>LEDs</td><td>2 yellow, 3 green, 4 red</td></tr>
+          <tr><td>MCP4822 SPI</td><td>5 CS, 6 SCK, 7 MOSI</td></tr>
+          <tr><td>Keypad</td><td>9&ndash;12 rows, 13&ndash;15 columns</td></tr>
+          <tr><td>VGA</td><td>16 HSYNC, 17 VSYNC, 18 low green, 19 high green, 20 blue, 21 red</td></tr>
+          <tr><td>Debug UART (schematic)</td><td>0 TX, 1 RX</td></tr></tbody>
+        </table></div>
+        
+        <h3>Appendix D — Team contributions</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th scope="col">Team member</th><th scope="col">Specific tasks completed</th></tr></thead>
+          <tbody><tr><th scope="row">Rawsen Weideman</th><td>Game control and interface logic, hardware documentation, initial project website, and demonstration video.</td></tr><tr><th scope="row">David Mayorga</th><td>Alpha-SWIFT audio processing, microphone/recording program details, and background mathematics.</td></tr><tr><th scope="row">Joanna Saint-Pierre</th><td>Contributed to VGA graphics and to developing the voice-blending/audio-processing approach.</td></tr></tbody>
+        </table></div>
+      </section>
+
+      <!-- References -->
+      <section id="references">
+        <div class="section-label">07 / REFERENCES</div>
+        <h2>References</h2>
+        <h3>Datasheets and Vendor Documentation</h3>
+        <ul>
+          <li>Raspberry Pi, <a href="https://www.raspberrypi.com/products/rp2350/" target="_blank" rel="noopener">RP2350 specifications</a> and <a href="https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf" target="_blank" rel="noopener">RP2350 datasheet</a>.</li>
+          <li>Raspberry Pi, <a href="https://www.raspberrypi.com/products/raspberry-pi-pico-2/" target="_blank" rel="noopener">Pico 2 specifications</a>.</li>
+          <li>Microchip Technology, <a href="https://www.microchip.com/en-us/product/MCP4822" target="_blank" rel="noopener">MCP4822 product documentation</a> and <a href="https://ww1.microchip.com/downloads/en/DeviceDoc/21953A.pdf" target="_blank" rel="noopener">MCP4821/MCP4822, 12-bit DACs with internal VREF and SPI interface</a>.</li>
+        </ul>
+        
+        <h3>Code and Existing Designs</h3>
+        <p>The following sources were used or adapted in the implementation. For course examples without a specified release or commit, we list the identified source and note where the version or license could not be established from the supplied files.</p>
+        <ul>
+          <li>V. Hunter Adams, <a href="https://github.com/vha3/Hunter-Adams-RP2040-Demos/tree/master/Audio/a_Timer_Interrupt_DDS_Demo">Timer Interrupt DDS Sine Wave Demo</a>, RP2040 demonstrations. Adapted in audio_vga.c; exact revision and separate license not identified in the supplied file.</li>
+          <li>Bruce R. Land, <a href="https://people.ece.cornell.edu/land/courses/ece4760/RP2350/SWIFT/index_swift.html">Sliding Windowed Infinite Fourier Transform (SWIFT)</a>, Cornell ECE 4760 RP2350 examples. Adapted in audio_vga.c; exact revision and separate license not identified.</li>
+          <li>V. Hunter Adams and Bruce R. Land, <a href="https://people.ece.cornell.edu/land/courses/ece4760/pi_pico/vga16_v3/index_vga16_v3.html">VGA graphics, version 3</a>, Cornell ECE 4760. Modified vga16_graphics_v3.c/.h and hsync.pio, vsync.pio, rgb.pio; exact upstream commit not identified. Source credits and embedded third-party notices retained.</li>
+          <li>Adam Dunkels, Swedish Institute of Computer Science, and Bruce R. Land, <a href="https://people.ece.cornell.edu/land/courses/ece4760/RP2040/protothreads_1_4/Examples_Protothreads_1_4.html">Cornell Protothreads for RP2040, version 1.4</a>, pt_cornell_rp2040_v1_4.h. The original protothreads copyright is 2004&ndash;2005 (BSD 3-clause terms in header); the header also incorporates <a href="https://github.com/edartuz/c-ptx">edartuz, c-ptx</a>, 2014, MIT license. Exact commits not identified.</li>
+          <li>Adafruit Industries, <a href="https://github.com/adafruit/Adafruit-GFX-Library">Adafruit GFX</a>, graphics routines and GLCD font (font_glcd.c); BSD 2-clause notice in the supplied graphics source; original version not identified.</li>
+          <li>Rinky-Dink Electronics, <a href="http://www.rinkydinkelectronics.com/r_fonts.php">Font collection</a>, Arial Round 16&times;24, Grotesk 16&times;32 and Tiny8 font headers. The VGA driver describes these fonts as public domain; exact version not identified.</li>
+          <li>Bruce R. Land, ASCII character font, font_ascii_characters.h (June 30, 2014); distributed with the <a href="https://people.ece.cornell.edu/land/courses/ece4760/pi_pico/vga16_v3/index_vga16_v3.html">Cornell VGA example</a>. Separate license and exact revision not identified.</li>
+          <li>Brigham Young University, <a href="http://ece320web.groups.et.byu.net/labs/VGATextGeneration/VGA_Terminal.html">VGA Terminal text-generation example</a>, font_rom_237_brl4.h; exact source version and separate license not identified.</li>
+          <li>Raspberry Pi Ltd., <a href="https://github.com/raspberrypi/pico-sdk">Raspberry Pi Pico SDK</a>, version 2.3.1 requested by CMakeLists.txt, BSD 3-Clause (<a href="https://github.com/raspberrypi/pico-sdk/blob/master/LICENSE.TXT">license</a>); SDK example code attribution in audio_vga.c and <a href="https://github.com/raspberrypi/pico-sdk/blob/master/external/pico_sdk_import.cmake">pico_sdk_import.cmake</a>. Exact checked-out revision not established.</li>
+        </ul>
+        <p>See Appendix B for the supplied project versions of these source files and the included notices.</p>
+        
+        <h3>Background Literature</h3>
+        <p>The mathematical background for our implementation comes from the SWIFT and Alpha-SWIFT paper and the alpha-max plus beta-min magnitude approximation.</p>
+        <ol>
+          <li>L. L. Grado, M. D. Johnson, and T. I. Netoff, “The Sliding Windowed Infinite Fourier Transform [Tips &amp; Tricks],” <i>IEEE Signal Processing Magazine</i>, vol. 34, no. 5, pp. 183&ndash;188, Sep. 2017, doi: <a href="https://doi.org/10.1109/MSP.2017.2718039">10.1109/MSP.2017.2718039</a>. <a href="refs/alpha_swift.pdf">Local paper</a>.</li>
+          <li>“Alpha max plus beta min algorithm,” <a href="https://en.wikipedia.org/wiki/Alpha_max_plus_beta_min_algorithm">Wikipedia</a>, background for the magnitude approximation; the coefficients in our implementation are taken from the program.</li>
+          <li>IEEE, <i>IEEE Standard for Floating-Point Arithmetic</i>, <a href="https://standards.ieee.org/ieee/754/6210/">IEEE Std 754-2019</a>, 2019. Relevant to floating-point DSP calculations; not a standard for the complete device or a claim of compliance.</li>
+        </ol>
+      </section>
+    </main>
+  </div>
+  <footer><div><strong>FreqGuessr</strong><span>Cornell University · ECE 4760 · Fall 2026</span></div><a href="#top">Back to top ↑</a></footer>
+</body>
+</html>
